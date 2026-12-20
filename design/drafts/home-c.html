@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="dsh-design" content="desktop windows">
+<title>方向 C · 杂志编辑 — DSH Web Launcher</title>
+<style>
+:root{
+  --bg:#F4F1EA; --surface:#FFFFFF; --surface-2:#ECE8DE;
+  --text:#111111; --muted:#555555; --line:#111111; --hair:#CFC9BC;
+  --primary:#C8231B; --primary-ink:#FFFFFF; --green:#1F7A4D; --green-soft:#E3EFE6;
+  --font:"Segoe UI Variable","Segoe UI","Microsoft YaHei UI","Microsoft YaHei",sans-serif;
+  --display:"Georgia","Times New Roman","Songti SC","SimSun",serif;
+  --mono:"Cascadia Mono","Consolas","SF Mono",monospace;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%}
+body{font-family:var(--font);font-size:14px;color:var(--text);background:var(--bg);overflow:hidden;-webkit-font-smoothing:antialiased}
+button{font-family:inherit;cursor:pointer}
+.ic{flex:none;display:block}
+.app{height:100vh;display:flex;flex-direction:column}
+/* masthead */
+.mast{height:54px;flex:none;display:flex;align-items:center;gap:16px;padding-left:38px;border-bottom:2px solid var(--line);background:var(--bg)}
+.mast .word{font-family:var(--display);font-weight:700;font-size:19px;letter-spacing:.02em}
+.mast .word span{font-family:var(--font);font-weight:600;font-size:11px;letter-spacing:.22em;margin-left:8px;vertical-align:2px}
+.mast .issue{font-family:var(--mono);font-size:11px;color:var(--muted);letter-spacing:.04em;padding-left:16px;border-left:1px solid var(--hair)}
+.winctl{width:138px;height:54px;margin-left:auto;flex:none}
+/* hero */
+.hero{flex:none;display:flex;gap:36px;padding:26px 38px 22px;border-bottom:1px solid var(--line)}
+.hero-main{flex:1;min-width:0}
+.kicker{display:flex;align-items:center;gap:10px;font-family:var(--mono);font-size:11px;letter-spacing:.14em;color:var(--muted);margin-bottom:10px}
+.kicker b{color:var(--primary);font-weight:700}
+.kicker i{width:34px;height:1px;background:var(--line);display:block}
+.url{font-family:var(--mono);font-weight:700;font-size:29px;line-height:1.3;letter-spacing:-.035em;word-break:break-all;text-wrap:balance}
+.url .tok{display:block;font-size:13px;font-weight:500;letter-spacing:-.01em;color:var(--muted);margin-top:6px;word-break:break-all}
+.meta{display:flex;align-items:center;gap:0;margin-top:16px;font-size:12px;color:var(--muted)}
+.meta span{padding:0 14px;border-left:1px solid var(--hair);white-space:nowrap}
+.meta span:first-child{padding-left:0;border-left:0}
+.meta .st{display:inline-flex;align-items:center;gap:6px;color:var(--green);font-weight:700}
+.meta .sq{width:7px;height:7px;background:var(--green);display:inline-block}
+.hero-act{flex:none;display:flex;flex-direction:column;align-items:stretch;gap:8px;width:188px;padding-top:22px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:42px;border-radius:2px;border:1px solid var(--line);background:transparent;color:var(--text);font-size:13px;font-weight:600;letter-spacing:.02em}
+.btn .ic{width:16px;height:16px}
+.btn.red{background:var(--primary);border-color:var(--primary);color:var(--primary-ink);font-weight:700}
+.btn:hover{transform:translateY(-1px)}
+.btn:active{transform:translate(1px,1px)}
+.btn.textonly{border-color:transparent;height:30px;font-weight:500;color:var(--text);text-decoration:underline;text-underline-offset:3px}
+/* three columns */
+.cols{flex:1;min-height:0;display:grid;grid-template-columns:1fr 1.15fr 1.05fr;border-bottom:1px solid var(--line)}
+.col{padding:18px 30px 14px 38px;border-left:1px solid var(--line);min-width:0;display:flex;flex-direction:column;overflow:hidden}
+.col:first-child{border-left:0;padding-left:38px}
+.col-head{display:flex;align-items:baseline;gap:10px;margin-bottom:12px}
+.col-head .num{font-family:var(--mono);font-size:11px;color:var(--primary);font-weight:700}
+.col-head h2{font-size:15px;font-weight:700;letter-spacing:.01em}
+.col-head .en{font-family:var(--mono);font-size:11px;letter-spacing:.14em;color:var(--muted);margin-left:auto}
+.rows{display:flex;flex-direction:column}
+.row{display:flex;align-items:center;justify-content:space-between;gap:12px;height:32px;border-top:1px solid var(--hair);font-size:12px}
+.row:first-child{border-top:1px solid var(--line)}
+.row .k{color:var(--muted)}
+.row .v{font-family:var(--mono);font-size:12px;font-weight:500;text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .v.ok{color:var(--green);font-weight:700}
+.row .v.arg{font-weight:600}
+.col-actions{display:flex;gap:8px;margin-top:auto;padding-top:12px}
+.col-actions .btn{height:34px;flex:1;font-size:12px}
+/* version list */
+.vlist{border-top:1px solid var(--line);display:flex;flex-direction:column}
+.vitem{display:flex;align-items:center;gap:10px;height:34px;border-bottom:1px solid var(--hair);font-family:var(--mono);font-size:12px;background:transparent;border-left:0;border-right:0;border-top:0;text-align:left;padding:0 2px;color:var(--text)}
+.vitem .mark{width:9px;height:9px;border:1px solid var(--text);display:grid;place-items:center;flex:none}
+.vitem.sel .mark::after{content:"";width:5px;height:5px;background:var(--primary)}
+.vitem .tag{font-family:var(--font);font-size:11px;letter-spacing:.06em;border:1px solid var(--line);padding:1px 5px;margin-left:auto;flex:none}
+.vitem .tag.latest{background:var(--text);color:var(--bg);border-color:var(--text)}
+.vitem .tag.cur{border-color:var(--hair);color:var(--muted)}
+.col-note{font-size:11px;color:var(--muted);line-height:1.6;margin-top:10px}
+.col-upgrade{margin-top:auto;padding-top:12px}
+.col-upgrade .btn{width:100%;height:36px;font-size:12px}
+/* log strip collapsed */
+.logstrip{flex:none;height:50px;display:flex;align-items:center;gap:12px;padding:0 38px;background:var(--bg)}
+.logstrip .ic{width:16px;height:16px}
+.logstrip .name{font-size:12px;font-weight:700;letter-spacing:.04em;flex:none}
+.logstrip .en{font-family:var(--mono);font-size:11px;letter-spacing:.14em;color:var(--muted);flex:none}
+.logstrip .live{display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:700;color:var(--primary);flex:none}
+.logstrip .live i{width:6px;height:6px;background:var(--primary);display:block}
+.logstrip .count{font-family:var(--mono);font-size:11px;color:var(--muted);flex:none}
+.logstrip .last{font-family:var(--mono);font-size:11px;color:var(--muted);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border-left:1px solid var(--hair);padding-left:12px}
+.logstrip .expand{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 12px;border:1px solid var(--line);border-radius:2px;background:var(--surface);font-size:12px;font-weight:600;flex:none}
+.logstrip .expand .ic{width:13px;height:13px}
+.foot{height:26px;flex:none;border-top:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;padding:0 38px;font-family:var(--mono);font-size:11px;color:var(--muted);letter-spacing:.01em}
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="mast">
+    <div class="word">DSH Web Launcher<span>启动器</span></div>
+    <div class="issue">NO. 0.2.2-rc.5 · PROFILE WEB</div>
+    <div class="winctl" aria-hidden="true"></div>
+  </header>
+
+  <section class="hero">
+    <div class="hero-main">
+      <div class="kicker"><b>WEB 入口</b><i></i><span>ENDPOINT — 01</span></div>
+      <div class="url">http://127.0.0.1:3080/<span class="tok">?token=dsh_web_7f3c9a1e2b4d6f8a0c1e3b5d7f9a2c4e</span></div>
+      <div class="meta">
+        <span class="st"><span class="sq"></span>运行中</span>
+        <span>PID 21488</span>
+        <span>启动 14:32:08</span>
+        <span>dsh 0.2.2-rc.5</span>
+        <span>2 小时 14 分</span>
+      </div>
+    </div>
+    <div class="hero-act">
+      <button type="button" class="btn red"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-world-outline"></use></svg>打开 Web UI</button>
+      <button type="button" class="btn"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-copy-outline"></use></svg>复制完整链接</button>
+      <button type="button" class="btn textonly">在默认浏览器中打开</button>
+    </div>
+  </section>
+
+  <div class="cols">
+    <section class="col">
+      <div class="col-head"><span class="num">01</span><h2>服务控制</h2><span class="en">SERVICE</span></div>
+      <div class="rows">
+        <div class="row"><span class="k">运行状态</span><span class="v ok">运行中</span></div>
+        <div class="row"><span class="k">进程 PID</span><span class="v">21488</span></div>
+        <div class="row"><span class="k">监听地址</span><span class="v">127.0.0.1:3080</span></div>
+        <div class="row"><span class="k">启动时间</span><span class="v">14:32:08</span></div>
+        <div class="row"><span class="k">上次退出码</span><span class="v">—</span></div>
+      </div>
+      <div class="col-actions">
+        <button type="button" class="btn"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-refresh-outline"></use></svg>重启</button>
+        <button type="button" class="btn"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-player-stop-outline"></use></svg>停止</button>
+      </div>
+    </section>
+
+    <section class="col">
+      <div class="col-head"><span class="num">02</span><h2>启动参数</h2><span class="en">PASSTHROUGH</span></div>
+      <div class="rows">
+        <div class="row"><span class="k">--profile</span><span class="v arg">web</span></div>
+        <div class="row"><span class="k">--host</span><span class="v arg">127.0.0.1</span></div>
+        <div class="row"><span class="k">--port</span><span class="v arg">3080</span></div>
+        <div class="row"><span class="k">--trusted-host</span><span class="v arg">dsh.lan:3080</span></div>
+        <div class="row"><span class="k">--no-open</span><span class="v ok">已开启</span></div>
+      </div>
+      <div class="col-actions">
+        <button type="button" class="btn"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-settings-outline"></use></svg>编辑启动参数</button>
+      </div>
+    </section>
+
+    <section class="col">
+      <div class="col-head"><span class="num">03</span><h2>版本与升级</h2><span class="en">RELEASE</span></div>
+      <div class="vlist">
+        <button type="button" class="vitem sel"><span class="mark"></span>0.3.0-rc.2<span class="tag latest">LATEST</span></button>
+        <button type="button" class="vitem"><span class="mark"></span>0.3.0-alpha.1<span class="tag">ALPHA</span></button>
+        <button type="button" class="vitem"><span class="mark"></span>0.2.2-rc.5<span class="tag cur">当前</span></button>
+      </div>
+      <p class="col-note">升级通过 npm 全局安装完成，期间输出写入日志窗口；完成后自动重启服务并保留当前启动参数。</p>
+      <div class="col-upgrade">
+        <button type="button" class="btn red"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-upload-outline"></use></svg>升级到 0.3.0-rc.2</button>
+      </div>
+    </section>
+  </div>
+
+  <section class="logstrip" aria-label="运行日志（已收起）">
+    <svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-terminal-outline"></use></svg>
+    <span class="name">运行日志</span>
+    <span class="en">LOGS — 01</span>
+    <span class="live"><i></i>实时</span>
+    <span class="count">1,284 行</span>
+    <span class="last">14:46:09 stdout [session] idle — waiting for next message</span>
+    <button type="button" class="expand"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-chevron-up-outline"></use></svg>展开</button>
+  </section>
+  <footer class="foot"><span>CONFIG · %APPDATA%\dsh-web-launcher\config.json</span><span>API 127.0.0.1:17800 · 与 CLI 共用同一套核心逻辑</span></footer>
+</div>
+</body>
+</html>

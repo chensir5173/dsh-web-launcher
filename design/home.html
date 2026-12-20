@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="dsh-design" content="desktop windows">
+<title>服务概览 · DSH Web Launcher</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<style>
+/* 概览页 */
+.hero{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius-lg);box-shadow:var(--shadow);padding:18px 20px 16px;margin-bottom:12px;flex:none}
+.hero-top{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
+.urlbox{background:var(--surface-2);border:1px solid var(--line);border-radius:var(--radius);padding:12px 16px;display:flex;align-items:center;gap:10px;margin-bottom:12px}
+.urlbox .url{font-family:var(--mono);font-size:21px;font-weight:600;letter-spacing:-.02em;line-height:1.35;word-break:break-all}
+.urlbox .url .tok{color:var(--muted);font-weight:500;font-size:14px}
+.hero-actions{display:flex;align-items:center;gap:8px}
+.hint{font-size:12px;color:var(--muted);margin-left:4px}
+.cards{display:grid;grid-template-columns:1.25fr 1fr;gap:12px;min-height:0}
+.args{display:flex;flex-direction:column}
+.arg{display:flex;align-items:center;justify-content:space-between;height:30px;border-top:1px solid var(--line-soft);font-family:var(--mono);font-size:12px}
+.arg:first-child{border-top:0}
+.arg .val{color:var(--muted)}
+.arg .on{color:var(--success);font-weight:600}
+.ver-row{display:flex;align-items:baseline;justify-content:space-between;padding:5px 0}
+.ver-row .k{font-size:12px;color:var(--muted)}
+.ver-row .v{font-family:var(--mono);font-size:13px;font-weight:600}
+.ver-row .v.new{color:var(--primary)}
+.ver-note{font-size:12px;color:var(--muted);margin-top:4px;line-height:1.6}
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="titlebar">
+    <div class="brand"><img class="brand-mark" src="brand-icon.png" alt="">DSH Web Launcher</div>
+    <div class="crumb"><i></i><span>概览</span></div>
+    <div class="winctl" aria-hidden="true"></div>
+  </header>
+  <div class="shell">
+    <aside class="side">
+      <div class="nav-label">工作台</div>
+      <nav class="nav">
+        <button type="button" class="active" data-href="home.html"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-world-outline"></use></svg>服务概览</button>
+        <button type="button" class="" data-href="settings.html"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-settings-outline"></use></svg>启动设置</button>
+        <button type="button" class="" data-href="upgrade.html"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-upload-outline"></use></svg>版本与升级</button>
+        <button type="button" data-href="home.html"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-terminal-outline"></use></svg>运行日志<span class="count">1,284</span></button>
+      </nav>
+      <div class="side-foot">
+        <div class="lbl">已安装 dsh</div>
+        <div class="ver"><span>0.2.2-rc.5</span></div>
+        <button type="button" class="upd" data-href="upgrade.html"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-upload-outline"></use></svg>可升级至 0.3.0-rc.2</button>
+      </div>
+    </aside>
+    <main class="main">
+      <div class="head">
+        <div>
+          <h1>服务概览</h1>
+          <div class="sub">本机 DeepSeek Harness Web 服务由启动器托管；关闭全部窗口后服务会停止</div>
+        </div>
+        <div class="head-actions">
+          <button type="button" class="btn"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-refresh-outline"></use></svg>重启</button>
+          <button type="button" class="btn danger"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-player-stop-outline"></use></svg>停止</button>
+        </div>
+      </div>
+
+      <section class="hero">
+        <div class="hero-top">
+          <span class="eyebrow">WEB 入口</span>
+          <span class="badge ok"><span class="dot"></span>运行中 · 可访问</span>
+        </div>
+        <div class="urlbox">
+          <div class="url">http://127.0.0.1:3080/<span class="tok">?token=dsh_web_7f3c9a1e2b4d6f8a0c1e3b5d7f9a2c4e</span></div>
+        </div>
+        <div class="hero-actions">
+          <button type="button" class="btn primary big"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-world-outline"></use></svg>打开 Web UI</button>
+          <button type="button" class="btn big"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-copy-outline"></use></svg>复制链接</button>
+          <span class="hint">带令牌的完整地址，打开方式由「启动设置」决定（桌面内嵌窗口 / 默认浏览器）</span>
+        </div>
+      </section>
+
+      <section class="facts">
+        <div class="fact"><div class="k">进程 PID</div><div class="v">21488</div></div>
+        <div class="fact"><div class="k">启动时间</div><div class="v">14:32:08</div></div>
+        <div class="fact"><div class="k">监听地址</div><div class="v">127.0.0.1:3080</div></div>
+        <div class="fact"><div class="k">dsh 版本</div><div class="v">0.2.2-rc.5</div></div>
+      </section>
+
+      <div class="cards">
+        <section class="card">
+          <div class="card-head"><span class="card-title">本次启动参数</span><button type="button" class="card-link" data-href="settings.html">编辑启动设置</button></div>
+          <div class="args">
+            <div class="arg"><span class="flag">--profile</span><span class="val">web</span></div>
+            <div class="arg"><span class="flag">--host</span><span class="val">127.0.0.1</span></div>
+            <div class="arg"><span class="flag">--port</span><span class="val">3080</span></div>
+            <div class="arg"><span class="flag">--trusted-host</span><span class="val">dsh.lan:3080</span></div>
+            <div class="arg"><span class="flag">--no-open</span><span class="on">已开启</span></div>
+          </div>
+        </section>
+        <section class="card">
+          <div class="card-head"><span class="card-title">版本与升级</span><button type="button" class="card-link" data-href="upgrade.html">选择版本</button></div>
+          <div class="ver-row"><span class="k">当前版本</span><span class="v">0.2.2-rc.5</span></div>
+          <div class="ver-row"><span class="k">最新稳定版</span><span class="v new">0.3.0-rc.2</span></div>
+          <p class="ver-note">升级会调用 npm 全局安装，完成后自动重启正在运行的 dsh 服务，日志同步写入下方日志窗口。</p>
+        </section>
+      </div>
+
+      <section class="logbar" aria-label="运行日志（已收起）">
+        <svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-terminal-outline"></use></svg>
+        <span class="name">运行日志</span>
+        <span class="live"><span class="dot"></span>实时</span>
+        <span class="meta">1,284 行</span>
+        <span class="last">dsh web: http://127.0.0.1:3080/?token=dsh_web_7f3c…</span>
+        <button type="button" class="expand"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-chevron-up-outline"></use></svg>展开日志</button>
+      </section>
+      <div class="statusbar"><span>配置 · %APPDATA%\dsh-web-launcher\config.json</span><span>API 127.0.0.1:17800 · CLI 同源</span></div>
+    </main>
+  </div>
+</div>
+</body>
+</html>

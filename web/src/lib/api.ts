@@ -1,0 +1,358 @@
+import type {
+  CommandPreview,
+  Config,
+  HealthResponse,
+  LocalIpsResponse,
+  LogLine,
+  LogsResponse,
+  OpenMode,
+  OpenUrlResponse,
+  PluginMutationResponse,
+  PluginRemoveResponse,
+  PluginsResponse,
+  PluginUpgradeResponse,
+  PluginVersionsResponse,
+  Status,
+  UpgradeAcceptedResponse,
+  UpgradeStatus,
+  VersionsResponse,
+} from './types'
+
+/** 默认 API 基础路径（同源；开发环境由 Vite 代理 /api → http://127.0.0.1:17800） */
+export const API_BASE = '/api'
+
+/** 后端返回非 2xx 或无法连接时抛出的错误 */
+export class ApiError extends Error {
+  readonly status: number
+  readonly body: unknown
+
+  constructor(status: number, message: string, body?: unknown) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+    this.body = body
+  }
+}
+
+function extractErrorMessage(status: number, statusText: string, body: unknown, rawText: string): string {
+  if (body !== null && typeof body === 'object' && 'error' in body) {
+    const error = (body as { error?: unknown }).error
+    if (typeof error === 'string' && error.trim() !== '') return error
+  }
+  const text = rawText.trim()
+  if (text !== '') return text
+  return `请求失败（HTTP ${status}${statusText ? ` ${statusText}` : ''}）`
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers)
+  if (init.body !== undefined && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json')
+  }
+
+  let res: Response
+  try {
+    res = await fetch(`${API_BASE}${path}`, { ...init, headers })
+  } catch (cause) {
+    const detail = cause instanceof Error ? cause.message : String(cause)
+    throw new ApiError(0, `无法连接到启动器服务：${detail}`, cause)
+  }
+
+  if (!res.ok) {
+    let rawText = ''
+    let body: unknown
+    try {
+      rawText = await res.text()
+      if (rawText !== '') {
+        try {
+          body = JSON.parse(rawText)
+        } catch {
+          // 错误体不是 JSON，保留原文
+        }
+      }
+    } catch {
+      // 读取错误体失败时退回状态码文案
+    }
+    throw new ApiError(res.status, extractErrorMessage(res.status, res.statusText, body, rawText), body)
+  }
+
+  if (res.status === 204) return undefined as T
+  const text = await res.text()
+  if (text === '') return undefined as T
+  return JSON.parse(text) as T
+}
+
+// ---------- 健康 / 进程控制 ----------
+
+export function getHealth(): Promise<HealthResponse> {
+  return request<HealthResponse>('/health')
+}
+
+export function getStatus(): Promise<Status> {
+  return request<Status>('/status')
+}
+
+/** 启动 dsh；已运行返回 409 ApiError */
+export function start(): Promise<Status> {
+  return request<Status>('/start', { method: 'POST' })
+}
+
+export function stop(): Promise<Status> {
+  return request<Status>('/stop', { method: 'POST' })
+}
+
+/** 重启 dsh（先停后启） */
+export function restart(): Promise<Status> {
+  return request<Status>('/restart', { method: 'POST' })
+}
+
+// ---------- 配置 ----------
+
+export function getConfig(): Promise<Config> {
+  return request<Config>('/config')
+}
+
+/** 保存完整配置并写盘；运行中修改需重启才生效 */
+export function putConfig(config: Config): Promise<Config> {
+  return request<Config>('/config', { method: 'PUT', body: JSON.stringify(config) })
+}
+
+/** 按当前配置生成 dsh 命令行预览（不执行） */
+export function getCommandPreview(): Promise<CommandPreview> {
+  return request<CommandPreview>('/command-preview')
+}
+
+// ---------- 本机 IP ----------
+
+/** 枚举当前系统可用的网卡 IP（自动检测，用于 --host 下拉框） */
+export function getLocalIps(): Promise<LocalIpsResponse> {
+  return request<LocalIpsResponse>('/local-ips')
+}
+
+// ---------- 日志 ----------
+
+export interface GetLogsParams {
+  /** 只返回 seq 大于 after 的日志 */
+  after?: number
+  /** 最多返回条数 */
+  limit?: number
+}
+
+export function getLogs(params: GetLogsParams = {}): Promise<LogsResponse> {
+  const search = new URLSearchParams()
+  if (params.after !== undefined) search.set('after', String(params.after))
+  if (params.limit !== undefined) search.set('limit', String(params.limit))
+  const qs = search.toString()
+  return request<LogsResponse>(`/logs${qs ? `?${qs}` : ''}`)
+}
+
+/** 清空后端内存日志缓冲（不影响正在运行的进程） */
+export function clearLogs(): Promise<void> {
+  return request<void>('/logs/clear', { method: 'POST' })
+}
+
+// ---------- 版本 / 升级 ----------
+
+/** 列出可用版本与 dist-tags（后端缓存 60s；refresh=true 强制刷新） */
+export function getVersions(refresh = false): Promise<VersionsResponse> {
+  return request<VersionsResponse>(`/versions${refresh ? '?refresh=1' : ''}`)
+}
+
+/** 触发升级（POST /api/upgrade，202）；进行中返回 409 ApiError */
+export function startUpgrade(version: string, restart?: boolean): Promise<UpgradeAcceptedResponse> {
+  const payload: { version: string; restart?: boolean } = { version }
+  if (restart !== undefined) payload.restart = restart
+  return request<UpgradeAcceptedResponse>('/upgrade', { method: 'POST', body: JSON.stringify(payload) })
+}
+
+export function getUpgradeStatus(): Promise<UpgradeStatus> {
+  return request<UpgradeStatus>('/upgrade/status')
+}
+
+// ---------- 打开 URL ----------
+
+/** 让后端打开当前 DSH Web URL；不传 mode 沿用配置，传 mode 则显式指定浏览器/桌面 WebView；无 URL 时返回 409 ApiError */
+export function openUrl(mode?: OpenMode): Promise<OpenUrlResponse> {
+  const init: RequestInit = { method: 'POST' }
+  if (mode !== undefined) init.body = JSON.stringify({ mode })
+  return request<OpenUrlResponse>('/open', init)
+}
+
+// ---------- 第三方插件管理 ----------
+
+/** 列出当前 profile 的第三方插件；profile/清单异常时后端仍返回 200，error 给出原因 */
+export function getPlugins(): Promise<PluginsResponse> {
+  return request<PluginsResponse>('/plugins')
+}
+
+/** 查询指定第三方插件的可用版本与 dist-tags（仅允许当前清单中的插件名） */
+export function getPluginVersions(name: string): Promise<PluginVersionsResponse> {
+  return request<PluginVersionsResponse>(`/plugins/versions?name=${encodeURIComponent(name)}`)
+}
+
+/** 批量启用或关闭插件（后端一次写盘；关闭不等于卸载） */
+export function setPluginsEnabled(names: string[], enabled: boolean): Promise<PluginMutationResponse> {
+  const action = enabled ? 'enable' : 'disable'
+  return request<PluginMutationResponse>(`/plugins/${action}`, {
+    method: 'POST',
+    body: JSON.stringify({ names }),
+  })
+}
+
+/** 批量删除插件（后端调用 dsh plugin remove，一条命令移除多个包） */
+export function removePlugins(names: string[]): Promise<PluginRemoveResponse> {
+  return request<PluginRemoveResponse>('/plugins/remove', {
+    method: 'POST',
+    body: JSON.stringify({ names }),
+  })
+}
+
+/** 升级/降级/重装指定插件；version 省略或为空时由后端解析 latest */
+export function upgradePlugin(name: string, version?: string): Promise<PluginUpgradeResponse> {
+  const payload: { name: string; version?: string } = { name }
+  const target = version?.trim()
+  if (target) payload.version = target
+  return request<PluginUpgradeResponse>('/plugins/upgrade', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+// ---------- SSE 事件流 ----------
+
+export interface EventHandlers {
+  /** 事件 status：连接建立时立即推送一次，之后状态变化时推送 */
+  onStatus?: (status: Status) => void
+  /** 事件 log：新的日志行 */
+  onLog?: (line: LogLine) => void
+  /** 事件 upgrade：升级状态变化 */
+  onUpgrade?: (status: UpgradeStatus) => void
+  /** SSE 连接建立 / 重连成功 */
+  onOpen?: () => void
+  /** SSE 连接断开或出错（自动重连时也会触发） */
+  onError?: (event: Event) => void
+}
+
+export interface ConnectEventsOptions {
+  /** 后端基础地址，默认 ''（同源；开发环境走 Vite 代理） */
+  baseUrl?: string
+  /** 是否自动重连，默认 true */
+  reconnect?: boolean
+  /** 初始重连延迟（毫秒），默认 1000；失败后指数退避 */
+  retryDelayMs?: number
+  /** 最大重连延迟（毫秒），默认 15000 */
+  maxRetryDelayMs?: number
+}
+
+export interface EventConnection {
+  /** 停止监听并关闭连接；可重复调用 */
+  unsubscribe: () => void
+}
+
+function parseEventData<T>(event: MessageEvent): T | null {
+  try {
+    return JSON.parse(String(event.data)) as T
+  } catch (cause) {
+    console.error('[api] 无法解析 SSE 事件数据', cause)
+    return null
+  }
+}
+
+/**
+ * 订阅 /api/events SSE 事件流。
+ * - 连接建立即收到一次 status 事件
+ * - 断线后按指数退避自动重连，重连成功后延迟复位
+ * - 返回 { unsubscribe } 用于停止监听并关闭连接
+ */
+export function connectEvents(
+  handlers: EventHandlers,
+  options: ConnectEventsOptions = {},
+): EventConnection {
+  const baseUrl = (options.baseUrl ?? '').replace(/\/+$/, '')
+  const reconnectEnabled = options.reconnect ?? true
+  const initialRetryDelay = Math.max(100, options.retryDelayMs ?? 1000)
+  const maxRetryDelay = Math.max(initialRetryDelay, options.maxRetryDelayMs ?? 15000)
+
+  let source: EventSource | null = null
+  let retryTimer: ReturnType<typeof setTimeout> | null = null
+  let retryDelay = initialRetryDelay
+  let closed = false
+
+  const handleOpen = () => {
+    retryDelay = initialRetryDelay
+    handlers.onOpen?.()
+  }
+
+  const handleStatus = (event: Event) => {
+    const data = parseEventData<Status>(event as MessageEvent)
+    if (data !== null) handlers.onStatus?.(data)
+  }
+
+  const handleLog = (event: Event) => {
+    const data = parseEventData<LogLine>(event as MessageEvent)
+    if (data !== null) handlers.onLog?.(data)
+  }
+
+  const handleUpgrade = (event: Event) => {
+    const data = parseEventData<UpgradeStatus>(event as MessageEvent)
+    if (data !== null) handlers.onUpgrade?.(data)
+  }
+
+  const closeSource = () => {
+    if (source === null) return
+    source.removeEventListener('open', handleOpen)
+    source.removeEventListener('status', handleStatus)
+    source.removeEventListener('log', handleLog)
+    source.removeEventListener('upgrade', handleUpgrade)
+    source.removeEventListener('error', handleError)
+    source.close()
+    source = null
+  }
+
+  const scheduleReconnect = () => {
+    if (closed || !reconnectEnabled || retryTimer !== null) return
+    const delay = retryDelay
+    retryDelay = Math.min(retryDelay * 2, maxRetryDelay)
+    retryTimer = setTimeout(() => {
+      retryTimer = null
+      if (!closed) open()
+    }, delay)
+  }
+
+  const handleError = (event: Event) => {
+    handlers.onError?.(event)
+    if (closed) return
+    if (!reconnectEnabled) {
+      closeSource()
+      return
+    }
+    // 关闭 EventSource 原生重连，改由指数退避统一调度
+    closeSource()
+    scheduleReconnect()
+  }
+
+  function open() {
+    if (closed) return
+    const es = new EventSource(`${baseUrl}${API_BASE}/events`)
+    source = es
+    es.addEventListener('open', handleOpen)
+    es.addEventListener('status', handleStatus)
+    es.addEventListener('log', handleLog)
+    es.addEventListener('upgrade', handleUpgrade)
+    es.addEventListener('error', handleError)
+  }
+
+  open()
+
+  return {
+    unsubscribe() {
+      if (closed) return
+      closed = true
+      if (retryTimer !== null) {
+        clearTimeout(retryTimer)
+        retryTimer = null
+      }
+      closeSource()
+    },
+  }
+}

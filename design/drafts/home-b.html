@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="dsh-design" content="desktop windows">
+<title>方向 B · 深色高级 — DSH Web Launcher</title>
+<style>
+:root{
+  --bg:#0E0E10; --surface:#18181B; --surface-2:#1F1F23; --surface-3:#26262B;
+  --text:#F2EFE9; --muted:#A19C93; --line:#2C2C30; --line-strong:#3A3A40;
+  --gold:#C9A86A; --gold-bright:#E2C58F; --gold-ink:#16130D; --gold-soft:rgba(201,168,106,.12);
+  --green:#7CC79A; --green-soft:rgba(124,199,154,.12); --red:#E0806F;
+  --font:"Segoe UI Variable","Segoe UI","Microsoft YaHei UI","Microsoft YaHei",sans-serif;
+  --display:"Georgia","Times New Roman","Songti SC","SimSun",serif;
+  --mono:"Cascadia Mono","Consolas","SF Mono",monospace;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%}
+body{font-family:var(--font);font-size:14px;color:var(--text);background:var(--bg);overflow:hidden;-webkit-font-smoothing:antialiased}
+button{font-family:inherit;cursor:pointer}
+.ic{flex:none;display:block}
+.app{height:100vh;display:flex;flex-direction:column;background:
+  radial-gradient(1200px 500px at 12% -10%, rgba(201,168,106,.08), transparent 60%), var(--bg)}
+/* top bar */
+.topbar{height:46px;flex:none;display:flex;align-items:center;padding:0 0 0 34px;border-bottom:1px solid var(--line);gap:34px}
+.brand{display:flex;align-items:baseline;gap:9px}
+.brand .dsh{font-family:var(--display);font-size:20px;letter-spacing:.06em;color:var(--gold)}
+.brand .name{font-size:12px;letter-spacing:.22em;color:var(--text);text-transform:uppercase}
+.tabs{display:flex;align-self:stretch;gap:26px}
+.tab{background:transparent;border:0;color:var(--muted);font-size:13px;letter-spacing:.04em;padding:0 2px;position:relative;display:inline-flex;align-items:center}
+.tab.active{color:var(--gold-bright)}
+.tab.active::after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:2px;background:var(--gold)}
+.winctl{width:138px;height:46px;margin-left:auto;flex:none}
+/* workspace */
+.work{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1.32fr) minmax(300px,.68fr);gap:34px;padding:28px 36px 24px}
+.left{display:flex;flex-direction:column;min-width:0}
+.eyebrow{font-family:var(--mono);font-size:11px;letter-spacing:.16em;color:var(--gold);display:flex;align-items:center;gap:10px;margin-bottom:16px}
+.eyebrow::before{content:"";width:26px;height:1px;background:var(--gold)}
+.endpoint{font-family:var(--mono);font-weight:500;font-size:39px;line-height:1.22;letter-spacing:-.03em;color:var(--text);word-break:break-all;text-wrap:balance}
+.endpoint .origin{color:var(--text)}
+.endpoint .tok{display:block;font-size:14px;letter-spacing:-.01em;color:var(--muted);margin-top:10px;word-break:break-all}
+.lede{font-size:13px;color:var(--muted);line-height:1.7;margin-top:16px;max-width:52ch}
+.actions{display:flex;align-items:center;gap:12px;margin-top:22px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:40px;padding:0 18px;border-radius:8px;border:1px solid var(--line-strong);background:transparent;color:var(--text);font-size:13px;font-weight:500}
+.btn .ic{width:16px;height:16px}
+.btn.gold{background:var(--gold);border-color:var(--gold);color:var(--gold-ink);font-weight:700;letter-spacing:.01em;padding:0 20px}
+.btn.gold:hover{background:var(--gold-bright)}
+.btn.dim{color:var(--muted)}
+.btn:active{transform:scale(.98)}
+.ops{display:flex;flex-wrap:wrap;gap:8px;margin-top:auto;padding-top:22px}
+.chip{display:inline-flex;align-items:center;gap:7px;height:32px;padding:0 12px;border:1px solid var(--line);border-radius:7px;background:rgba(255,255,255,.02);color:var(--text);font-size:12px}
+.chip .ic{width:14px;height:14px;color:var(--muted)}
+.chip.upgrade{border-color:rgba(201,168,106,.42);color:var(--gold-bright);background:var(--gold-soft)}
+.chip.upgrade .ic{color:var(--gold-bright)}
+/* right rail */
+.rail{border:1px solid var(--line);border-radius:12px;background:var(--surface);padding:20px 20px 16px;display:flex;flex-direction:column;min-height:0;box-shadow:inset 0 1px 0 rgba(255,255,255,.04)}
+.rail-top{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}
+.rail-label{font-size:11px;letter-spacing:.14em;color:var(--muted)}
+.state{display:flex;align-items:center;gap:10px;font-size:20px;font-weight:600;letter-spacing:.01em}
+.pulse{width:8px;height:8px;border-radius:50%;background:var(--green);box-shadow:0 0 0 4px rgba(124,199,154,.14)}
+.state small{font-size:12px;font-weight:400;color:var(--muted);margin-left:2px}
+.kv{display:grid;grid-template-columns:84px 1fr;row-gap:0;margin-top:14px;border-top:1px solid var(--line)}
+.kv .k,.kv .v{padding:9px 0;border-bottom:1px solid var(--line);font-size:12px}
+.kv .k{color:var(--muted)}
+.kv .v{font-family:var(--mono);text-align:right;color:var(--text)}
+.rail-sub{margin-top:16px;font-size:11px;letter-spacing:.12em;color:var(--muted);margin-bottom:8px}
+.params{display:flex;flex-wrap:wrap;gap:6px}
+.param{font-family:var(--mono);font-size:11px;padding:4px 8px;border-radius:5px;background:var(--surface-2);color:var(--text);border:1px solid var(--line)}
+.param b{color:var(--muted);font-weight:400}
+.rail-link{margin-top:auto;padding-top:12px;display:flex;align-items:center;justify-content:space-between;background:transparent;border:0;color:var(--gold-bright);font-size:12px;height:32px}
+.rail-link .ic{width:14px;height:14px}
+/* log console expanded */
+.console{flex:none;height:252px;background:#0A0A0C;border-top:1px solid var(--line);display:flex;flex-direction:column}
+.console-head{height:38px;flex:none;display:flex;align-items:center;gap:10px;padding:0 20px 0 34px;border-bottom:1px solid #1C1C20}
+.console-head .ic{width:15px;height:15px;color:var(--muted)}
+.console-title{font-size:12px;font-weight:600;letter-spacing:.04em}
+.console-head .live{display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--green);font-family:var(--mono)}
+.console-head .dot{width:5px;height:5px;border-radius:50%;background:var(--green)}
+.console-meta{font-family:var(--mono);font-size:11px;color:var(--muted)}
+.console-head .spacer{flex:1}
+.console-btn{display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 9px;border-radius:6px;border:1px solid var(--line);background:transparent;color:var(--muted);font-size:11px}
+.console-btn .ic{width:13px;height:13px;color:var(--muted)}
+.console-body{flex:1;overflow:hidden;padding:8px 20px 8px 34px;font-family:var(--mono);font-size:11px;line-height:1.75;color:#B9B4AA}
+.ln{display:flex;gap:14px;white-space:nowrap;line-height:1.75}
+.ln .t{color:#8B867D;flex:none}
+.ln .src{width:58px;flex:none;text-transform:uppercase;font-size:11px;letter-spacing:.06em}
+.src.sys{color:var(--gold)}
+.src.out{color:#8E8A82}
+.src.warn{color:#D9A55B}
+.ln .msg{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.ln .msg.hl{color:var(--gold-bright);font-weight:600}
+.ln .msg.dim{color:#9A958C}
+.caret{display:inline-block;width:6px;height:12px;background:var(--gold);vertical-align:-2px;margin-left:2px}
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="brand"><span class="dsh">DSH</span><span class="name">Web Launcher</span></div>
+    <nav class="tabs">
+      <button type="button" class="tab active">控制台</button>
+      <button type="button" class="tab">启动参数</button>
+      <button type="button" class="tab">版本与升级</button>
+    </nav>
+    <div class="winctl" aria-hidden="true"></div>
+  </header>
+
+  <div class="work">
+    <section class="left">
+      <div class="eyebrow">WEB ENDPOINT — LIVE</div>
+      <div class="endpoint">
+        <span class="origin">http://127.0.0.1:3080/</span>
+        <span class="tok">?token=dsh_web_7f3c9a1e2b4d6f8a0c1e3b5d7f9a2c4e</span>
+      </div>
+      <p class="lede">这是本次会话的带令牌入口。控制台输出再长也不会影响它：点击右侧按钮即可在新窗口打开 Web UI，或复制完整地址在任意浏览器中使用。</p>
+      <div class="actions">
+        <button type="button" class="btn gold"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-world-outline"></use></svg>打开 Web UI</button>
+        <button type="button" class="btn"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-copy-outline"></use></svg>复制链接</button>
+      </div>
+      <div class="ops">
+        <button type="button" class="chip"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-refresh-outline"></use></svg>重启服务</button>
+        <button type="button" class="chip"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-player-stop-outline"></use></svg>停止</button>
+        <button type="button" class="chip upgrade"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-upload-outline"></use></svg>升级到 0.3.0-rc.2</button>
+      </div>
+    </section>
+
+    <aside class="rail">
+      <div class="rail-top">
+        <span class="rail-label">服务状态</span>
+        <span class="rail-label">PROFILE · WEB</span>
+      </div>
+      <div class="state"><span class="pulse"></span>运行中<small>已运行 2 小时 14 分</small></div>
+      <div class="kv">
+        <div class="k">进程 PID</div><div class="v">21488</div>
+        <div class="k">监听地址</div><div class="v">127.0.0.1:3080</div>
+        <div class="k">dsh 版本</div><div class="v">0.2.2-rc.5</div>
+        <div class="k">启动时间</div><div class="v">14:32:08</div>
+      </div>
+      <div class="rail-sub" style="margin-top:18px">透传给 dsh 的参数</div>
+      <div class="params">
+        <span class="param"><b>--host</b> 127.0.0.1</span>
+        <span class="param"><b>--port</b> 3080</span>
+        <span class="param"><b>--trusted-host</b> dsh.lan:3080</span>
+        <span class="param"><b>--no-open</b></span>
+      </div>
+      <button type="button" class="rail-link"><span>编辑启动参数</span><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-chevron-down-outline"></use></svg></button>
+    </aside>
+  </div>
+
+  <section class="console" aria-label="终端日志（已展开）">
+    <div class="console-head">
+      <svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-terminal-outline"></use></svg>
+      <span class="console-title">终端日志</span>
+      <span class="live"><span class="dot"></span>实时</span>
+      <span class="console-meta">1,284 行 · 自动滚动</span>
+      <span class="spacer"></span>
+      <button type="button" class="console-btn">清空</button>
+      <button type="button" class="console-btn">复制全部</button>
+      <button type="button" class="console-btn"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-chevron-down-outline"></use></svg>收起</button>
+    </div>
+    <div class="console-body">
+      <div class="ln"><span class="t">14:32:02</span><span class="src sys">system</span><span class="msg">启动器执行 dsh --profile web --host 127.0.0.1 --port 3080 --trusted-host dsh.lan:3080 --no-open</span></div>
+      <div class="ln"><span class="t">14:32:04</span><span class="src out">stdout</span><span class="msg dim">[dsh] loading profile web …</span></div>
+      <div class="ln"><span class="t">14:32:07</span><span class="src out">stdout</span><span class="msg">[dsh] web server bound on 127.0.0.1:3080</span></div>
+      <div class="ln"><span class="t">14:32:08</span><span class="src out">stdout</span><span class="msg hl">dsh web: http://127.0.0.1:3080/?token=dsh_web_7f3c9a1e2b4d6f8a0c1e3b5d7f9a2c4e</span></div>
+      <div class="ln"><span class="t">14:32:08</span><span class="src sys">system</span><span class="msg">已识别 Web 入口，状态切换为 运行中（PID 21488）</span></div>
+      <div class="ln"><span class="t">14:35:21</span><span class="src out">stdout</span><span class="msg dim">[session] created 8b2f0c1d · workspace D:\ChenSirDocument\Ancient-Projects</span></div>
+      <div class="ln"><span class="t">14:40:16</span><span class="src warn">warn</span><span class="msg">[web] non-loopback client 192.168.1.24 rejected by browser-trust fence (Host: 192.168.1.24:3080)</span></div>
+      <div class="ln"><span class="t">14:41:03</span><span class="src out">stdout</span><span class="msg dim">[session] turn started · 4 tools · model deepseek-v4</span></div>
+      <div class="ln"><span class="t">14:46:09</span><span class="src out">stdout</span><span class="msg dim">[session] turn completed in 306s · 18 tool calls</span></div>
+      <div class="ln"><span class="t">14:46:09</span><span class="src out">stdout</span><span class="msg dim">[session] idle — waiting for next message<span class="caret"></span></span></div>
+    </div>
+  </section>
+</div>
+</body>
+</html>
