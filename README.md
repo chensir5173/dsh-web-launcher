@@ -139,7 +139,7 @@ dsh-web-launcher --version | --help
 - `POST /api/plugins/remove` `{ names: [...] }` → `{ removed, restarted, warning, plugins }`
 - `POST /api/plugins/upgrade` `{ name, version? }` → `{ name, from, version, restarted, warning, plugins }`（缺省取 `dist-tags.latest`，`version` 必须已发布）
 - 插件写接口错误返回 `{ error }`（中文）；DSH 升级进行中或插件操作进行中冲突返回 409，非本机 `Origin` 返回 403。
-- `POST /api/open`（可选 JSON 体 `{ "mode": "browser" | "webview" }`）→ `{ ok, mode, url }`（不传 mode 沿用配置 windowMode；显式 `browser` 强制系统默认浏览器（低完整性下不调用）；显式 `webview` 强制内嵌 WebView2 窗口；返回 mode 为 `webview`/`app`/`browser`/`none`；无 URL 时 409；非法 mode 时 400 中文错误；低完整性（Low Integrity）时任意 mode（webview/browser/未指定）均返回 409 中文错误「无法创建内嵌 WebView2 桌面窗口或启动浏览器；请在浏览器中手动打开：<url>」并写 system 日志，不启动窗口/浏览器）
+- `POST /api/open`（可选 JSON 体 `{ "mode": "browser" | "webview" }`）→ `{ ok, mode, url }`（不传 mode 沿用配置 windowMode；显式 `browser` 强制系统默认浏览器（低完整性下不调用）；显式 `webview` 强制内嵌 WebView2 窗口；返回 mode 为 `webview`/`app`/`browser`/`none`；无 URL 时 409；非法 mode 时 400 中文错误；低完整性（Low Integrity）时任意 mode（webview/browser/未指定）均返回 409 中文错误「无法创建内嵌 WebView2 桌面窗口或启动浏览器；请在浏览器中手动打开：`<url>`」并写 system 日志，不启动窗口/浏览器）
 - `POST /api/logs/clear`
 
 ## 开发与构建
@@ -160,29 +160,18 @@ cargo run -- --no-window --no-autostart --api-port 17800   # 仅本地 API/内�
 # 前端可单独做类型检查
 cd web && npm run typecheck && cd ..
 
-# 后端其它命令（依赖已缓存时可加 --offline）
+# 发布构建（依赖已缓存时可加 --offline）
 cargo build --release
-cargo test
 # 说明：build.rs 在编译期递归扫描 web/dist 生成内嵌资源表，资源变更会触发重建；
 # 缺少 web/dist/index.html 时构建失败，并提示先在 web/ 执行 npm ci && npm run build。
 # build.rs 还会查找 Windows SDK 的 rc.exe，把 assets/app.ico 编入 exe 图标资源；
 # 找不到时仅打印 cargo:warning 并跳过（可用环境变量 RC_EXE 指定 rc.exe 路径）
 
-# 黑盒端到端测试（假 dsh / 假 npm 夹具，33 项断言）与前端静态检查
-bash tests/run-e2e.sh
-node tests/version-list.test.mjs
-node tests/ui-check.mjs
-
-# GUI 冒烟（真实 WebView2 窗口 + 假 dsh / PowerShell 窗口助手，8 项断言）
-# 需要在 Medium 及以上完整性环境运行；Low Integrity 下必须如实报告不支持并退出非零（不假通过）
-bash tests/run-gui-smoke.sh
-
-# 低完整性降级回归（受限/Low Integrity 环境必跑）
-bash tests/low-integrity-smoke.sh
-
 # 发行包打包（Windows PowerShell；版本取自 Cargo.toml，仅处理 release/dsh-web-launcher-<版本>，校验 exe 版本并清理该目录旧 web/、清除 debug.log/Zone.Identifier 后生成/校验单文件发行 zip）
 powershell -ExecutionPolicy Bypass -File scripts/package-release.ps1
 ```
+
+测试命令（Rust 单元/集成、前端单测与静态检查、黑盒 e2e、GUI 冒烟及低完整性回归）与历史验证记录见 [docs/TESTING.md](docs/TESTING.md)；历史记录保留当时的版本与环境。
 
 源码结构：
 - `src/`：`config.rs`、`args.rs`、`logbuf.rs`、`process.rs`（进程与 Job Object 进程树管理）、`runner.rs`、`upgrade.rs`、`plugins.rs`（第三方插件清单/启停/删除/升级与写互斥）、`open.rs`、`webview.rs`（原生 COM 手写 WebView2 桌面窗口宿主，含窗口线程、完成回调、内嵌 Loader 释放）、`netinfo.rs`（本机网卡 IP 枚举与推荐逻辑，Windows `GetAdaptersAddresses`）、`api.rs`（Axum 路由/SSE/静态托管）、`cli.rs`、`http_client.rs`、`main.rs`
@@ -192,32 +181,10 @@ powershell -ExecutionPolicy Bypass -File scripts/package-release.ps1
 - `web/public/brand-icon.png`：复用 DeepSeek Harness 桌面版图标（1024×1024 PNG），用于标题栏与 favicon
 - `tests/`：`fake-dsh/`、`fake-npm/`、`backend.rs`（Rust 集成测试）、`version-list.test.mjs`（可见版本前 5/展开收起纯函数单测）、`e2e.mjs`、`run-e2e.sh`、`ui-check.mjs`、`gui-smoke.mjs`、`run-gui-smoke.sh`、`low-integrity-smoke.mjs`、`low-integrity-smoke.sh`、`win-gui-helper.ps1`
 - `scripts/package-release.ps1`：单文件发行包打包脚本（从 `Cargo.toml` 读取版本，只定位版本隔离目录 `release/dsh-web-launcher-<版本>`、不触碰旧的未版本化目录，校验 exe 版本匹配、清理该版本目录内历史 `web/` 残留并校验 zip 不含 `web/` 条目、删除 debug.log 杂项、递归 `Unblock-File` 清除 `Zone.Identifier`、生成并校验版本化 zip）
+- `docs/TESTING.md`：测试命令与历史测试/验证记录（保留当时的版本与环境；结果以实际运行当前代码为准）
 - `0-AI-WorkSpace/`：本地计划与进度草稿目录（已由 `.gitignore` 忽略，不随仓库分发）
 
-## 测试与验证记录
-
-- 后端单元测试 74/74（含 WebView2、低完整性判定、开窗请求解析、npm 11/12 输出解析、本机 IP 过滤与推荐逻辑等）、集成测试 4/4 全过（`cargo test --offline`）。
-- 黑盒 e2e 33/33 PASS（H1、H2、CLI1–3、S0、C1–7、O1–3、S1–3、L1–4、R1–2、V1–2、U1–3、T1、F1、Z1；新增 H2 校验 `GET /api/local-ips` 的结构与推荐项），含停止后进程树退出、SSE、升级成功/失败、受限环境无孤儿进程等；耗时约 11 秒。
-- 前端静态检查 21 项全 PASS（0 FAIL / 0 WARN）。
-- 真实后端 + 无头 Edge 交互联调：设置页 TLS 成对校验、trustedHosts chip 保存、日志抽屉展开/过滤/收起、hash 路由、视觉对照 1280×800/1024×768 均已验证（使用假 dsh 夹具）。
-- 图标复用：`web/public/brand-icon.png` 取自 DeepSeek Harness 桌面版 `resources/icon.png`（128,820 字节）；`assets/app.ico` 经 `build.rs` 由 Windows SDK `rc.exe` 嵌入 exe，`ExtractAssociatedIcon` 提取复核为鲸鱼图标；`preview_page` 1280×800 确认标题栏与 favicon 生效。
-- 低完整性降级冒烟（`bash tests/low-integrity-smoke.sh`，release 二进制，当前 Low Mandatory Level / rid 4096）：6/6 PASS（约 4.6 秒）—— A0 低完整性环境与端口检查；A1 不带 `--no-window`、`openWindowOnLaunch=true`、`autoStart=true` 启动后 `/api/health` 正常且 `status=running`/URL 含 token；A2 `/api/logs` 的 system 行与 stderr 含「低完整性/WebView2/手动打开」提示、无自动打开浏览器声明且未尝试创建 WebView2（webviewCreationTrace=0）；A3 `POST /api/open`（webview/browser/未指定 mode）均返回 409 中文错误含「低完整性」「手动打开」、无 msedge/chrome/WebView2 后代进程、服务继续 running；A4 无新 `msedgewebview2.exe` 进程/启动器可见窗口/新崩溃事件（Application 1000/1001）；A5 清理后无残留进程与窗口、17998/31998 端口释放。
-- 桌面 GUI 冒烟（`bash tests/run-gui-smoke.sh`）已在当前低完整性环境验证拒绝假通过：直接附加运行的 `gui-report.json` 为 `lowIntegrityAbort=true`、ENV SKIP（原因「低完整性环境不支持 WebView2 桌面窗口，请使用 low-integrity-smoke」），wrapper 返回退出码 3 且不启动 launcher/WebView2。早期阶段记录的 8/8 PASS 已确认是**假阳性**（旧 B2 仅检查子窗口/`msedgewebview2.exe` 进程存在，未断言 WebView2 控制器创建成功；当时日志实际只有「环境已创建」随后崩溃 `HRESULT 0x8000FFFF`）。脚本已强化为必须看到系统日志「WebView2 控制器已创建并请求导航」且不得出现 `WebView2 错误`/`创建 WebView2 控制器失败`；真实 WebView2 内嵌窗口创建需在 Medium 及以上完整性的普通桌面会话验证。
-- 真实 dsh 启动日志捕获实测（隔离 `DSH_HOME` 到工作区，绕过沙箱禁止写 `~/.dsh`）：以 release 二进制 `serve --no-window` 托管真实 dsh 0.2.2-rc.5，从 `POST /api/start` 到 running 后 `GET /api/logs` 完整收到启动器 system 日志（启动、就绪、停止）、真实 dsh 的 stdout（`dsh web: http://127.0.0.1:31989/?token=...`）及从日志解析出的 URL；完整日志序列 seq1–7（启动/就绪/停止退出）；`POST /api/open {"mode":"safari"}` 返回 400 中文错误；`preview_page`/`look_design` 1280×800 确认概览页三按钮顺序为「浏览器打开」「桌面 WebView 打开」「复制链接」且布局正常（该轮为当时布局；后续 m02094 已回退为「打开 Web UI」+「复制链接」两按钮，见下一条）。
-- 浏览器打开修复与安全提示处理：`src/open.rs` 的 `open_default_browser` 改用 `ShellExecuteW("open")` 直接打开 URL，修复旧 `cmd.exe /D /S /C start "" "<url>"` 经 Rust 参数转义后命令畸形、弹出 Windows「找不到 \\ 文件」错误框的问题；低完整性下 CLI/API 不再自动打开浏览器也不虚报成功（手动访问提示 URL）。真实低完整性 Chrome/Edge 探测确认浏览器无法启动（Chrome 日志 OpenProcess/Mojo `0x5` 拒绝访问、退出码 `0xFFFF7001`）；`scripts/package-release.ps1` 自动删除 `debug.log`、递归 `Unblock-File` 清除 `Zone.Identifier` 并校验发行包与 zip 无 MOTW。
-- 版本列表排序与红色报错修复：`GET /api/versions` 改用单次 `npm view @deepseek-ai/dsh versions dist-tags --json`（`parse_npm_view_info` 同时解析 versions 与 dist-tags；dist-tags 缺失/格式异常时 tags 为空且不再返回整页错误）；前端 `sortVersionsDesc` 按语义化版本降序展示、`latestVersion` 在无 latest 时取最高版本。真实 npm 53 个版本联调：最新 0.3.0-rc.2 在最上方并默认选中、当前 0.2.2-rc.5 标「当前」、无红色错误横幅；`preview_page`/`look_design` 1280×800 截图确认。e2e 32/32 PASS、UI 静态检查 0 FAIL/0 WARN。
-- 概览页按钮回退与本机 IP 自动填入（m02094）：概览页操作区恢复为「打开 Web UI」主按钮 + 「复制链接」两按钮，点击主按钮不再显式指定 mode，由「启动设置」的 windowMode 决定（内嵌桌面窗口 / 默认浏览器）；「--host 绑定地址」改为下拉框，调用 `GET /api/local-ips` 自动探测并默认填入推荐 IP（本机实测 6 个地址，推荐 `192.168.31.187 · 以太网`，其余为 Tailscale/VMware/vEthernet IPv4 与 Tailscale IPv6），支持按网卡切换、「留空（使用 dsh 默认值）」与「手动输入…」任意地址；配置 host 为 null 时重新打开设置页自动填入推荐项（`preview_page`/`look_design` 1280×800 截图确认），命令预览实时显示所选 `--host`。回归：cargo test 73/73 + 集成 4/4、e2e 33/33 PASS（新增 H2 /api/local-ips 结构断言）、UI 静态检查 21 项全 PASS、低完整性冒烟 6/6 PASS（release 二进制）；发行包与 zip 已重打包并冒烟。
-
-- npm 12 版本查询兼容性修复（m02485）：npm 12.0.2 起 `npm view @deepseek-ai/dsh versions dist-tags --json` 多字段输出由顶层对象变为单元素数组 `[{"versions":[...],"dist-tags":{...}}]`（npm/cli #9160、#9745）；`src/upgrade.rs` 的 `parse_npm_view_info` 先解包该数组再复用 versions/dist-tags 解析逻辑，保留 npm 11 顶层对象与旧数组/字符串格式兼容。新增单测 `parse_npm_view_info_npm12_wrapped_array`；以真实 npm@12.0.2（临时 npx 缓存 + `DSH_LAUNCHER_NPM` 包装脚本）启动新 release 进程（17996）实测 `GET /api/versions?refresh=1` 返回 `current=0.2.2-rc.5`、`tags.latest=0.3.0-rc.2`、53 个版本、`error=null`；npm 11.19.1/11.11.0 对象输出仍正常。回归：cargo test 74/74 + 集成 4/4、e2e 33/33 PASS；发行包已重打包。
-
-- 启动设置 --host 保留上次保存的选择（0.1.5，m01832）：移除 `web/src/pages/SettingsPage.tsx` 中在 host 为空时自动填入推荐 IP 的 effect 与相关 ref；表单始终由已保存配置派生，`host=null` 显示「留空（使用 dsh 默认值）」，已保存的非推荐地址/手动输入/留空在保存并刷新重开后原样回显；`GET /api/local-ips` 仍用于下拉候选项，推荐地址仅标注「（推荐）」，提示明确「不会自动填入或覆盖」「始终按上次保存的选择显示」。后端配置语义不变（`host` 为 `null` 不传 `--host`）。验证：`cargo test --offline` 单测 91/91、集成 16/16；`node tests/version-list.test.mjs` 10/10；`node tests/ui-check.mjs` FAIL=0/WARN=0（新增 UI22 静态回归）；`npm run build` 生成 `web/dist/assets/index-C5x-CmpK.js` 297,274 字节。真实浏览器前后对照：由于低完整性 shell 无法启动 Edge，使用 Medium 完整性 PowerShell ISE 启动无头 Edge 159 + CDP（隔离用户目录），低完整性 Node 脚本经 CDP 驱动真实页面——旧 `release/dsh-web-launcher-0.1.4/dsh-web-launcher.exe` 内嵌前端在 host=null 时自动填入 `192.168.31.187 · 以太网（推荐）`（LEGACY-1 PASS，复现原问题）；0.1.5 新前端 FIXED-1~4 全 PASS：host=null 显示留空且候选数 6；选非推荐 `100.66.212.21 · Tailscale` 保存后刷新重开仍回显；保存留空后刷新重开仍为留空；手动输入 `10.1.2.3` 保存后刷新重开仍显示手动输入（每步 `GET /api/config` 校验实际写入值）。发行物：`release/dsh-web-launcher-0.1.5/`（仅 `dsh-web-launcher.exe` 4,047,360 字节，SHA-256 `7cd1d2da7c49a5a01caec89dbad0c90d8e64a031d297f61e5c6502f65b09753a` 与 `README.md`，无 `web/`）及 `release/dsh-web-launcher-0.1.5-win-x64.zip`；未触碰旧 `release/dsh-web-launcher/`、0.1.3/0.1.4 目录、历史 zip 或旧运行进程。隔离 HTTP 冒烟（0.1.5 release exe，`--no-window --no-autostart`，独立工作目录/配置/动态端口，仅启动并清理本次测试 PID）：14/14 PASS——`health` 版本 0.1.5；设置无效 `DSH_LAUNCHER_WEB_DIR` 强制回退内嵌，GET 首页引用新 `assets/index-C5x-CmpK.js`，GET 新 JS 297,274 字节且含“不会自动填入或覆盖/始终按上次保存的选择显示”；HEAD/SPA/未知 API 404 与 5 种原始路径穿越 404（`/../Cargo.toml`、`/assets/../../Cargo.toml`、`/assets/%2e%2e/%2e%2e/Cargo.toml`、`/..%5cCargo.toml`、`/%2e%2e%2fCargo.toml`）；有效外部目录覆盖首页/脚本/SPA。限制：真实内嵌桌面 WebView2 窗口与用户默认浏览器自动打开仍需在普通桌面环境人工验收；本机用户级配置未改动。
-
-- 干净克隆构建与运行验证（0.1.5）：在 `target/clone-verify` 以 `git archive HEAD` 提取仅仓库文件（82 个 tracked 文件；不含 `target/`、`release/`、`web/node_modules/`、`web/dist/`、`0-AI-WorkSpace/`、`.vscode/`）。按本节步骤验证：`npm ci`（低完整性沙箱默认全局 npm 缓存路径不可写，改用工作区 `npm_config_cache` 后成功，added 82 packages）→ `npm run build`（tsc + vite，生成 `web/dist/assets/index-C5x-CmpK.js` 297,274 字节）→ `cargo build --offline`（依赖已缓存，Finished dev）。另运行 `cargo test --offline` 全过（91 单元 + 16 集成）。生成的 `target/debug/dsh-web-launcher.exe --version` 输出 `dsh-web-launcher 0.1.5`；以 `--no-window --no-autostart` 和隔离配置/端口 17994 启动后 `GET /api/health` 返回 200 `{"ok":true,"version":"0.1.5"}`，`GET /` 返回内嵌页面并引用新 JS。普通联网环境可直接运行 `npm ci` 与 `cargo build`（无需 `--offline`）；本次低完整性沙箱仅验证本地缓存路径，测试进程已清理。
-- 升级前停止 dsh 与失败自动恢复（0.1.4）：修复 DSH 0.3.0-rc 升级时运行/启动中的 dsh 占用原生模块导致 `npm install` 报 `EBUSY`/`exit -4082` 的问题。`start_upgrade` 在同一把升级锁内读取初始状态并标记升级中；`restart=true`（默认）且 dsh 为 `starting`/`running` 时先 `stop_process` 并确认 `stopped`（停止失败/等待收敛失败则取消 npm，返回 `phase=error`），安装期间 `start`/`restart` 均由后端锁拒绝返回 409 中文错误（不依赖前端禁用）；成功后自动启动新版本并刷新入口，安装失败则自动恢复运行原版本并将恢复结果追加到日志与 `message`；`restart=false` 仍保留运行中的 dsh、不主动停止/重启。前端升级页文案与 README/API 说明同步。验证：`cargo test --offline` 单测 91/91、集成 16/16（新增 2 项停服/恢复与安装期启动门禁回归，覆盖 Running/Starting、EBUSY 场景）；黑盒 e2e 33/33 PASS（U2 升级成功自动重启新 pid，U3 失败先停后恢复新 pid 且原版本不变；因低完整性限制改用 `--prepare`/`--attach` 跑 fake dsh/fake npm 夹具）；`node tests/version-list.test.mjs` 10/10、`node tests/ui-check.mjs` FAIL=0/WARN=0、`npm run build` 成功。发行物：`release/dsh-web-launcher-0.1.4/`（仅 `dsh-web-launcher.exe` 4,047,872 字节，SHA-256 `222eb054dfc7372b5b9a44c4a67c2054b311001cb6729433183e9a96c7af6a14` 与 `README.md`，无 `web/`）及 `release/dsh-web-launcher-0.1.4-win-x64.zip`（仅 exe/README，脚本校验版本、清 MOTW 且无 `Zone.Identifier`）；未触碰旧 `release/dsh-web-launcher/`、历史 zip 或旧运行进程。隔离 HTTP 冒烟（release 单 exe，`--no-window --no-autostart`，独立工作目录/配置/动态端口，仅启动并清理本次测试 PID）：三阶段合计 30/30 检查通过（`health` 版本 0.1.4；5 个内嵌前端文件逐字节与 MIME、GET/HEAD、3 条 SPA 回退、未知 API 404、5 种路径穿越拒绝；无效 `DSH_LAUNCHER_WEB_DIR` 回退内嵌；有效外部目录覆盖首页/SPA 且不返回内嵌 JS）。限制：真实 npm 全局升级 `@deepseek-ai/dsh@0.3.0-rc.x` 与真实桌面 WebView2 交互未在本低完整性沙箱实测，升级停服/恢复行为由 fake dsh/fake npm 夹具与单元/集成/e2e 回归覆盖，请在中/高完整性桌面环境实测真实升级。
-- 单文件发行与前端内嵌（0.1.3）：`build.rs` 在编译期递归扫描 `web/dist` 生成内嵌资源表，追踪目录及每个文件变更，缺少 `web/dist/index.html` 时以中文构建错误提示先执行 `npm run build`；静态服务支持 GET/HEAD、统一 MIME/缓存/Content-Length、SPA 回退和路径穿越拒绝。发行包不再附带 `web/` 目录，仅需单个 exe；仍可用 `DSH_LAUNCHER_WEB_DIR` 或 exe 旁/工作目录 `web/dist` 覆盖内嵌前端，`DSH_LAUNCHER_WEB_DIR` 无效时直接回退内嵌。`scripts/package-release.ps1` 从 `Cargo.toml` 读取版本、校验待打包 exe 版本并清理/拒绝 `web/` 残留；发行产物使用版本化目录 `release/dsh-web-launcher-0.1.3/`，打包脚本不触碰旧的未版本化目录或历史 zip。验证：`cargo test --offline` 通过单元测试 91/91、集成测试 14/14（含内嵌资源字节、SPA 路由回退、GET/HEAD、目录穿越拒绝、外部覆盖与无外部目录时内嵌兜底）。最终发行物位于版本隔离目录 `release/dsh-web-launcher-0.1.3/`（仅有 `dsh-web-launcher.exe` 4,042,752 字节与 `README.md`，无 `web/`）；未触碰旧 `release/dsh-web-launcher/` 目录、历史 zip 或其中运行中的 0.1.2 进程。另以编译产物 exe 在独立工作目录、独立配置/`DSH_HOME` 与动态端口上做隔离 HTTP 冒烟（`--no-window --no-autostart`，仅启动并强制清理本次测试子进程）：26/26 检查通过，`/api/health` 报告版本 `0.1.3`；单文件从内嵌资源提供 5 个前端文件（含 297,423 字节的 JS、CSS、图标），逐一核对字节与 MIME、支持 GET/HEAD、SPA 路由回退至 `index.html`、未知 API 返回 404，5 种原始/URL 编码路径穿越均返回 404；无效 `DSH_LAUNCHER_WEB_DIR` 直接回退内嵌资源，有效外部覆盖目录可替换内嵌首页与脚本。该冒烟仅验证单文件 HTTP 托管与隔离打包；真实桌面 WebView2 窗口交互仍需在 Medium 及以上完整性的普通桌面会话人工验收。
-- 插件管理与版本列表折叠（0.1.2）：新增第三方插件清单/启停/批量删除/升级（默认 `dist-tags.latest`，可指定精确版本，仅 registry 来源可升级，仅管理 profile `dependencies` 中非 `@deepseek-ai/*` 插件）与「插件管理」页；DSH 与插件版本列表默认最多显示最新 5 个，可「展开更多」/「收起」。验证：`cargo test --offline` 单测 90/90（含插件模块 16 项）+ 集成测试 14/14（含插件 HTTP 集成 10 项：清单与来源分类、批量启停幂等、非法请求不写盘、批量删除、版本查询与软错误、升级默认最新与指定版本、升级失败保留已安装版本、Origin 校验、DSH 运行中先停后重启）；`node tests/version-list.test.mjs` 10/10；`node tests/ui-check.mjs` FAIL=0 WARN=0；`npm run build` 与 release 构建成功。另以真实 `dsh plugin --help` 确认参数转发给 profile 的 pnpm（`add <pkg> --save-exact`、`remove <pkg...>`）。真实 pnpm 联网查询/安装与真实 DSH 进程内的插件启停升级未在本沙箱实测（均以隔离 `DSH_LAUNCHER_DSH_HOME` 的 fake dsh / fake pnpm 夹具验证）。
-
-### 已知限制
+## 已知限制
 
 - 本机 AI 沙箱进程为低完整性（Low Mandatory Level，S-1-16-4096），禁止写 `~/.dsh` 与全局 npm 安装；「真实 dsh 启动」已通过将 `DSH_HOME` 隔离到工作区实测，「真实 npm 升级」仍仅通过夹具验证。低完整性下 Windows 不允许创建 WebView2：`msedgewebview2.exe` 158.0.4370.61 在 `msedge.dll` 中崩溃（异常 `0x80000003`，偏移 `0x8f52a64`，Fault bucket 1348126485873275506），控制器回调返回 `0x8000FFFF`；低完整性进程也无法启动 Chrome/Edge（OpenProcess/Mojo `0x5` 拒绝访问）。启动器现检测进程令牌完整性级别，低完整性时不尝试创建 WebView2、不自动打开浏览器，输出含 URL 的中文手动打开提示并继续提供 API，API 所有 open 请求返回 409 中文错误。真实内嵌 WebView2 桌面窗口与普通桌面 ShellExecuteW 浏览器打开尚未在完整桌面环境验收，首次在普通桌面使用时请人工冒烟（启动、打开 Web UI、升级、关闭）。
 - 内嵌显式桌面窗口依赖 Microsoft Edge WebView2 Runtime；`--no-window` 或回退模式下仍使用 Edge/Chrome `--app` 或默认浏览器。
