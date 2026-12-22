@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # macOS 打包脚本：把 release 可执行文件打成带图标、可双击启动的 .app。
 # 输出：release/dsh-web-launcher-<版本>-macos/DSH Web Launcher.app
+#      release/dsh-web-launcher-<版本>-macos-<arch>.zip（arch：arm64 / x64）
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -22,7 +23,7 @@ if [[ ! -f web/dist/index.html ]]; then
   exit 1
 fi
 
-for tool in cargo sips iconutil plutil; do
+for tool in cargo sips iconutil plutil ditto; do
   if ! command -v "$tool" >/dev/null 2>&1; then
     echo "缺少 macOS 打包所需命令：$tool" >&2
     exit 1
@@ -127,3 +128,19 @@ fi
 echo "OK: $APP"
 echo "版本: $VERSION ($REPORTED)"
 echo "启动: open \"$APP\""
+
+# 生成发行 zip：zip 根为 DSH Web Launcher.app，保留符号链接、权限与签名。
+RAW_ARCH="$(uname -m)"
+case "$RAW_ARCH" in
+  arm64|aarch64) ARCH="arm64" ;;
+  x86_64|amd64) ARCH="x64" ;;
+  *) ARCH="$RAW_ARCH" ;;
+esac
+ZIP="release/dsh-web-launcher-${VERSION}-macos-${ARCH}.zip"
+rm -f "$ZIP"
+ditto -c -k --keepParent "$APP" "$ZIP"
+if [[ ! -s "$ZIP" ]]; then
+  echo "zip 生成失败：$ZIP" >&2
+  exit 1
+fi
+echo "ZIP: $ZIP"

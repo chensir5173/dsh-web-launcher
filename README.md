@@ -36,6 +36,8 @@ release/dsh-web-launcher-0.1.6/
 
 > 打包脚本只操作与 `Cargo.toml` 版本匹配的 `release/dsh-web-launcher-<版本>` 目录，不会覆盖或删除旧的未版本化 `release/dsh-web-launcher/` 目录或历史 zip。若该版本启动器正在运行，请先退出再重新打包；不要停止用户正在使用的旧进程。
 
+> 想自己出包：Windows 双击根目录 `build-release.bat`，macOS 双击根目录 `build-release.command`（等价于 `node scripts/build-release.mjs`），产物为 `release/dsh-web-launcher-<版本>-win-x64.zip` 或 `release/dsh-web-launcher-<版本>-macos-<arch>.zip`，详见「开发与构建」。
+
 1. 双击 `dsh-web-launcher.exe`（或命令行运行）：等价于 `serve`，会启动本地 API（默认 `http://127.0.0.1:17800`）、自动启动 dsh，并用内嵌 WebView2 桌面窗口打开启动器界面（独占控制台会自动隐藏）。若当前进程处于低完整性（如受限沙箱），不会创建桌面窗口或启动浏览器，请按控制台/日志提示的 `http://127.0.0.1:<apiPort>/` 地址在普通浏览器中手动打开。
 2. 若 dsh 启动成功，概览页会显示 `http://127.0.0.1:<port>/?token=...`，点击「打开 Web UI」会按「启动设置 → 打开 Web UI 的方式」打开（默认「内嵌桌面窗口」，可切换为「默认浏览器」；低完整性环境按上文提示手动打开），或点击「复制链接」；也可在设置中关闭 `--no-open` 让 dsh 自行打开。
 3. 关闭全部启动器/Web UI 窗口后启动器会优雅退出并停止 dsh；从终端启动时 Ctrl+C 同样有效。
@@ -50,15 +52,20 @@ macOS 版使用 `tao` + `wry`（WKWebView）+ `muda` 菜单，窗口由启动器
 - 「打开 Web UI」仍由设置里的 `windowMode` 决定：`app`（「内嵌桌面窗口」）在 macOS 上走原生 WKWebView 窗口，`browser`（「默认浏览器」）走系统默认浏览器（`open <url>`）。旧版本留下的 `browser` 配置不会被改写——想要内嵌窗口请在「启动设置 → 打开 Web UI 的方式」里选「内嵌桌面窗口」并保存。
 - 需要无窗口/仅 API 时，可在终端里直接运行 `DSH Web Launcher.app/Contents/MacOS/dsh-web-launcher --no-window`。
 
-构建与打包（需在 macOS 上执行，依赖 `sips`、`iconutil`、`plutil`；`web/dist` 需已构建）：
+构建与打包（需在 macOS 上执行，依赖 Node 20+、Rust、`sips`、`iconutil`、`plutil`、`ditto`）：
 
 ```bash
+# 一键构建（前端 + cargo release + .app + zip）；也可在访达中双击根目录 build-release.command：
+node scripts/build-release.mjs
+# 复用已有 release 产物，只重新生成 .app 与 zip：
+node scripts/build-release.mjs --skip-build
+
+# 只打 .app + zip（web/dist 需已构建；SKIP_BUILD=1 可复用已有 cargo build --release）：
 ./scripts/package-macos.sh
-# 复用已有 cargo build --release：
 SKIP_BUILD=1 ./scripts/package-macos.sh
 ```
 
-产物为 `release/dsh-web-launcher-<版本>-macos/DSH Web Launcher.app`（可拖进「应用程序」）。脚本会从 `design/brand-icon.png` 生成 `AppIcon.icns`、写 `Info.plist`、执行 ad-hoc `codesign` 校验，并核对二进制 `--version`。当前脚本只构建本机架构（arm64 机器得到 arm64 包），未做 Developer ID 签名与 Apple 公证；下载来的副本可能被 Gatekeeper 拦截，可用右键 → 打开。
+产物为 `release/dsh-web-launcher-<版本>-macos/DSH Web Launcher.app`（可拖进「应用程序」）和 `release/dsh-web-launcher-<版本>-macos-<arch>.zip`（zip 根为 `DSH Web Launcher.app`，arch 为 arm64 或 x64）。脚本会从 `design/brand-icon.png` 生成 `AppIcon.icns`、写 `Info.plist`、执行 ad-hoc `codesign` 校验、核对二进制 `--version` 并生成发行 zip。当前只构建本机架构，未做 Developer ID 签名与 Apple 公证；下载来的副本可能被 Gatekeeper 拦截，可用右键 → 打开。
 
 ### 前端资源内嵌与外部覆盖
 
@@ -191,8 +198,16 @@ cargo build --release
 # 发行包打包（Windows PowerShell；版本取自 Cargo.toml，仅处理 release/dsh-web-launcher-<版本>，校验 exe 版本并清理该目录旧 web/、清除 debug.log/Zone.Identifier 后生成/校验单文件发行 zip）
 powershell -ExecutionPolicy Bypass -File scripts/package-release.ps1
 
-# macOS 发行包打包（生成 .app，详见上文「macOS 桌面版（.app）」；SKIP_BUILD=1 可复用已有 release 构建）
+# macOS 发行包打包（生成 .app + zip，详见上文「macOS 桌面版（.app）」；SKIP_BUILD=1 可复用已有 release 构建）
 ./scripts/package-macos.sh
+
+# 一键构建并生成发行 zip（跨平台，Node 20+）：
+#   Windows 可双击根目录 build-release.bat；macOS 可双击根目录 build-release.command
+node scripts/build-release.mjs
+# 跳过编译，复用已有 release 产物只重新打包：
+node scripts/build-release.mjs --skip-build
+# 产物：release/dsh-web-launcher-<版本>-win-x64.zip（Windows）
+#       release/dsh-web-launcher-<版本>-macos-<arch>.zip（macOS，arch 为 arm64 或 x64）
 ```
 
 测试命令（Rust 单元/集成、前端单测与静态检查、黑盒 e2e、GUI 冒烟及低完整性回归）与历史验证记录见 [docs/TESTING.md](docs/TESTING.md)；历史记录保留当时的版本与环境。
@@ -205,13 +220,15 @@ powershell -ExecutionPolicy Bypass -File scripts/package-release.ps1
 - `web/public/brand-icon.png`：复用 DeepSeek Harness 桌面版图标（1024×1024 PNG），用于标题栏与 favicon
 - `tests/`：`fake-dsh/`、`fake-npm/`、`backend.rs`（Rust 集成测试）、`version-list.test.mjs`（可见版本前 5/展开收起纯函数单测）、`e2e.mjs`、`run-e2e.sh`、`ui-check.mjs`、`gui-smoke.mjs`、`run-gui-smoke.sh`、`low-integrity-smoke.mjs`、`low-integrity-smoke.sh`、`win-gui-helper.ps1`
 - `scripts/package-release.ps1`：单文件发行包打包脚本（从 `Cargo.toml` 读取版本，只定位版本隔离目录 `release/dsh-web-launcher-<版本>`、不触碰旧的未版本化目录，校验 exe 版本匹配、清理该版本目录内历史 `web/` 残留并校验 zip 不含 `web/` 条目、删除 debug.log 杂项、递归 `Unblock-File` 清除 `Zone.Identifier`、生成并校验版本化 zip）
-- `scripts/package-macos.sh`：macOS `.app` 打包脚本（从 `Cargo.toml` 读版本 → `cargo build --release`，`SKIP_BUILD=1` 可跳过 → 由 `design/brand-icon.png` 经 `sips`/`iconutil` 生成 `AppIcon.icns` → 写 `Info.plist` → ad-hoc `codesign` 并校验 → 输出 `release/dsh-web-launcher-<版本>-macos/DSH Web Launcher.app`；只构建当前机器架构）
+- `scripts/package-macos.sh`：macOS `.app` 打包脚本（从 `Cargo.toml` 读版本 → `cargo build --release`，`SKIP_BUILD=1` 可跳过 → 由 `design/brand-icon.png` 经 `sips`/`iconutil` 生成 `AppIcon.icns` → 写 `Info.plist` → ad-hoc `codesign` 并校验 → 输出 `release/dsh-web-launcher-<版本>-macos/DSH Web Launcher.app`，并用 `ditto` 生成 `release/dsh-web-launcher-<版本>-macos-<arch>.zip`；只构建当前机器架构）
+- `scripts/build-release.mjs`：跨平台一键构建脚本（Node 20+，仅 Windows/macOS：按需 `npm ci` + `npm run build` → `cargo build --release` → 调 `package-release.ps1` 或 `package-macos.sh` 打包；`--skip-build` 复用已有 release 产物只重新打包；最后打印 zip 路径/大小/SHA-256）
+- `build-release.bat` / `build-release.command`：根目录双击入口（Windows / macOS），转调 `scripts/build-release.mjs`，结束后暂停显示结果并透传退出码
 - `docs/TESTING.md`：测试命令与历史测试/验证记录（保留当时的版本与环境；结果以实际运行当前代码为准）
 - `0-AI-WorkSpace/`：本地计划与进度草稿目录（已由 `.gitignore` 忽略，不随仓库分发）
 
 ## 已知限制
 
-- macOS 版由 `scripts/package-macos.sh` 打包：只产出当前机器架构的 `.app`，使用 ad-hoc 签名、未做 Developer ID 签名与 Apple 公证（经网络下载的副本可能被 Gatekeeper 拦截）。`windowMode=app` 在 macOS 才使用原生 WKWebView 窗口；旧配置里的 `browser` 仍打开系统默认浏览器。
+- macOS 版由 `scripts/package-macos.sh` 打包：只产出当前机器架构的 `.app` 与 `-macos-<arch>.zip`，使用 ad-hoc 签名、未做 Developer ID 签名与 Apple 公证（经网络下载的副本可能被 Gatekeeper 拦截）。`windowMode=app` 在 macOS 才使用原生 WKWebView 窗口；旧配置里的 `browser` 仍打开系统默认浏览器。
 - 本机 AI 沙箱进程为低完整性（Low Mandatory Level，S-1-16-4096），禁止写 `~/.dsh` 与全局 npm 安装；「真实 dsh 启动」已通过将 `DSH_HOME` 隔离到工作区实测，「真实 npm 升级」仍仅通过夹具验证。低完整性下 Windows 不允许创建 WebView2：`msedgewebview2.exe` 158.0.4370.61 在 `msedge.dll` 中崩溃（异常 `0x80000003`，偏移 `0x8f52a64`，Fault bucket 1348126485873275506），控制器回调返回 `0x8000FFFF`；低完整性进程也无法启动 Chrome/Edge（OpenProcess/Mojo `0x5` 拒绝访问）。启动器现检测进程令牌完整性级别，低完整性时不尝试创建 WebView2、不自动打开浏览器，输出含 URL 的中文手动打开提示并继续提供 API，API 所有 open 请求返回 409 中文错误。真实内嵌 WebView2 桌面窗口与普通桌面 ShellExecuteW 浏览器打开尚未在完整桌面环境验收，首次在普通桌面使用时请人工冒烟（启动、打开 Web UI、升级、关闭）。
 - 内嵌显式桌面窗口依赖 Microsoft Edge WebView2 Runtime；`--no-window` 或回退模式下仍使用 Edge/Chrome `--app` 或默认浏览器。
 - 版本列表来自 npm 公开 registry，需要网络；一次 `npm view` 同时查询 versions 与 dist-tags，已兼容 npm 11 的顶层对象输出与 npm 12 的多字段单元素数组包装输出；dist-tags 缺失时前端自动用最高版本号兜底且不显示整页错误，查询失败时版本页显示错误并支持重试，不影响已安装 dsh 的使用。
