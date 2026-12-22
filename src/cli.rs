@@ -876,6 +876,10 @@ async fn cmd_serve(
         return exit_code;
     }
 
+    // Windows 下由 WebView2 关闭通知触发的退出通道：声明在 cfg 块之外，供第 8 步等待使用。
+    #[cfg(windows)]
+    let mut shutdown_rx: Option<tokio::sync::mpsc::UnboundedReceiver<()>> = None;
+
     #[cfg(not(target_os = "macos"))]
     {
         // 7. 桌面 GUI 模式：仅非低完整性环境启用 WebView2（低完整性下 msedgewebview2 会崩溃）。
@@ -885,8 +889,6 @@ async fn cmd_serve(
         let low_integrity = crate::webview::is_low_integrity();
         #[cfg(not(windows))]
         let low_integrity = false;
-        #[cfg(windows)]
-        let mut shutdown_rx: Option<tokio::sync::mpsc::UnboundedReceiver<()>> = None;
         #[cfg(windows)]
         if !no_window && !low_integrity {
             crate::webview::set_gui_enabled(true);
