@@ -1,16 +1,19 @@
-//! 内嵌 WebView2 窗口宿主（Windows 原生 COM，无第三方 crate）。
+//! 内嵌窗口宿主：Windows 是 WebView2 原生 COM（无第三方 crate），macOS 是 WKWebView（见 `macos.rs`）。
 //!
 //! WebView2Loader.dll 与 WebView2 用户数据目录优先放在 `%LOCALAPPDATA%\dsh-web-launcher`；
 //! 该目录不可写（受限沙箱/策略）时依次回退到 `%TEMP%\dsh-web-launcher` 与 `<exe 目录>\dsh-web-launcher-data`。
 //!
-//! 非 Windows 平台提供可编译 stub：open_window / open_window_blocking 返回 Err。
+//! 其它非 Windows 平台提供可编译 stub：open_window / open_window_blocking 返回 Err。
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+#[cfg(windows)]
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use tokio::sync::mpsc::UnboundedSender;
 
 static GUI_ENABLED: AtomicBool = AtomicBool::new(false);
+#[cfg(windows)]
 static WINDOW_COUNT: AtomicUsize = AtomicUsize::new(0);
 static SHUTDOWN_NOTIFIER: OnceLock<Mutex<Option<UnboundedSender<()>>>> = OnceLock::new();
 static LOG_HOOK: OnceLock<Mutex<Option<Arc<dyn Fn(&str, String) + Send + Sync>>>> = OnceLock::new();
@@ -80,6 +83,7 @@ pub fn install_shutdown_notifier(tx: UnboundedSender<()>) {
     *g = Some(tx);
 }
 
+#[cfg(windows)]
 fn notify_shutdown() {
     if let Some(cell) = SHUTDOWN_NOTIFIER.get() {
         let tx = cell.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -90,7 +94,9 @@ fn notify_shutdown() {
 }
 
 /// 每个窗口线程一个 guard：线程结束（正常关闭或失败）时递减计数，减到 0 通知 serve 退出。
+#[cfg(windows)]
 struct WindowGuard;
+#[cfg(windows)]
 impl Drop for WindowGuard {
     fn drop(&mut self) {
         if WINDOW_COUNT.fetch_sub(1, Ordering::SeqCst) == 1 {
@@ -99,6 +105,7 @@ impl Drop for WindowGuard {
     }
 }
 
+#[cfg(windows)]
 fn spawn_failed_cleanup() {
     if WINDOW_COUNT.fetch_sub(1, Ordering::SeqCst) == 1 {
         notify_shutdown();
@@ -190,7 +197,11 @@ pub fn open_window(url: &str, title: &str) -> Result<(), String> {
             }
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::macos::open_window(url, title)
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         let _ = (url, title);
         Err("当前平台不支持内嵌 WebView2 窗口（仅 Windows 可用）".to_string())
@@ -224,7 +235,13 @@ pub fn open_window_blocking(url: &str, title: &str) -> Result<(), String> {
             }
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        // 需在主线程、tokio 运行时内调用：直接进入 macOS 事件循环，窗口关闭时返回。
+        let _ = title;
+        crate::macos::run(url, true, || {}).map(|_| ())
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         let _ = (url, title);
         Err("当前平台不支持内嵌 WebView2 窗口（仅 Windows 可用）".to_string())
@@ -1390,6 +1407,9 @@ mod tests {
         );
     }
 
+    // WebView2 userDataFolder 的绝对路径/宽字符串约束仅适用于 Windows；其它平台
+    // local_appdata_dir() 没有 LOCALAPPDATA 时会回落到 "."（该路径不参与非 Windows 运行）。
+    #[cfg(windows)]
     #[test]
     fn webview_user_data_dir_is_absolute_and_wide_no_quotes() {
         let d = webview_user_data_dir();
@@ -1461,10 +1481,15 @@ mod tests {
 
     #[test]
     fn open_window_stub_behavior() {
-        #[cfg(not(windows))]
+        #[cfg(all(not(windows), not(target_os = "macos")))]
         {
             assert!(open_window("http://127.0.0.1:1/", "x").is_err());
             assert!(open_window_blocking("http://127.0.0.1:1/", "x").is_err());
+        }
+        #[cfg(target_os = "macos")]
+        {
+            // 事件循环尚未启动时，open_window 应返回错误而不是 panic
+            assert!(open_window("http://127.0.0.1:1/", "x").is_err());
         }
         // Windows 上不在此处真正开窗（避免弹 GUI）；仅验证 GUI 开关存取
         set_gui_enabled(true);

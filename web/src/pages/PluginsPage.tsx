@@ -2,10 +2,12 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import { useLauncher } from '../state/LauncherContext'
 import * as api from '../lib/api'
 import type {
+  PluginBatchUpgradeResponse,
   PluginInfo,
   PluginsResponse,
   PluginMutationResponse,
   PluginSource,
+  PluginUpdateInfo,
   PluginVersionsResponse,
 } from '../lib/types'
 import { compareVersions, isPrerelease, sortVersionsDesc } from '../lib/versions'
@@ -72,7 +74,7 @@ function toggleErrorText(action: 'enable' | 'disable'): string {
 }
 
 interface BusyState {
-  kind: 'toggle' | 'batch' | 'remove'
+  kind: 'toggle' | 'batch' | 'remove' | 'upgrade'
   label: string
 }
 
@@ -85,6 +87,12 @@ interface VersionPanelState {
   expanded: boolean
   submitting: boolean
   submitError: string | null
+}
+
+interface UpgradeDialogState {
+  names: string[]
+  report: PluginBatchUpgradeResponse | null
+  error: string | null
 }
 
 function isPanelOpen(panel: VersionPanelState | null, name: string): boolean {
@@ -105,6 +113,11 @@ export function PluginsPage() {
   const [confirmRemove, setConfirmRemove] = useState<string[] | null>(null)
   const [panel, setPanel] = useState<VersionPanelState | null>(null)
   const panelReqRef = useRef(0)
+  const [updates, setUpdates] = useState<Record<string, PluginUpdateInfo>>({})
+  const [updatesLoading, setUpdatesLoading] = useState(true)
+  const [updatesError, setUpdatesError] = useState<string | null>(null)
+  const updatesReqRef = useRef(0)
+  const [upgradeDialog, setUpgradeDialog] = useState<UpgradeDialogState | null>(null)
 
   const plugins = useMemo(() => data?.plugins ?? [], [data])
 
@@ -136,6 +149,35 @@ export function PluginsPage() {
   useEffect(() => {
     void loadPlugins('initial')
   }, [loadPlugins])
+
+  /** 单独查询更新状态：失败不影响插件列表，但会清掉旧结果，避免基于过期信息展示升级按钮。 */
+  const loadUpdates = useCallback(async (): Promise<void> => {
+    const req = ++updatesReqRef.current
+    setUpdatesLoading(true)
+    setUpdatesError(null)
+    try {
+      const res = await api.getPluginUpdates()
+      if (updatesReqRef.current !== req) return
+      const next: Record<string, PluginUpdateInfo> = {}
+      for (const item of Array.isArray(res.plugins) ? res.plugins : []) {
+        if (item && typeof item.name === 'string') next[item.name] = item
+      }
+      setUpdates(next)
+    } catch (err) {
+      if (updatesReqRef.current !== req) return
+      setUpdates({})
+      setUpdatesError(errorMessage(err, '检查插件更新失败'))
+    } finally {
+      if (updatesReqRef.current === req) setUpdatesLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void loadUpdates()
+    return () => {
+      updatesReqRef.current += 1
+    }
+  }, [loadUpdates])
 
   const closePanel = useCallback(() => {
     panelReqRef.current += 1
@@ -312,6 +354,7 @@ export function PluginsPage() {
       if (res.warning) pushToast('error', res.warning)
       closePanel()
       await loadPlugins('silent')
+      void loadUpdates()
     } catch (err) {
       const msg = errorMessage(err, '升级插件失败')
       setPanel((prev) =>
@@ -321,15 +364,58 @@ export function PluginsPage() {
     }
   }
 
-  // 删除确认对话框：Esc 关闭（操作进行中不响应）
+  const handleBatchUpgrade = async () => {
+    if (!upgradeDialog || anyBusy) return
+    const names = [...upgradeDialog.names]
+    if (names.length === 0) return
+    setOpError(null)
+    setUpgradeDialog((prev) => (prev ? { ...prev, error: null } : prev))
+    setBusy({ kind: 'upgrade', label: '正在批量升级所选插件…' })
+    try {
+      const res = await api.upgradePlugins(names)
+      applyPlugins(res.plugins)
+      setUpgradeDialog((prev) => (prev ? { ...prev, report: res, error: null } : prev))
+      const results = Array.isArray(res.results) ? res.results : []
+      const upgraded = results.filter((r) => r.status === 'upgraded')
+      const skipped = results.filter((r) => r.status === 'skipped').length
+      const failed = results.filter((r) => r.status === 'failed').length
+      if (upgraded.length > 0) {
+        const done = new Set(upgraded.map((r) => r.name))
+        setSelected((prev) => prev.filter((n) => !done.has(n)))
+      }
+      const parts: string[] = []
+      if (upgraded.length > 0) parts.push('已升级 ' + upgraded.length + ' 个')
+      if (skipped > 0) parts.push('跳过 ' + skipped + ' 个')
+      if (failed > 0) parts.push('失败 ' + failed + ' 个')
+      pushToast(
+        failed > 0 ? 'error' : 'success',
+        parts.length > 0 ? '批量升级完成：' + parts.join('，') : '没有插件需要处理',
+      )
+      if (res.warning) pushToast('error', res.warning)
+      await loadPlugins('silent')
+      void loadUpdates()
+    } catch (err) {
+      const msg = errorMessage(err, '批量升级插件失败')
+      setUpgradeDialog((prev) => (prev ? { ...prev, error: msg } : prev))
+      setOpError(msg)
+      pushToast('error', msg)
+      await loadPlugins('silent')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  // 确认弹窗：Esc 关闭（操作进行中不响应）
   useEffect(() => {
-    if (!confirmRemove) return
+    if (!confirmRemove && !upgradeDialog) return
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !anyBusy) setConfirmRemove(null)
+      if (e.key !== 'Escape' || anyBusy) return
+      if (confirmRemove) setConfirmRemove(null)
+      if (upgradeDialog) setUpgradeDialog(null)
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [confirmRemove, anyBusy])
+  }, [confirmRemove, upgradeDialog, anyBusy])
 
   const keyword = query.trim().toLowerCase()
   const filtered = useMemo(() => {
@@ -349,6 +435,9 @@ export function PluginsPage() {
   const selectedPlugins = plugins.filter((p) => selected.includes(p.name))
   const selectedEnabledCount = selectedPlugins.filter((p) => p.enabled).length
   const selectedDisabledCount = selectedPlugins.length - selectedEnabledCount
+  const selectedUpgradeCount = upgradeCandidates(selected, plugins, updates).filter(
+    (c) => c.canUpgrade || c.needsCheck,
+  ).length
   const filteredSelectedCount = filtered.filter((p) => selected.includes(p.name)).length
   const allFilteredSelected = filtered.length > 0 && filteredSelectedCount === filtered.length
   const someFilteredSelected = filteredSelectedCount > 0 && !allFilteredSelected
@@ -381,6 +470,7 @@ export function PluginsPage() {
     if (anyBusy || loading) return
     setOpError(null)
     void loadPlugins('refresh')
+    void loadUpdates()
   }
 
   const serviceActive = status?.state === 'running' || status?.state === 'starting' || status?.state === 'stopping'
@@ -395,7 +485,7 @@ export function PluginsPage() {
       <div className="head">
         <div>
           <h1>插件管理</h1>
-          <div className="sub">启用、关闭、删除第三方插件并切换版本；官方 @deepseek-ai/* 插件不在管理范围</div>
+          <div className="sub">启用、关闭、删除、批量升级第三方插件或切换版本；官方 @deepseek-ai/* 插件不在管理范围</div>
         </div>
         <div className="head-actions">
           <button type="button" className="btn" onClick={handleRefresh} disabled={anyBusy || loading}>
@@ -475,6 +565,26 @@ export function PluginsPage() {
           <div className="alert info" role="status">
             <Icon name="info-circle" />
             <span>{data.error}</span>
+          </div>
+        )}
+
+        {updatesError && (
+          <div className="v-error" role="alert">
+            <Icon name="info-circle" />
+            <div className="v-error-body">
+              <span>{updatesError}</span>
+              <button type="button" className="btn" onClick={() => void loadUpdates()} disabled={anyBusy || updatesLoading}>
+                <Icon name="refresh" className={updatesLoading ? 'ic spin' : 'ic'} />
+                重试检查
+              </button>
+            </div>
+          </div>
+        )}
+
+        {updatesLoading && data && (
+          <div className="plg-updates-note" role="status">
+            <Icon name="refresh" className="ic spin" />
+            <span>正在检查可升级版本…</span>
           </div>
         )}
 
@@ -584,6 +694,25 @@ export function PluginsPage() {
                 </button>
                 <button
                   type="button"
+                  className="btn sm"
+                  disabled={anyBusy || selectedUpgradeCount === 0 || updatesLoading}
+                  title={
+                    selected.length === 0
+                      ? '请先选择插件'
+                      : selectedUpgradeCount === 0
+                        ? '所选插件均无需升级（已是最新版本或非 npm 来源）'
+                        : '升级所选插件，无需升级的插件会自动跳过'
+                  }
+                  onClick={() => {
+                    if (anyBusy || updatesLoading || selectedUpgradeCount === 0) return
+                    setUpgradeDialog({ names: [...selected], report: null, error: null })
+                  }}
+                >
+                  <Icon name="upload" />
+                  批量升级
+                </button>
+                <button
+                  type="button"
                   className="btn sm danger"
                   disabled={anyBusy || selected.length === 0}
                   title={selected.length === 0 ? '请先选择插件' : '删除所选插件（需要确认）'}
@@ -613,6 +742,7 @@ export function PluginsPage() {
                   const open = isPanelOpen(panel, p.name)
                   const registry = isRegistryPlugin(p)
                   const checked = selected.includes(p.name)
+                  const hasUpdate = registry && updates[p.name]?.updateAvailable === true
                   return (
                     <Fragment key={p.name}>
                       <div className={'plg-row' + (open ? ' open' : '')} role="listitem">
@@ -631,6 +761,11 @@ export function PluginsPage() {
                               {sourceLabel(p.source)}
                             </span>
                             <span className="plg-spec" title={'规格 ' + p.spec}>{p.spec || '—'}</span>
+                            {!registry && (
+                              <span className="plg-hint" title={NON_REGISTRY_HINT}>
+                                {NON_REGISTRY_HINT}
+                              </span>
+                            )}
                           </span>
                         </div>
                         <div className="plg-ver" title={p.version ? '已安装版本 ' + p.version : '未读取到已安装版本'}>
@@ -650,32 +785,38 @@ export function PluginsPage() {
                           />
                         </div>
                         <div className="plg-actions">
-                          {registry ? (
+                          {registry && hasUpdate && (
                             <button
                               type="button"
-                              className={'btn sm plg-upgrade-btn' + (open ? ' on' : '')}
+                              className={'btn sm primary plg-upgrade-btn' + (open ? ' on' : '')}
                               aria-expanded={open}
                               aria-controls={'plugin-panel-' + p.name}
                               disabled={anyBusy}
                               onClick={() => openPanel(p)}
-                              title={open ? '收起版本面板' : '查看可用版本并升级或切换'}
+                              title={
+                                updates[p.name]?.latest
+                                  ? '升级到 ' + updates[p.name].latest
+                                  : open
+                                    ? '收起版本面板'
+                                    : '查看可用版本并升级'
+                              }
                             >
                               <Icon name="upload" />
                               升级
                             </button>
-                          ) : (
-                            <>
-                              <button
-                                type="button"
-                                className="btn sm plg-upgrade-btn"
-                                disabled
-                                title={NON_REGISTRY_HINT}
-                              >
-                                <Icon name="upload" />
-                                升级
-                              </button>
-                              <span className="plg-up-hint">{NON_REGISTRY_HINT}</span>
-                            </>
+                          )}
+                          {registry && (
+                            <button
+                              type="button"
+                              className={'btn sm plg-version-btn' + (open && !hasUpdate ? ' on' : '')}
+                              aria-expanded={open}
+                              aria-controls={'plugin-panel-' + p.name}
+                              disabled={anyBusy}
+                              onClick={() => openPanel(p)}
+                              title={open ? '收起版本面板' : '查看版本并切换'}
+                            >
+                              版本
+                            </button>
                           )}
                         </div>
                       </div>
@@ -756,6 +897,298 @@ export function PluginsPage() {
           </div>
         </div>
       )}
+
+      {upgradeDialog && (
+        <BatchUpgradeDialog
+          names={upgradeDialog.names}
+          plugins={plugins}
+          updates={updates}
+          report={upgradeDialog.report}
+          error={upgradeDialog.error}
+          busy={anyBusy}
+          busyLabel={busy?.label ?? null}
+          onConfirm={() => void handleBatchUpgrade()}
+          onClose={() => {
+            if (anyBusy) return
+            setUpgradeDialog(null)
+          }}
+        />
+      )}
+    </div>
+  )
+}
+
+interface BatchUpgradeDialogProps {
+  names: string[]
+  plugins: PluginInfo[]
+  updates: Record<string, PluginUpdateInfo>
+  report: PluginBatchUpgradeResponse | null
+  error: string | null
+  busy: boolean
+  busyLabel: string | null
+  onConfirm: () => void
+  onClose: () => void
+}
+
+interface UpgradeCandidate {
+  name: string
+  plugin: PluginInfo | null
+  update: PluginUpdateInfo | undefined
+  canUpgrade: boolean
+  needsCheck: boolean
+  skipReason: string | null
+}
+
+const BATCH_STATUS_LABELS: Record<string, string> = {
+  upgraded: '已升级',
+  skipped: '已跳过',
+  failed: '失败',
+}
+
+function upgradeCandidates(
+  names: string[],
+  plugins: PluginInfo[],
+  updates: Record<string, PluginUpdateInfo>,
+): UpgradeCandidate[] {
+  const byName = new Map(plugins.map((p) => [p.name, p]))
+  return names.map((name) => {
+    const plugin = byName.get(name) ?? null
+    const update = updates[name]
+    if (!plugin) {
+      return { name, plugin: null, update, canUpgrade: false, needsCheck: false, skipReason: '不在当前插件列表中' }
+    }
+    if (!isRegistryPlugin(plugin)) {
+      return { name, plugin, update, canUpgrade: false, needsCheck: false, skipReason: NON_REGISTRY_HINT }
+    }
+    if (!update) {
+      return {
+        name,
+        plugin,
+        update,
+        canUpgrade: false,
+        needsCheck: true,
+        skipReason: '尚未获取更新信息，升级时会再次检查最新版本',
+      }
+    }
+    if (update.error) {
+      return { name, plugin, update, canUpgrade: false, needsCheck: true, skipReason: update.error }
+    }
+    if (update.updateAvailable !== true) {
+      const reason = !plugin.version
+        ? '未读取到当前版本，无法确认是否需要升级'
+        : update.latest && plugin.version === update.latest
+          ? '已是最新版本'
+          : '无需升级'
+      return { name, plugin, update, canUpgrade: false, needsCheck: false, skipReason: reason }
+    }
+    return { name, plugin, update, canUpgrade: true, needsCheck: false, skipReason: null }
+  })
+}
+
+function BatchUpgradeDialog({
+  names,
+  plugins,
+  updates,
+  report,
+  error,
+  busy,
+  busyLabel,
+  onConfirm,
+  onClose,
+}: BatchUpgradeDialogProps) {
+  const candidates = useMemo(
+    () => upgradeCandidates(names, plugins, updates),
+    [names, plugins, updates],
+  )
+  const pending = candidates.filter((c) => c.canUpgrade)
+  const needsCheck = candidates.filter((c) => c.needsCheck)
+  const skipped = candidates.filter((c) => !c.canUpgrade && !c.needsCheck)
+  const actionable = pending.length + needsCheck.length
+  const selectionParts = [
+    pending.length > 0 ? pending.length + ' 个可升级' : null,
+    needsCheck.length > 0 ? needsCheck.length + ' 个将再次检查最新版本' : null,
+    skipped.length > 0 ? skipped.length + ' 个无需升级并将跳过' : null,
+  ].filter(Boolean)
+
+  if (report) {
+    const results = Array.isArray(report.results) ? report.results : []
+    const upgraded = results.filter((r) => r.status === 'upgraded').length
+    const skippedCount = results.filter((r) => r.status === 'skipped').length
+    const failed = results.filter((r) => r.status === 'failed').length
+    return (
+      <div
+        className="plg-modal-mask"
+        role="presentation"
+        onClick={(e) => {
+          if (e.target === e.currentTarget && !busy) onClose()
+        }}
+      >
+        <div
+          className="plg-modal plg-upgrade-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="plg-upgrade-title"
+        >
+          <div className="plg-modal-head">
+            <Icon name={failed > 0 ? 'info-circle' : 'check'} />
+            <h2 id="plg-upgrade-title">批量升级结果</h2>
+          </div>
+          <div className="plg-upgrade-summary" aria-label="批量升级结果统计">
+            <span className="stat upgraded">已升级<b>{upgraded}</b></span>
+            <span className="stat skipped">已跳过<b>{skippedCount}</b></span>
+            <span className="stat failed">失败<b>{failed}</b></span>
+          </div>
+          {results.length > 0 ? (
+            <ul className="plg-upgrade-list" aria-label="批量升级明细">
+              {results.map((r) => (
+                <li key={r.name} className="plg-upgrade-item">
+                  <span className="plg-upgrade-name">{r.name}</span>
+                  <span className="plg-upgrade-detail">
+                    {r.status === 'upgraded'
+                      ? (r.from ?? '未知版本') + ' → ' + (r.version ?? '未知版本')
+                      : (r.message ?? '未提供说明')}
+                    {r.status !== 'upgraded' && r.message && r.from && r.version
+                      ? '（' + r.from + ' → ' + r.version + '）'
+                      : ''}
+                  </span>
+                  <span className={'plg-upgrade-state ' + r.status}>
+                    {BATCH_STATUS_LABELS[r.status] ?? r.status}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="plg-modal-note">服务未返回逐项升级结果。</p>
+          )}
+          {report.warning && (
+            <div className="v-error" role="alert">
+              <Icon name="info-circle" />
+              <div className="v-error-body">
+                <span>{report.warning}</span>
+              </div>
+            </div>
+          )}
+          {report.restarted && <p className="plg-modal-note">DSH 已自动重启，服务恢复运行。</p>}
+          <div className="plg-modal-actions">
+            <button
+              type="button"
+              className="btn primary"
+              onClick={onClose}
+              disabled={busy}
+              autoFocus={!busy}
+            >
+              <Icon name={busy ? 'refresh' : 'check'} className={busy ? 'ic spin' : 'ic'} />
+              {busy ? '正在刷新…' : '完成'}
+            </button>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div
+      className="plg-modal-mask"
+      role="presentation"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !busy) onClose()
+      }}
+    >
+      <div
+        className="plg-modal plg-upgrade-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="plg-upgrade-title"
+        aria-describedby="plg-upgrade-desc"
+      >
+        <div className="plg-modal-head">
+          <Icon name="upload" />
+          <h2 id="plg-upgrade-title">确认批量升级</h2>
+        </div>
+        <p className="plg-modal-desc" id="plg-upgrade-desc">
+          已选择 {names.length} 个插件
+          {selectionParts.length > 0 ? '，其中 ' + selectionParts.join('，') + '。' : '。'}
+        </p>
+        {actionable === 0 ? (
+          <p className="plg-modal-note">所选插件中暂无可升级项。关闭本窗口后，请重新选择需要升级的插件。</p>
+        ) : (
+          <>
+            {pending.length > 0 && (
+              <section className="plg-upgrade-section" aria-label="将升级的插件">
+                <div className="plg-upgrade-section-title">将升级</div>
+                <ul className="plg-upgrade-list">
+                  {pending.map((c) => (
+                    <li key={c.name} className="plg-upgrade-item">
+                      <span className="plg-upgrade-name">{c.name}</span>
+                      <span className="plg-upgrade-detail">
+                        {(c.update?.current ?? c.plugin?.version ?? '未知版本') + ' → ' + (c.update?.latest ?? '最新版本')}
+                      </span>
+                      <span className="plg-upgrade-state pending">待升级</span>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+            {needsCheck.length > 0 && (
+              <section className="plg-upgrade-section" aria-label="将再次检查更新的插件">
+                <div className="plg-upgrade-section-title">将再次检查更新</div>
+                <ul className="plg-upgrade-list">
+                  {needsCheck.map((c) => (
+                    <li key={c.name} className="plg-upgrade-item">
+                      <span className="plg-upgrade-name">{c.name}</span>
+                      <span className="plg-upgrade-detail">{c.skipReason ?? '尚未确认是否有新版本'}</span>
+                      <span className="plg-upgrade-state pending">待检查</span>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+            {skipped.length > 0 && (
+              <section className="plg-upgrade-section" aria-label="将跳过的插件">
+                <div className="plg-upgrade-section-title">无需升级，将跳过</div>
+                <ul className="plg-upgrade-list">
+                  {skipped.map((c) => (
+                    <li key={c.name} className="plg-upgrade-item">
+                      <span className="plg-upgrade-name">{c.name}</span>
+                      <span className="plg-upgrade-detail">{c.skipReason ?? '无需升级'}</span>
+                      <span className="plg-upgrade-state skipped">跳过</span>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+          </>
+        )}
+        {error && (
+          <div className="v-error" role="alert">
+            <Icon name="info-circle" />
+            <div className="v-error-body">
+              <span>{error}</span>
+            </div>
+          </div>
+        )}
+        <p className="plg-modal-note">
+          升级会先停止正在运行的 DSH，按顺序升级后自动重启并保留插件启停状态；无需升级的插件不会改动。
+        </p>
+        <div className="plg-modal-actions">
+          <button type="button" className="btn" onClick={onClose} disabled={busy} autoFocus>
+            取消
+          </button>
+          <button
+            type="button"
+            className="btn primary"
+            onClick={onConfirm}
+            disabled={busy || actionable === 0}
+          >
+            <Icon name={busy ? 'refresh' : 'upload'} className={busy ? 'ic spin' : 'ic'} />
+            {busy
+              ? busyLabel ?? '正在升级…'
+              : pending.length > 0
+                ? '确认升级（' + actionable + '）'
+                : '继续检查更新（' + needsCheck.length + '）'}
+          </button>
+        </div>
+      </div>
     </div>
   )
 }

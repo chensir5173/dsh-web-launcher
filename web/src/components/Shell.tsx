@@ -73,11 +73,11 @@ export function Sidebar({ page, onNavigate }: SidebarProps) {
 }
 
 export function StatusBar() {
-  const { status } = useLauncher()
+  const { status, health } = useLauncher()
   const apiPort = status?.apiPort ?? DEFAULT_API_PORT
   return (
     <footer className="statusbar">
-      <span>{'配置 · %APPDATA%\\dsh-web-launcher\\config.json'}</span>
+      <span title={health?.configPath}>{'配置 · ' + (health?.configPath ?? '读取中…')}</span>
       <span>{'API 127.0.0.1:' + apiPort + ' · CLI 同源'}</span>
     </footer>
   )

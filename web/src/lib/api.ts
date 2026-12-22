@@ -8,8 +8,10 @@ import type {
   OpenMode,
   OpenUrlResponse,
   PluginMutationResponse,
+  PluginBatchUpgradeResponse,
   PluginRemoveResponse,
   PluginsResponse,
+  PluginUpdatesResponse,
   PluginUpgradeResponse,
   PluginVersionsResponse,
   Status,
@@ -215,6 +217,19 @@ export function upgradePlugin(name: string, version?: string): Promise<PluginUpg
   return request<PluginUpgradeResponse>('/plugins/upgrade', {
     method: 'POST',
     body: JSON.stringify(payload),
+  })
+}
+
+/** 检查当前 profile 中所有 npm 插件的可升级状态（后端并发查询 npm） */
+export function getPluginUpdates(): Promise<PluginUpdatesResponse> {
+  return request<PluginUpdatesResponse>('/plugins/updates')
+}
+
+/** 批量升级所选插件；后端跳过无需升级/非 npm 来源项，并在一次重启内完成所有升级 */
+export function upgradePlugins(names: string[]): Promise<PluginBatchUpgradeResponse> {
+  return request<PluginBatchUpgradeResponse>('/plugins/upgrade-batch', {
+    method: 'POST',
+    body: JSON.stringify({ names }),
   })
 }
 

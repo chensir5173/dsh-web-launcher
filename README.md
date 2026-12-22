@@ -1,10 +1,12 @@
 # DSH Web Launcher
 
-Windows 桌面启动器：把 DeepSeek Harness 的 `dsh web` 封装成可视化管理工具。
+跨平台桌面启动器（Windows / macOS）：把 DeepSeek Harness 的 `dsh web` 封装成可视化管理工具。
 
 - **后端**：Rust（单一可执行文件，提供 CLI + 本地 HTTP API/SSE + 静态托管前端）
 - **前端**：React 19 + TypeScript + Vite（`web/`），生产构建产物 `web/dist` 在编译期嵌入 exe，运行时无需附带前端目录
 - **界面**：单窗口多页（服务概览 / 启动设置 / 插件管理 / 版本与升级）+ 底部可收起/展开的日志抽屉；使用 Windows 原生内嵌 WebView2 桌面窗口承载启动器界面与 DSH Web UI（不依赖外部浏览器）；处于低完整性（Low Integrity）等 Windows 限制环境时明确提示并改为手动在浏览器打开（不尝试创建 WebView2 或启动浏览器）
+
+> macOS 使用独立的 `.app` 与原生 WKWebView 窗口（不需要 WebView2 或 Chrome），见下文「macOS 桌面版（.app）」。
 
 ## 功能对照
 
@@ -24,10 +26,10 @@ Windows 桌面启动器：把 DeepSeek Harness 的 `dsh web` 封装成可视化�
 
 ## 快速使用（发行包）
 
-发行包位于按版本隔离的 `release/dsh-web-launcher-<版本>/`（当前为 `release/dsh-web-launcher-0.1.5/`），只需分发一个可执行文件；前端已编译进 exe，不再附带 `web/` 目录：
+发行包位于按版本隔离的 `release/dsh-web-launcher-<版本>/`（当前为 `release/dsh-web-launcher-0.1.6/`），只需分发一个可执行文件；前端已编译进 exe，不再附带 `web/` 目录：
 
 ```
-release/dsh-web-launcher-0.1.5/
+release/dsh-web-launcher-0.1.6/
 ├─ dsh-web-launcher.exe     # 单文件主程序（release 构建，内含前端静态资源）
 └─ README.md
 ```
@@ -38,6 +40,25 @@ release/dsh-web-launcher-0.1.5/
 2. 若 dsh 启动成功，概览页会显示 `http://127.0.0.1:<port>/?token=...`，点击「打开 Web UI」会按「启动设置 → 打开 Web UI 的方式」打开（默认「内嵌桌面窗口」，可切换为「默认浏览器」；低完整性环境按上文提示手动打开），或点击「复制链接」；也可在设置中关闭 `--no-open` 让 dsh 自行打开。
 3. 关闭全部启动器/Web UI 窗口后启动器会优雅退出并停止 dsh；从终端启动时 Ctrl+C 同样有效。
 4. 首次运行生成的配置在 `%APPDATA%\dsh-web-launcher\config.json`。
+
+### macOS 桌面版（.app）
+
+macOS 版使用 `tao` + `wry`（WKWebView）+ `muda` 菜单，窗口由启动器进程自己持有，不再借助 Chrome 的 `--app` 模式：
+- 没有终端窗口：双击 `.app` 或 `open` 启动，Dock 显示鲸鱼图标；初始窗口由 WKWebView 承载启动器界面。
+- 菜单栏提供「DSH Web Launcher / 编辑 / 窗口」菜单（Cmd+Q、Cmd+C/V、最小化等）；关闭最后一个窗口会优雅退出并停止 dsh，Cmd+Q 会向 dsh 发送 SIGTERM。
+- 从 Finder/Dock 启动时 PATH 很短（通常只有 `/usr/bin:/bin:/usr/sbin:/sbin`）：启动器会在启动时把 `/opt/homebrew/bin`、`~/.local/bin`、nvm 各版本 `bin`、volta/asdf/mise/fnm/pnpm 等实际存在的常见目录追加到 PATH，再从其中解析 dsh。若 dsh 装在别处，可在配置里设置 `dshPath`。
+- 「打开 Web UI」仍由设置里的 `windowMode` 决定：`app`（「内嵌桌面窗口」）在 macOS 上走原生 WKWebView 窗口，`browser`（「默认浏览器」）走系统默认浏览器（`open <url>`）。旧版本留下的 `browser` 配置不会被改写——想要内嵌窗口请在「启动设置 → 打开 Web UI 的方式」里选「内嵌桌面窗口」并保存。
+- 需要无窗口/仅 API 时，可在终端里直接运行 `DSH Web Launcher.app/Contents/MacOS/dsh-web-launcher --no-window`。
+
+构建与打包（需在 macOS 上执行，依赖 `sips`、`iconutil`、`plutil`；`web/dist` 需已构建）：
+
+```bash
+./scripts/package-macos.sh
+# 复用已有 cargo build --release：
+SKIP_BUILD=1 ./scripts/package-macos.sh
+```
+
+产物为 `release/dsh-web-launcher-<版本>-macos/DSH Web Launcher.app`（可拖进「应用程序」）。脚本会从 `design/brand-icon.png` 生成 `AppIcon.icns`、写 `Info.plist`、执行 ad-hoc `codesign` 校验，并核对二进制 `--version`。当前脚本只构建本机架构（arm64 机器得到 arm64 包），未做 Developer ID 签名与 Apple 公证；下载来的副本可能被 Gatekeeper 拦截，可用右键 → 打开。
 
 ### 前端资源内嵌与外部覆盖
 
@@ -84,7 +105,7 @@ dsh-web-launcher --version | --help
 
 ## 配置
 
-路径：`%APPDATA%\dsh-web-launcher\config.json`（不存在时使用默认值并自动落盘）。字段：
+路径：Windows 为 `%APPDATA%\dsh-web-launcher\config.json`，macOS / Linux 为 `~/.config/dsh-web-launcher/config.json`（不存在时使用默认值并自动落盘）。字段：
 
 ```json
 {
@@ -111,7 +132,7 @@ dsh-web-launcher --version | --help
 - `tlsCert` / `tlsKey`：必须成对填写。
 - `publicUrl`：必须 `http://` 或 `https://` 开头。
 - `trustedHosts`：每项生成一个 `--trusted-host <authority>`，自动去空去重。
-- `windowMode`：`"app"`（内嵌 WebView2 桌面窗口；`--no-window` 或 WebView2 不可用时回退 Edge/Chrome `--app` 独立窗口，再回退默认浏览器）或 `"browser"`（默认浏览器；通过 `ShellExecuteW` 调用系统默认浏览器打开）。低完整性环境不自动打开任何窗口/浏览器，`POST /api/open` 返回 409，请手动在浏览器访问提示的 URL。
+- `windowMode`：`"app"`（Windows：内嵌 WebView2 桌面窗口；`--no-window` 或 WebView2 不可用时回退 Edge/Chrome `--app` 独立窗口，再回退默认浏览器。macOS：原生 WKWebView 窗口）或 `"browser"`（默认浏览器；Windows 通过 `ShellExecuteW`，macOS 通过 `open <url>`）。低完整性限制只针对 Windows：不自动打开任何窗口/浏览器，`POST /api/open` 返回 409，请手动在浏览器访问提示的 URL。
 - `extraArgs`：原样追加到 dsh 命令末尾，用于透传未在表单列出的参数。
 
 实际传给 dsh 的参数顺序：
@@ -169,23 +190,28 @@ cargo build --release
 
 # 发行包打包（Windows PowerShell；版本取自 Cargo.toml，仅处理 release/dsh-web-launcher-<版本>，校验 exe 版本并清理该目录旧 web/、清除 debug.log/Zone.Identifier 后生成/校验单文件发行 zip）
 powershell -ExecutionPolicy Bypass -File scripts/package-release.ps1
+
+# macOS 发行包打包（生成 .app，详见上文「macOS 桌面版（.app）」；SKIP_BUILD=1 可复用已有 release 构建）
+./scripts/package-macos.sh
 ```
 
 测试命令（Rust 单元/集成、前端单测与静态检查、黑盒 e2e、GUI 冒烟及低完整性回归）与历史验证记录见 [docs/TESTING.md](docs/TESTING.md)；历史记录保留当时的版本与环境。
 
 源码结构：
-- `src/`：`config.rs`、`args.rs`、`logbuf.rs`、`process.rs`（进程与 Job Object 进程树管理）、`runner.rs`、`upgrade.rs`、`plugins.rs`（第三方插件清单/启停/删除/升级与写互斥）、`open.rs`、`webview.rs`（原生 COM 手写 WebView2 桌面窗口宿主，含窗口线程、完成回调、内嵌 Loader 释放）、`netinfo.rs`（本机网卡 IP 枚举与推荐逻辑，Windows `GetAdaptersAddresses`）、`api.rs`（Axum 路由/SSE/静态托管）、`cli.rs`、`http_client.rs`、`main.rs`
+- `src/`：`config.rs`、`args.rs`、`logbuf.rs`、`process.rs`（进程与 Job Object 进程树管理）、`runner.rs`、`upgrade.rs`、`plugins.rs`（第三方插件清单/启停/删除/升级与写互斥）、`open.rs`、`webview.rs`（原生 COM 手写 WebView2 桌面窗口宿主，含窗口线程、完成回调、内嵌 Loader 释放）、`macos.rs`（macOS 原生窗口宿主：tao 事件循环 + wry/WKWebView + 菜单 + GUI PATH 补齐）、`netinfo.rs`（本机网卡 IP 枚举与推荐逻辑，Windows `GetAdaptersAddresses`）、`api.rs`（Axum 路由/SSE/静态托管）、`cli.rs`、`http_client.rs`、`main.rs`
 - `web/src/`：`App.tsx`、`state/LauncherContext.tsx`、`pages/{Overview,Settings,Plugins,Upgrade}Page.tsx`、`components/{Shell,LogDock,Icon,Switch}.tsx`、`lib/`（含 `versionList.ts`：版本列表前 5 / 展开收起）、`styles/`
 - `design/`：用户审核通过的设计稿（`tokens.css`、`app.css`、`home.html`、`settings.html`、`upgrade.html`、`brand-icon.png`）
 - `assets/` 与 `build.rs`：Windows 应用图标 `app.ico`、资源脚本 `app.rc` （编译期扫描 `web/dist` 生成内嵌资源表并追踪变更）及编译期 rc.exe 图标嵌入逻辑；`assets/WebView2Loader.dll`（x64，来自 VS 私有程序集 1.0.3967.48，编译期 `include_bytes!` 内嵌）
 - `web/public/brand-icon.png`：复用 DeepSeek Harness 桌面版图标（1024×1024 PNG），用于标题栏与 favicon
 - `tests/`：`fake-dsh/`、`fake-npm/`、`backend.rs`（Rust 集成测试）、`version-list.test.mjs`（可见版本前 5/展开收起纯函数单测）、`e2e.mjs`、`run-e2e.sh`、`ui-check.mjs`、`gui-smoke.mjs`、`run-gui-smoke.sh`、`low-integrity-smoke.mjs`、`low-integrity-smoke.sh`、`win-gui-helper.ps1`
 - `scripts/package-release.ps1`：单文件发行包打包脚本（从 `Cargo.toml` 读取版本，只定位版本隔离目录 `release/dsh-web-launcher-<版本>`、不触碰旧的未版本化目录，校验 exe 版本匹配、清理该版本目录内历史 `web/` 残留并校验 zip 不含 `web/` 条目、删除 debug.log 杂项、递归 `Unblock-File` 清除 `Zone.Identifier`、生成并校验版本化 zip）
+- `scripts/package-macos.sh`：macOS `.app` 打包脚本（从 `Cargo.toml` 读版本 → `cargo build --release`，`SKIP_BUILD=1` 可跳过 → 由 `design/brand-icon.png` 经 `sips`/`iconutil` 生成 `AppIcon.icns` → 写 `Info.plist` → ad-hoc `codesign` 并校验 → 输出 `release/dsh-web-launcher-<版本>-macos/DSH Web Launcher.app`；只构建当前机器架构）
 - `docs/TESTING.md`：测试命令与历史测试/验证记录（保留当时的版本与环境；结果以实际运行当前代码为准）
 - `0-AI-WorkSpace/`：本地计划与进度草稿目录（已由 `.gitignore` 忽略，不随仓库分发）
 
 ## 已知限制
 
+- macOS 版由 `scripts/package-macos.sh` 打包：只产出当前机器架构的 `.app`，使用 ad-hoc 签名、未做 Developer ID 签名与 Apple 公证（经网络下载的副本可能被 Gatekeeper 拦截）。`windowMode=app` 在 macOS 才使用原生 WKWebView 窗口；旧配置里的 `browser` 仍打开系统默认浏览器。
 - 本机 AI 沙箱进程为低完整性（Low Mandatory Level，S-1-16-4096），禁止写 `~/.dsh` 与全局 npm 安装；「真实 dsh 启动」已通过将 `DSH_HOME` 隔离到工作区实测，「真实 npm 升级」仍仅通过夹具验证。低完整性下 Windows 不允许创建 WebView2：`msedgewebview2.exe` 158.0.4370.61 在 `msedge.dll` 中崩溃（异常 `0x80000003`，偏移 `0x8f52a64`，Fault bucket 1348126485873275506），控制器回调返回 `0x8000FFFF`；低完整性进程也无法启动 Chrome/Edge（OpenProcess/Mojo `0x5` 拒绝访问）。启动器现检测进程令牌完整性级别，低完整性时不尝试创建 WebView2、不自动打开浏览器，输出含 URL 的中文手动打开提示并继续提供 API，API 所有 open 请求返回 409 中文错误。真实内嵌 WebView2 桌面窗口与普通桌面 ShellExecuteW 浏览器打开尚未在完整桌面环境验收，首次在普通桌面使用时请人工冒烟（启动、打开 Web UI、升级、关闭）。
 - 内嵌显式桌面窗口依赖 Microsoft Edge WebView2 Runtime；`--no-window` 或回退模式下仍使用 Edge/Chrome `--app` 或默认浏览器。
 - 版本列表来自 npm 公开 registry，需要网络；一次 `npm view` 同时查询 versions 与 dist-tags，已兼容 npm 11 的顶层对象输出与 npm 12 的多字段单元素数组包装输出；dist-tags 缺失时前端自动用最高版本号兜底且不显示整页错误，查询失败时版本页显示错误并支持重试，不影响已安装 dsh 的使用。

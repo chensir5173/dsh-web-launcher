@@ -24,7 +24,7 @@ struct Globals {
 fn print_help() {
     println!(
         r#"dsh-web-launcher {version}
-Windows 下封装 `dsh web` 的桌面启动器（Rust 后端 + 本地 Web API）
+封装 `dsh web` 的桌面启动器（Rust 后端 + 本地 Web API；Windows 用 WebView2，macOS 用 WKWebView）
 
 用法：
   dsh-web-launcher                                     等价于 serve
@@ -42,7 +42,8 @@ Windows 下封装 `dsh web` 的桌面启动器（Rust 后端 + 本地 Web API）
 
 全局选项（客户端命令通用）：
   --api-port <port>   本地 API 端口（默认 17800；也可用环境变量 DSH_LAUNCHER_API_PORT）
-  --config <path>     配置文件路径（默认 %APPDATA%\dsh-web-launcher\config.json；
+  --config <path>     配置文件路径（Windows 默认 %APPDATA%\dsh-web-launcher\config.json；
+                      macOS/Linux 默认 ~/.config/dsh-web-launcher/config.json；
                       也可用环境变量 DSH_LAUNCHER_CONFIG）
 
 serve 选项：
@@ -52,7 +53,7 @@ serve 选项：
 环境变量：
   DSH_LAUNCHER_API_PORT        API 端口
   DSH_LAUNCHER_CONFIG          配置文件路径
-  DSH_LAUNCHER_NPM             npm 可执行文件（默认 npm.cmd）
+  DSH_LAUNCHER_NPM             npm 可执行文件（Windows 默认 npm.cmd，其它平台默认 npm）
   DSH_LAUNCHER_WEB_DIR         前端静态资源目录（默认查找 web/dist）"#,
         version = env!("CARGO_PKG_VERSION")
     );
@@ -658,6 +659,22 @@ async fn cmd_upgrade(port: u16, rest: &[String]) -> i32 {
     }
 }
 
+/// Cmd+Q 等系统级终止会绕开 cmd_serve 的 await 收尾代码：在事件循环销毁回调里
+/// 同步向 dsh 发 SIGTERM，尽力避免留下孤儿进程。
+#[cfg(target_os = "macos")]
+fn emergency_stop_dsh(inner: &std::sync::Arc<Inner>) {
+    let st = inner.status();
+    if let Some(pid) = st.pid {
+        let _ = std::process::Command::new("kill")
+            .args(["-TERM", &pid.to_string()])
+            .status();
+        inner.add_log(
+            "system",
+            format!("收到系统退出请求，已向 dsh（PID {}）发送 SIGTERM", pid),
+        );
+    }
+}
+
 async fn cmd_serve(
     config_path: PathBuf,
     api_port: u16,
@@ -692,33 +709,51 @@ async fn cmd_serve(
                             );
                             return 0;
                         }
-                        let configured_mode = load_config(&config_path)
-                            .map(|c| c.window_mode)
-                            .unwrap_or_else(|_| "app".to_string());
-                        #[cfg(windows)]
+                        #[cfg(target_os = "macos")]
                         {
-                            // 附加到已运行实例时同样只在独占控制台（双击）隐藏控制台，共享终端保留输出
-                            crate::webview::hide_console_if_exclusive();
-                            crate::webview::set_gui_enabled(true);
-                            match crate::webview::open_window_blocking(
-                                &launcher_url,
-                                "DSH Web Launcher",
-                            ) {
-                                Ok(()) => {
+                            // 第二进程不借浏览器：直接用本进程的原生事件循环开一个 WKWebView 窗口，
+                            // 页面里的 API 请求仍然发往已在运行实例的 http://127.0.0.1:<port>。
+                            match crate::macos::run(&launcher_url, true, || {}) {
+                                Ok(_) => {
                                     println!("已在窗口中打开 {}", launcher_url);
                                     return 0;
                                 }
                                 Err(e) => {
-                                    eprintln!("打开 WebView2 窗口失败，回退浏览器方式：{}", e);
+                                    eprintln!("打开启动器窗口失败：{}", e);
+                                    return 1;
                                 }
                             }
                         }
-                        let res = crate::open::open_url(&launcher_url, &configured_mode);
-                        if !res.ok {
-                            eprintln!("打开启动器窗口失败（mode={}）", res.mode);
-                            return 1;
+                        #[cfg(not(target_os = "macos"))]
+                        {
+                            let configured_mode = load_config(&config_path)
+                                .map(|c| c.window_mode)
+                                .unwrap_or_else(|_| "app".to_string());
+                            #[cfg(windows)]
+                            {
+                                // 附加到已运行实例时同样只在独占控制台（双击）隐藏控制台，共享终端保留输出
+                                crate::webview::hide_console_if_exclusive();
+                                crate::webview::set_gui_enabled(true);
+                                match crate::webview::open_window_blocking(
+                                    &launcher_url,
+                                    &crate::window_title(),
+                                ) {
+                                    Ok(()) => {
+                                        println!("已在窗口中打开 {}", launcher_url);
+                                        return 0;
+                                    }
+                                    Err(e) => {
+                                        eprintln!("打开 WebView2 窗口失败，回退浏览器方式：{}", e);
+                                    }
+                                }
+                            }
+                            let res = crate::open::open_url(&launcher_url, &configured_mode);
+                            if !res.ok {
+                                eprintln!("打开启动器窗口失败（mode={}）", res.mode);
+                                return 1;
+                            }
+                            println!("已在浏览器中打开 {}", launcher_url);
                         }
-                        println!("已在浏览器中打开 {}", launcher_url);
                     }
                     return 0;
                 }
@@ -815,72 +850,101 @@ async fn cmd_serve(
         }
     }
 
-    // 7. 桌面 GUI 模式：仅非低完整性环境启用 WebView2（低完整性下 msedgewebview2 会崩溃）。
-    // 低完整性时保持控制台可见并给出明确提示；不尝试自动启动浏览器（低完整性进程无法启动
-    // Chromium/Edge，之前 cmd start / ShellExecute 会弹出错误框或假成功），改为提示手动打开 URL。
-    #[cfg(windows)]
-    let low_integrity = crate::webview::is_low_integrity();
-    #[cfg(not(windows))]
-    let low_integrity = false;
-    #[cfg(windows)]
-    let mut shutdown_rx: Option<tokio::sync::mpsc::UnboundedReceiver<()>> = None;
-    #[cfg(windows)]
-    if !no_window && !low_integrity {
-        crate::webview::set_gui_enabled(true);
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<()>();
-        crate::webview::install_shutdown_notifier(tx);
-        shutdown_rx = Some(rx);
-    }
-    // 只有确实会打开启动器窗口（openWindowOnLaunch && !--no-window && 非低完整性）时才隐藏独占控制台；
-    // openWindowOnLaunch=false 时保持控制台可见，避免变成无窗口、无控制台的隐藏常驻进程。
-    #[cfg(windows)]
+    // macOS：有窗口模式下由本进程的 tao 事件循环持有原生窗口（WKWebView）。
+    // openWindowOnLaunch=false 时也进入事件循环：HTTP API 照常服务，之后 /api/open
+    // 仍可在原生窗口中打开 DSH UI，Dock 菜单的“重新打开”也生效。
+    #[cfg(target_os = "macos")]
     if !no_window {
-        if low_integrity {
-            let msg = if cfg.open_window_on_launch {
-                format!(
-                    "检测到低完整性运行环境（Low Integrity）：无法创建内嵌 WebView2 桌面窗口，也无法从低完整性进程启动浏览器；请在浏览器中手动打开启动器界面：{}",
-                    launcher_url
-                )
-            } else {
-                format!(
-                    "检测到低完整性运行环境（Low Integrity）：无法创建内嵌 WebView2 桌面窗口；请在浏览器中打开启动器界面：{}",
-                    launcher_url
-                )
-            };
-            eprintln!("警告：{}", msg);
-            inner.add_log("system", msg);
-        } else if cfg.open_window_on_launch {
-            crate::webview::hide_console_if_exclusive();
-        }
+        crate::webview::set_gui_enabled(true);
+        let cleanup_inner = std::sync::Arc::clone(&inner);
+        let result = crate::macos::run(&launcher_url, cfg.open_window_on_launch, move || {
+            emergency_stop_dsh(&cleanup_inner)
+        });
+        let (exit_reason, exit_code) = match result {
+            Ok(reason) => (reason, 0),
+            Err(e) => {
+                eprintln!("打开启动器窗口失败：{}", e);
+                inner.add_log("system", format!("打开启动器窗口失败：{}", e));
+                ("启动器窗口创建失败", 1)
+            }
+        };
+        println!("\n{}，正在停止 dsh…", exit_reason);
+        inner.add_log("system", format!("{}，正在停止 dsh…", exit_reason));
+        let _ = inner.stop_process().await;
+        inner.add_log("system", "dsh-web-launcher 已退出");
+        server.abort();
+        return exit_code;
     }
-    if cfg.open_window_on_launch && !no_window && !low_integrity {
-        let url = launcher_url.clone();
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        // 7. 桌面 GUI 模式：仅非低完整性环境启用 WebView2（低完整性下 msedgewebview2 会崩溃）。
+        // 低完整性时保持控制台可见并给出明确提示；不尝试自动启动浏览器（低完整性进程无法启动
+        // Chromium/Edge，之前 cmd start / ShellExecute 会弹出错误框或假成功），改为提示手动打开 URL。
         #[cfg(windows)]
-        {
-            let inner_log = std::sync::Arc::clone(&inner);
-            tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(250)).await;
-                match crate::webview::open_window(&url, "DSH Web Launcher") {
-                    Ok(()) => {
-                        inner_log.add_log("system", "正在创建启动器窗口（WebView2）");
-                    }
-                    Err(e) => {
-                        eprintln!("打开启动器窗口失败：{}", e);
-                        inner_log.add_log("system", format!("打开启动器窗口失败：{}", e));
-                    }
-                }
-            });
-        }
+        let low_integrity = crate::webview::is_low_integrity();
         #[cfg(not(windows))]
-        {
-            let mode = cfg.window_mode.clone();
-            tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(250)).await;
-                let res = crate::open::open_url(&url, &mode);
-                if !res.ok {
-                    eprintln!("打开启动器窗口失败（项目仍在运行，可手动访问 {}）", url);
-                }
-            });
+        let low_integrity = false;
+        #[cfg(windows)]
+        let mut shutdown_rx: Option<tokio::sync::mpsc::UnboundedReceiver<()>> = None;
+        #[cfg(windows)]
+        if !no_window && !low_integrity {
+            crate::webview::set_gui_enabled(true);
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+            crate::webview::install_shutdown_notifier(tx);
+            shutdown_rx = Some(rx);
+        }
+        // 只有确实会打开启动器窗口（openWindowOnLaunch && !--no-window && 非低完整性）时才隐藏独占控制台；
+        // openWindowOnLaunch=false 时保持控制台可见，避免变成无窗口、无控制台的隐藏常驻进程。
+        #[cfg(windows)]
+        if !no_window {
+            if low_integrity {
+                let msg = if cfg.open_window_on_launch {
+                    format!(
+                        "检测到低完整性运行环境（Low Integrity）：无法创建内嵌 WebView2 桌面窗口，也无法从低完整性进程启动浏览器；请在浏览器中手动打开启动器界面：{}",
+                        launcher_url
+                    )
+                } else {
+                    format!(
+                        "检测到低完整性运行环境（Low Integrity）：无法创建内嵌 WebView2 桌面窗口；请在浏览器中打开启动器界面：{}",
+                        launcher_url
+                    )
+                };
+                eprintln!("警告：{}", msg);
+                inner.add_log("system", msg);
+            } else if cfg.open_window_on_launch {
+                crate::webview::hide_console_if_exclusive();
+            }
+        }
+        if cfg.open_window_on_launch && !no_window && !low_integrity {
+            let url = launcher_url.clone();
+            #[cfg(windows)]
+            {
+                let inner_log = std::sync::Arc::clone(&inner);
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    match crate::webview::open_window(&url, &crate::window_title()) {
+                        Ok(()) => {
+                            inner_log.add_log("system", "正在创建启动器窗口（WebView2）");
+                        }
+                        Err(e) => {
+                            eprintln!("打开启动器窗口失败：{}", e);
+                            inner_log.add_log("system", format!("打开启动器窗口失败：{}", e));
+                        }
+                    }
+                });
+            }
+            #[cfg(not(windows))]
+            {
+                let mode = cfg.window_mode.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    let res = crate::open::open_url(&url, &mode);
+                    if !res.ok {
+                        eprintln!("打开启动器窗口失败（项目仍在运行，可手动访问 {}）", url);
+                    }
+                });
+            }
         }
     }
 

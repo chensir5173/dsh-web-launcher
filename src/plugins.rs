@@ -133,6 +133,51 @@ pub struct UpgradePluginResponse {
     pub plugins: Vec<PluginInfo>,
 }
 
+/// 单个 npm 插件的更新检查结果。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginUpdateInfo {
+    pub name: String,
+    pub current: Option<String>,
+    pub latest: Option<String>,
+    pub update_available: bool,
+    pub error: Option<String>,
+}
+
+/// GET /api/plugins/updates 返回结构。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PluginUpdatesResponse {
+    pub plugins: Vec<PluginUpdateInfo>,
+}
+
+/// 批量升级中单个插件的处理结果。
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum BatchUpgradeStatus {
+    Upgraded,
+    Skipped,
+    Failed,
+}
+
+/// 批量升级中单个插件的处理结果与说明。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BatchUpgradeResult {
+    pub name: String,
+    pub status: BatchUpgradeStatus,
+    pub from: Option<String>,
+    pub version: Option<String>,
+    pub message: Option<String>,
+}
+
+/// POST /api/plugins/upgrade-batch 返回结构。部分插件失败仍返回 200，逐项报告。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UpgradePluginsResponse {
+    pub results: Vec<BatchUpgradeResult>,
+    pub restarted: bool,
+    pub warning: Option<String>,
+    pub plugins: Vec<PluginInfo>,
+}
+
 fn json_error(code: StatusCode, message: impl Into<String>) -> Response {
     (code, Json(serde_json::json!({ "error": message.into() }))).into_response()
 }
@@ -798,6 +843,48 @@ fn resolve_upgrade_target(
     }
 }
 
+/// 同时检查的 npm 插件数量上限，避免一次更新检查启动过多 pnpm 子进程。
+const UPDATE_CHECK_CONCURRENCY: usize = 4;
+
+/// 查询一个 npm 插件的合法最新版本（dist-tags.latest）。
+async fn query_latest_target(profile_dir: &Path, name: &str) -> Result<String, String> {
+    let (versions, tags) = query_pnpm_versions(profile_dir, name).await?;
+    resolve_upgrade_target(None, &versions, &tags).map_err(|e| match e {
+        TargetError::BadRequest(message) | TargetError::Upstream(message) => message,
+    })
+}
+
+/// 并发查询多个插件的最新版本，返回顺序与 `names` 一致。
+/// 单个查询失败只影响该项；调用方根据每项结果决定是否升级。
+async fn query_latest_targets(profile_dir: &Path, names: &[String]) -> Vec<Result<String, String>> {
+    if names.is_empty() {
+        return Vec::new();
+    }
+    let semaphore = Arc::new(tokio::sync::Semaphore::new(UPDATE_CHECK_CONCURRENCY));
+    let mut tasks = tokio::task::JoinSet::new();
+    for (index, name) in names.iter().cloned().enumerate() {
+        let dir = profile_dir.to_path_buf();
+        let permit = Arc::clone(&semaphore);
+        tasks.spawn(async move {
+            let result = match permit.acquire_owned().await {
+                Ok(_permit) => query_latest_target(&dir, &name).await,
+                Err(_) => Err("检查更新任务已取消".to_string()),
+            };
+            (index, result)
+        });
+    }
+    let mut results: Vec<Option<Result<String, String>>> = (0..names.len()).map(|_| None).collect();
+    while let Some(joined) = tasks.join_next().await {
+        if let Ok((index, result)) = joined {
+            results[index] = Some(result);
+        }
+    }
+    results
+        .into_iter()
+        .map(|result| result.unwrap_or_else(|| Err("检查更新任务异常终止".to_string())))
+        .collect()
+}
+
 /// 经 cmd.exe 启动时沿用 launch_spec 的参数引用；参数始终以数组传递。
 async fn run_dsh_plugin(inner: &Arc<Inner>, args: &[String]) -> Result<CmdOutput, String> {
     let program = crate::args::resolve_dsh(&inner.current_config());
@@ -987,6 +1074,276 @@ pub async fn handle_versions(
         })
         .into_response(),
     }
+}
+
+/// GET /api/plugins/updates
+///
+/// 只检查 npm registry 来源的插件。单项查询失败不影响其他插件。
+/// 是否可升级由服务端比较合法的最新版本与当前版本决定，前端不依赖版本号字符串是否相同。
+pub async fn handle_updates(State(inner): State<Arc<Inner>>) -> Response {
+    if upgrade::is_upgrading(&inner) {
+        return json_error(StatusCode::CONFLICT, UPGRADING_MSG);
+    }
+    let (_, dir) = match current_profile_dir(&inner) {
+        Ok(v) => v,
+        Err(e) => return json_error(StatusCode::BAD_REQUEST, e),
+    };
+    let plugins = match load_plugins_from_dir(&dir) {
+        Ok(p) => p,
+        Err(e) => {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("检查插件更新失败：{}", e),
+            );
+        }
+    };
+    let candidates: Vec<&PluginInfo> = plugins
+        .iter()
+        .filter(|p| p.source == PluginSource::Registry && p.upgradable)
+        .collect();
+    let names: Vec<String> = candidates.iter().map(|p| p.name.clone()).collect();
+    let checked = query_latest_targets(&dir, &names).await;
+    let mut items = Vec::with_capacity(candidates.len());
+    for (plugin, result) in candidates.into_iter().zip(checked) {
+        let current = plugin.version.clone();
+        match result {
+            Ok(latest) => {
+                let update_available = current.as_deref().is_some_and(|cur| {
+                    compare_versions(&latest, cur) == std::cmp::Ordering::Greater
+                });
+                items.push(PluginUpdateInfo {
+                    name: plugin.name.clone(),
+                    current,
+                    latest: Some(latest),
+                    update_available,
+                    error: None,
+                });
+            }
+            Err(e) => items.push(PluginUpdateInfo {
+                name: plugin.name.clone(),
+                current,
+                latest: None,
+                update_available: false,
+                error: Some(format!("检查更新失败：{}", e)),
+            }),
+        }
+    }
+    Json(PluginUpdatesResponse { plugins: items }).into_response()
+}
+
+fn fill_batch_results(
+    slots: Vec<Option<BatchUpgradeResult>>,
+    names: &[String],
+) -> Vec<BatchUpgradeResult> {
+    slots
+        .into_iter()
+        .enumerate()
+        .map(|(index, slot)| {
+            slot.unwrap_or_else(|| BatchUpgradeResult {
+                name: names[index].clone(),
+                status: BatchUpgradeStatus::Failed,
+                from: None,
+                version: None,
+                message: Some("未得到插件升级结果".to_string()),
+            })
+        })
+        .collect()
+}
+
+/// POST /api/plugins/upgrade-batch
+///
+/// 只升级确实有新版本的 npm 插件；其余选择项跳过并在 results 中逐项说明。
+/// 有候选时才停止 DSH，全部候选处理完只重启一次。部分安装失败仍返回 200，
+/// 通过每个 result 的 status/message 与顶层 warning 反馈。
+pub async fn handle_upgrade_batch(
+    State(inner): State<Arc<Inner>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Err(resp) = check_write_origin(&headers) {
+        return resp;
+    }
+    if upgrade::is_upgrading(&inner) {
+        return json_error(StatusCode::CONFLICT, UPGRADING_MSG);
+    }
+    let names = match parse_names_body(&body) {
+        Ok(v) => v,
+        Err(e) => return json_error(StatusCode::BAD_REQUEST, e),
+    };
+    let _guard = PLUGIN_OP_LOCK.lock().await;
+    let _write_marker = PluginWriteMarker::acquire();
+    if upgrade::is_upgrading(&inner) {
+        return json_error(StatusCode::CONFLICT, UPGRADING_MSG);
+    }
+    let (profile, dir) = match current_profile_dir(&inner) {
+        Ok(v) => v,
+        Err(e) => return json_error(StatusCode::BAD_REQUEST, e),
+    };
+    let manifest_path = dir.join("package.json");
+    let value = match read_manifest(&manifest_path) {
+        Ok(v) => v,
+        Err(e) => {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("批量升级插件失败：{}", e),
+            );
+        }
+    };
+    let plugins = match parse_plugins(&value, &dir) {
+        Ok(p) => p,
+        Err(e) => {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("批量升级插件失败：{}", e),
+            );
+        }
+    };
+    // 先整体校验名字，再开始停止 DSH 等有副作用的操作：请求里有非法/受保护的名字就不动任何插件。
+    for name in &names {
+        if let Err(e) = check_manageable(&plugins, name) {
+            return json_error(StatusCode::BAD_REQUEST, e);
+        }
+    }
+    let mut slots: Vec<Option<BatchUpgradeResult>> = names.iter().map(|_| None).collect();
+    let mut query_indexes = Vec::new();
+    let mut query_names = Vec::new();
+    let mut installed = Vec::new();
+    for (index, name) in names.iter().enumerate() {
+        let Some(plugin) = plugins.iter().find(|p| p.name == *name) else {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                format!("插件不在当前清单中：{}", name),
+            );
+        };
+        if plugin.source != PluginSource::Registry || !plugin.upgradable {
+            slots[index] = Some(BatchUpgradeResult {
+                name: name.clone(),
+                status: BatchUpgradeStatus::Skipped,
+                from: plugin.version.clone(),
+                version: None,
+                message: Some("非 npm 来源，仅支持启停/删除".to_string()),
+            });
+        } else if let Some(current) = plugin.version.clone() {
+            query_indexes.push(index);
+            query_names.push(name.clone());
+            installed.push(current);
+        } else {
+            slots[index] = Some(BatchUpgradeResult {
+                name: name.clone(),
+                status: BatchUpgradeStatus::Skipped,
+                from: None,
+                version: None,
+                message: Some("未读取到当前版本，无法确认是否需要升级".to_string()),
+            });
+        }
+    }
+    let checked = query_latest_targets(&dir, &query_names).await;
+    // (请求中的下标, 名字, 当前版本, 目标版本)
+    let mut pending: Vec<(usize, String, String, String)> = Vec::new();
+    for (position, result) in checked.into_iter().enumerate() {
+        let index = query_indexes[position];
+        let name = names[index].clone();
+        let current = installed[position].clone();
+        match result {
+            Ok(latest) if compare_versions(&latest, &current) == std::cmp::Ordering::Greater => {
+                pending.push((index, name, current, latest));
+            }
+            Ok(latest) => {
+                slots[index] = Some(BatchUpgradeResult {
+                    name,
+                    status: BatchUpgradeStatus::Skipped,
+                    from: Some(current),
+                    version: Some(latest),
+                    message: Some("已是最新版本".to_string()),
+                });
+            }
+            Err(e) => {
+                slots[index] = Some(BatchUpgradeResult {
+                    name,
+                    status: BatchUpgradeStatus::Failed,
+                    from: Some(current),
+                    version: None,
+                    message: Some(format!("检查最新版本失败：{}", e)),
+                });
+            }
+        }
+    }
+    if pending.is_empty() {
+        return Json(UpgradePluginsResponse {
+            results: fill_batch_results(slots, &names),
+            restarted: false,
+            warning: None,
+            plugins,
+        })
+        .into_response();
+    }
+    let was_active = dsh_active(&inner);
+    if was_active {
+        inner.stop_process().await;
+    }
+    let mut upgraded_count = 0usize;
+    for (index, name, from, target) in pending {
+        let args = build_add_args(&profile, &name, &target);
+        match run_dsh_plugin(&inner, &args).await {
+            Ok(out) if out.success => {
+                upgraded_count += 1;
+                inner.add_log(
+                    "system",
+                    format!("已升级插件：{} → {}@{}", name, from, target),
+                );
+                slots[index] = Some(BatchUpgradeResult {
+                    name,
+                    status: BatchUpgradeStatus::Upgraded,
+                    from: Some(from),
+                    version: Some(target),
+                    message: None,
+                });
+            }
+            Ok(out) => {
+                let message = format!(
+                    "升级插件失败（退出码 {}）：{}",
+                    out.exit_code
+                        .map(|c| c.to_string())
+                        .unwrap_or_else(|| "未知".into()),
+                    upgrade::summarize_npm_error(&out.stdout, &out.stderr)
+                );
+                inner.add_log("system", format!("批量升级 {} 失败：{}", name, message));
+                slots[index] = Some(BatchUpgradeResult {
+                    name,
+                    status: BatchUpgradeStatus::Failed,
+                    from: Some(from),
+                    version: Some(target),
+                    message: Some(message),
+                });
+            }
+            Err(e) => {
+                let message = format!("升级插件失败：{}", e);
+                inner.add_log("system", format!("批量升级 {} 失败：{}", name, message));
+                slots[index] = Some(BatchUpgradeResult {
+                    name,
+                    status: BatchUpgradeStatus::Failed,
+                    from: Some(from),
+                    version: Some(target),
+                    message: Some(message),
+                });
+            }
+        }
+    }
+    let outcome = restart_dsh_if_needed(&inner, was_active).await;
+    let completion = if upgraded_count == 0 {
+        "插件升级失败"
+    } else {
+        "插件已升级"
+    };
+    let (restarted, warning) = outcome.into_parts(completion);
+    let plugins = load_plugins_from_dir(&dir).unwrap_or_default();
+    Json(UpgradePluginsResponse {
+        results: fill_batch_results(slots, &names),
+        restarted,
+        warning,
+        plugins,
+    })
+    .into_response()
 }
 
 /// POST /api/plugins/enable
@@ -1942,6 +2299,7 @@ mod tests {
             handle_disable(State(inner.clone()), headers.clone(), names_body.clone()).await,
             handle_remove(State(inner.clone()), headers.clone(), names_body.clone()).await,
             handle_upgrade(State(inner.clone()), headers.clone(), upgrade_body).await,
+            handle_upgrade_batch(State(inner.clone()), headers.clone(), names_body.clone()).await,
         ];
         for resp in responses {
             assert_eq!(resp.status(), StatusCode::FORBIDDEN);
@@ -1998,6 +2356,13 @@ mod tests {
             handle_disable(State(inner.clone()), HeaderMap::new(), names_body.clone()).await,
             handle_remove(State(inner.clone()), HeaderMap::new(), names_body).await,
             handle_upgrade(State(inner.clone()), HeaderMap::new(), upgrade_body).await,
+            handle_updates(State(inner.clone())).await,
+            handle_upgrade_batch(
+                State(inner.clone()),
+                HeaderMap::new(),
+                Bytes::from_static(br#"{"names":["dsh-pet"]}"#),
+            )
+            .await,
         ];
         for resp in responses {
             assert_eq!(resp.status(), StatusCode::CONFLICT);
@@ -2215,5 +2580,93 @@ mod tests {
         assert_eq!(v["restarted"], false);
         assert!(v.as_object().unwrap().contains_key("warning"));
         assert_eq!(v["plugins"], json!([]));
+
+        let update = PluginUpdateInfo {
+            name: "dsh-pet".to_string(),
+            current: Some("1.2.3".to_string()),
+            latest: Some("1.4.0".to_string()),
+            update_available: true,
+            error: None,
+        };
+        let updates = PluginUpdatesResponse {
+            plugins: vec![
+                update.clone(),
+                PluginUpdateInfo {
+                    name: "dsh-broken".to_string(),
+                    current: Some("1.0.0".to_string()),
+                    latest: None,
+                    update_available: false,
+                    error: Some("检查更新失败：offline".to_string()),
+                },
+            ],
+        };
+        let v = serde_json::to_value(&updates).unwrap();
+        assert_eq!(v["plugins"][0]["name"], "dsh-pet");
+        assert_eq!(v["plugins"][0]["current"], "1.2.3");
+        assert_eq!(v["plugins"][0]["latest"], "1.4.0");
+        assert_eq!(v["plugins"][0]["updateAvailable"], true);
+        assert!(v["plugins"][0].as_object().unwrap().contains_key("error"));
+        assert!(v["plugins"][0]["error"].is_null());
+        assert_eq!(v["plugins"][1]["updateAvailable"], false);
+        assert_eq!(v["plugins"][1]["error"], "检查更新失败：offline");
+
+        let batch = UpgradePluginsResponse {
+            results: vec![
+                BatchUpgradeResult {
+                    name: "dsh-pet".to_string(),
+                    status: BatchUpgradeStatus::Upgraded,
+                    from: Some("1.2.3".to_string()),
+                    version: Some("1.4.0".to_string()),
+                    message: None,
+                },
+                BatchUpgradeResult {
+                    name: "dsh-ops".to_string(),
+                    status: BatchUpgradeStatus::Skipped,
+                    from: Some("0.5.9".to_string()),
+                    version: None,
+                    message: Some("非 npm 来源，仅支持启停/删除".to_string()),
+                },
+                BatchUpgradeResult {
+                    name: "dsh-failed".to_string(),
+                    status: BatchUpgradeStatus::Failed,
+                    from: Some("1.0.0".to_string()),
+                    version: Some("1.2.0".to_string()),
+                    message: Some("升级插件失败".to_string()),
+                },
+            ],
+            restarted: true,
+            warning: Some("w".to_string()),
+            plugins: vec![item.clone()],
+        };
+        let v = serde_json::to_value(&batch).unwrap();
+        assert_eq!(v["results"][0]["status"], "upgraded");
+        assert_eq!(v["results"][0]["from"], "1.2.3");
+        assert_eq!(v["results"][0]["version"], "1.4.0");
+        assert!(v["results"][0].as_object().unwrap().contains_key("message"));
+        assert!(v["results"][0]["message"].is_null());
+        assert_eq!(v["results"][1]["status"], "skipped");
+        assert_eq!(v["results"][2]["status"], "failed");
+        assert_eq!(v["restarted"], true);
+        assert_eq!(v["warning"], "w");
+        assert_eq!(v["plugins"].as_array().unwrap().len(), 1);
+
+        // 部分结果缺失时必须补齐成 failed，不能丢掉请求中的插件。
+        let names = names(&["a", "b"]);
+        let filled = fill_batch_results(
+            vec![
+                Some(BatchUpgradeResult {
+                    name: "a".to_string(),
+                    status: BatchUpgradeStatus::Upgraded,
+                    from: None,
+                    version: None,
+                    message: None,
+                }),
+                None,
+            ],
+            &names,
+        );
+        assert_eq!(filled.len(), 2);
+        assert_eq!(filled[1].name, "b");
+        assert_eq!(filled[1].status, BatchUpgradeStatus::Failed);
     }
 }

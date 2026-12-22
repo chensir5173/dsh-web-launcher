@@ -58,6 +58,11 @@ pub fn build_router(inner: Arc<Inner>) -> Router {
         .route("/api/plugins/disable", post(crate::plugins::handle_disable))
         .route("/api/plugins/remove", post(crate::plugins::handle_remove))
         .route("/api/plugins/upgrade", post(crate::plugins::handle_upgrade))
+        .route("/api/plugins/updates", get(crate::plugins::handle_updates))
+        .route(
+            "/api/plugins/upgrade-batch",
+            post(crate::plugins::handle_upgrade_batch),
+        )
         .route("/api/open", post(post_open))
         .layer(cors)
         .fallback(static_handler)
@@ -73,8 +78,12 @@ fn error_from(e: StartError) -> Response {
     json_error(code, e.message)
 }
 
-async fn health() -> Json<serde_json::Value> {
-    Json(json!({ "ok": true, "version": env!("CARGO_PKG_VERSION") }))
+async fn health(State(inner): State<Arc<Inner>>) -> Json<serde_json::Value> {
+    Json(json!({
+        "ok": true,
+        "version": env!("CARGO_PKG_VERSION"),
+        "configPath": inner.config_path.display().to_string()
+    }))
 }
 
 async fn get_status(State(inner): State<Arc<Inner>>) -> Json<Status> {
@@ -301,7 +310,7 @@ fn parse_open_request(body: &[u8]) -> Result<Option<String>, String> {
 /// 用内嵌 WebView2 窗口打开 URL；失败写入系统日志并返回 mode=none。
 async fn open_webview_window(inner: &Arc<Inner>, url: &str) -> OpenResult {
     let url_for_task = url.to_string();
-    let title = "DeepSeek Harness".to_string();
+    let title = crate::window_title();
     let opener =
         tokio::task::spawn_blocking(move || crate::webview::open_window(&url_for_task, &title))
             .await;

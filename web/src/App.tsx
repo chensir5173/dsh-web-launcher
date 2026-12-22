@@ -10,7 +10,7 @@ import { LoadError, PageSkeleton, Sidebar, StatusBar, Toasts } from './component
 import { Icon } from './components/Icon'
 
 export function App() {
-  const { status, connectionLost, initialLoading, initialError, refreshAll } = useLauncher()
+  const { status, health, connectionLost, initialLoading, initialError, refreshAll } = useLauncher()
   const [page, setPage] = useState<PageKey>(() => pageFromHash(window.location.hash))
 
   useEffect(() => {
@@ -26,8 +26,9 @@ export function App() {
 
   const meta = PAGE_META[page]
   useEffect(() => {
-    document.title = meta.title + ' · DSH Web Launcher'
-  }, [meta.title])
+    const suffix = health?.version ? ' · DSH Web Launcher v' + health.version : ' · DSH Web Launcher'
+    document.title = meta.title + suffix
+  }, [meta.title, health?.version])
 
   const navigate = useCallback((next: PageKey) => {
     const hash = hashForPage(next)
@@ -48,6 +49,11 @@ export function App() {
         <div className="brand">
           <img className="brand-mark" src="/brand-icon.png" alt="" aria-hidden="true" />
           DSH Web Launcher
+          {health?.version && (
+            <span className="brand-version" title={'启动器版本 ' + health.version}>
+              v{health.version}
+            </span>
+          )}
         </div>
         <div className="crumb" aria-label="当前页面">
           <i aria-hidden="true"></i>

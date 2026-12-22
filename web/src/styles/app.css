@@ -9,6 +9,7 @@ button{cursor:pointer}
 .titlebar{height:40px;flex:none;background:var(--surface);border-bottom:1px solid var(--line);display:flex;align-items:center;padding-left:14px;gap:10px}
 .brand{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600}
 .brand-mark{width:24px;height:24px;border-radius:6px;display:block;flex:none;object-fit:cover;border:1px solid var(--line-soft);background:#fff}
+.brand-version{font-family:var(--mono);font-size:11px;font-weight:500;color:var(--muted);white-space:nowrap}
 .crumb{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:12px}
 .crumb i{width:1px;height:14px;background:var(--line);display:block}
 .winctl{width:138px;height:40px;margin-left:auto;flex:none}
@@ -68,6 +69,8 @@ h1{font-size:20px;font-weight:600;letter-spacing:-.01em}
 .logbar .expand .ic{width:14px;height:14px;color:var(--text)}
 /* 状态栏 */
 .statusbar{height:26px;flex:none;background:var(--surface);border-top:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;padding:0 14px;font-family:var(--mono);font-size:11px;color:var(--muted);margin:0 -28px}
+.statusbar > span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.statusbar > span:last-child{flex:none;margin-left:12px}
 /* 表单控件（设置页共用） */
 .field{display:flex;flex-direction:column;gap:5px;min-width:0}
 .field label,.field .label{font-size:12px;color:var(--muted);font-weight:500}

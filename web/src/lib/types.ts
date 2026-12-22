@@ -112,6 +112,7 @@ export interface VersionsResponse {
 export interface HealthResponse {
   ok: boolean
   version: string
+  configPath: string
 }
 
 /** 本机网卡 IP 地址（GET /api/local-ips） */
@@ -207,6 +208,45 @@ export interface PluginUpgradeResponse {
   from: string | null
   /** 变更后的目标版本 */
   version: string
+  restarted: boolean
+  warning: string | null
+  plugins: PluginInfo[]
+}
+
+/** GET /api/plugins/updates 的单项：仅 npm 来源的插件会返回 */
+export interface PluginUpdateInfo {
+  name: string
+  /** 已安装版本；未知为 null */
+  current: string | null
+  /** npm latest；查询失败时为 null */
+  latest: string | null
+  /** 仅当 latest 严格高于 current 时为 true */
+  updateAvailable: boolean
+  /** 检查该插件更新失败时的原因 */
+  error?: string | null
+}
+
+/** GET /api/plugins/updates 响应 */
+export interface PluginUpdatesResponse {
+  plugins: PluginUpdateInfo[]
+}
+
+export type PluginBatchUpgradeStatus = 'upgraded' | 'skipped' | 'failed'
+
+/** 批量升级中单个插件的处理结果 */
+export interface PluginBatchUpgradeResult {
+  name: string
+  status: PluginBatchUpgradeStatus
+  /** 升级前版本；未知为 null */
+  from: string | null
+  /** 升级后的版本；skipped 时为检测到的最新版本（若有） */
+  version: string | null
+  message?: string | null
+}
+
+/** POST /api/plugins/upgrade-batch 响应；部分失败仍是 200，逐项看 results */
+export interface PluginBatchUpgradeResponse {
+  results: PluginBatchUpgradeResult[]
   restarted: boolean
   warning: string | null
   plugins: PluginInfo[]
