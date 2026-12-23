@@ -23,9 +23,18 @@ if [[ ! -f web/dist/index.html ]]; then
   exit 1
 fi
 
-for tool in cargo sips iconutil plutil ditto; do
+# SKIP_BUILD=1 时复用已有 release 产物，无需 cargo。
+REQUIRED_TOOLS="sips iconutil plutil ditto"
+if [[ "${SKIP_BUILD:-0}" != "1" ]]; then
+  REQUIRED_TOOLS="cargo ${REQUIRED_TOOLS}"
+fi
+for tool in $REQUIRED_TOOLS; do
   if ! command -v "$tool" >/dev/null 2>&1; then
-    echo "缺少 macOS 打包所需命令：$tool" >&2
+    if [[ "$tool" == "cargo" ]]; then
+      echo "缺少 macOS 打包所需命令：cargo（请安装 Rust 工具链 https://rustup.rs ，并确认 ~/.cargo/bin 在 PATH 中）" >&2
+    else
+      echo "缺少 macOS 打包所需命令：$tool" >&2
+    fi
     exit 1
   fi
 done

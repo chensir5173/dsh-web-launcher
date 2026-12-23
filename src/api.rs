@@ -50,6 +50,11 @@ pub fn build_router(inner: Arc<Inner>) -> Router {
         .route("/api/upgrade", post(post_upgrade))
         .route("/api/upgrade/status", get(get_upgrade_status))
         .route("/api/plugins", get(crate::plugins::handle_list))
+        .route("/api/plugins/export", get(crate::plugins::handle_export))
+        .route(
+            "/api/plugins/registry-versions",
+            get(crate::plugins::handle_registry_versions),
+        )
         .route(
             "/api/plugins/versions",
             get(crate::plugins::handle_versions),
@@ -62,6 +67,10 @@ pub fn build_router(inner: Arc<Inner>) -> Router {
         .route(
             "/api/plugins/upgrade-batch",
             post(crate::plugins::handle_upgrade_batch),
+        )
+        .route(
+            "/api/plugins/install-batch",
+            post(crate::plugins::handle_install_batch),
         )
         .route("/api/open", post(post_open))
         .layer(cors)

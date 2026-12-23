@@ -502,6 +502,12 @@ impl Inner {
         match pid {
             Some(pid) => {
                 self.add_log("system", format!("正在停止 dsh（PID {}）…", pid));
+                // 非 Windows 没有 Job Object：立即发送 SIGTERM 中断（含启动中的进程），
+                // 不必等待 1.2s 的 Job 收敛窗口后才进入兜底 kill。
+                #[cfg(not(windows))]
+                {
+                    kill_process_tree(pid).await;
+                }
                 // 1) 优先通过 Job Object 终止整棵进程树（cmd + node 等）；关闭句柄后 KILL_ON_JOB_CLOSE 兜底。
                 #[cfg(windows)]
                 {
@@ -940,5 +946,56 @@ mod tests {
             }
             other => panic!("unexpected event: {other:?}"),
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stop_during_starting_interrupts_process_and_converges_to_stopped() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("test-tmp-process")
+            .join(format!("stop-starting-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("fake-dsh.sh");
+        // 启动后长时间无输出：模拟仍处于 Starting 的 dsh。
+        std::fs::write(&script, "#!/bin/sh\nexec /bin/sleep 30\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut cfg = Config::default();
+        cfg.dsh_path = Some(script.to_string_lossy().to_string());
+        cfg.auto_start = false;
+        let inner = Inner::new(dir.join("config.json"), cfg, 0, None);
+
+        let started = inner.start_process().expect("start_process 应成功");
+        assert_eq!(started.state, RunState::Starting);
+        let pid = started.pid.expect("Starting 状态应有 PID");
+
+        let begin = std::time::Instant::now();
+        let stopped = tokio::time::timeout(Duration::from_secs(7), inner.stop_process())
+            .await
+            .expect("启动中调用停止应在超时内返回");
+        assert_eq!(stopped.state, RunState::Stopped, "error={:?}", stopped.error);
+        assert_eq!(stopped.pid, None);
+        assert!(stopped.error.is_none());
+        assert!(
+            begin.elapsed() < Duration::from_secs(6),
+            "启动中停止应及时完成，实际 {:?}",
+            begin.elapsed()
+        );
+
+        // pid 已退出（未被杀死的进程 kill -0 会成功）。
+        let probe = std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(!probe.success(), "进程 {pid} 应已被终止");
+        let info = inner.proc_info.lock().unwrap().clone();
+        assert!(!info.stop_requested);
+        assert_ne!(info.state, RunState::Running);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

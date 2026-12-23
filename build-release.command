@@ -5,6 +5,22 @@ set -uo pipefail
 
 cd "$(dirname "$0")" || exit 1
 
+# 访达双击时 PATH 很短：补充常见工具链目录（仅本脚本进程生效），让 node/npm/cargo 可见。
+for dir in "$HOME/.cargo/bin" "$HOME/.local/bin" /opt/homebrew/bin /usr/local/bin "$HOME/.npm-global/bin" "$HOME/Library/pnpm"; do
+  if [ -d "$dir" ]; then
+    case ":$PATH:" in
+      *":$dir:"*) ;;
+      *) PATH="$PATH:$dir" ;;
+    esac
+  fi
+done
+if [ -d "$HOME/.nvm/versions/node" ]; then
+  for dir in "$HOME"/.nvm/versions/node/*/bin; do
+    [ -d "$dir" ] && PATH="$PATH:$dir"
+  done
+fi
+export PATH
+
 if ! command -v node >/dev/null 2>&1; then
   echo "[错误] 未找到 node，请先安装 Node.js 20+ 并加入 PATH。" >&2
   echo "按回车键关闭窗口…"

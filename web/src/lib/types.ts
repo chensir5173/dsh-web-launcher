@@ -213,6 +213,80 @@ export interface PluginUpgradeResponse {
   plugins: PluginInfo[]
 }
 
+/** 插件导出文档中的单个插件（GET /api/plugins/export） */
+export interface PluginExportItem {
+  name: string
+  /** package.json 中的依赖规格（版本范围 / 路径 / Git / URL） */
+  spec: string
+  /** 导出时的已安装版本；未知为 null */
+  version: string | null
+  /** 导出时是否在 profile 中启用 */
+  enabled: boolean
+  source: PluginSource
+}
+
+/** GET /api/plugins/export 响应：可下载为 JSON 并在其他主机导入的插件清单文档 */
+export interface PluginExportDocument {
+  format: 'dsh-web-launcher.plugins'
+  version: 1
+  /** 导出时间（ISO8601） */
+  exportedAt: string
+  /** 启动器版本 */
+  launcherVersion: string
+  /** 导出时的 profile */
+  profile: string
+  plugins: PluginExportItem[]
+}
+
+/** GET /api/plugins/registry-versions 响应（查询失败仍为 200，并通过 error 返回中文原因） */
+export interface PluginRegistryVersionsResponse {
+  name: string
+  /** 当前已安装版本；未知为 null */
+  current: string | null
+  /** npm latest 标签版本；缺失为 null */
+  latest: string | null
+  tags: Record<string, string>
+  /** 可用版本，已按降序排列 */
+  versions: string[]
+  error: string | null
+}
+
+/** 批量安装/更新的单个目标（version 仅 registry 来源需要） */
+export interface PluginInstallItem {
+  name: string
+  source: PluginSource
+  spec: string
+  /** 仅 registry 来源携带：目标版本 */
+  version?: string
+}
+
+/** POST /api/plugins/install-batch 请求体 */
+export interface PluginInstallBatchRequest {
+  items: PluginInstallItem[]
+}
+
+/** 批量安装/更新中单项处理结果的动作 */
+export type PluginInstallStatus = 'installed' | 'updated' | 'skipped' | 'failed'
+
+/** 批量安装/更新中单个插件的处理结果 */
+export interface PluginInstallResult {
+  name: string
+  action: PluginInstallStatus
+  /** 变更前版本；未安装或未知为 null */
+  from: string | null
+  /** 安装/更新后的版本；失败时可能为 null */
+  version: string | null
+  message: string | null
+}
+
+/** POST /api/plugins/install-batch 响应；部分失败仍是 200，逐项看 results */
+export interface PluginInstallBatchResponse {
+  results: PluginInstallResult[]
+  restarted: boolean
+  warning: string | null
+  plugins: PluginInfo[]
+}
+
 /** GET /api/plugins/updates 的单项：仅 npm 来源的插件会返回 */
 export interface PluginUpdateInfo {
   name: string

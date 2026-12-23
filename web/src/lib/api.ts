@@ -7,8 +7,12 @@ import type {
   LogsResponse,
   OpenMode,
   OpenUrlResponse,
+  PluginExportDocument,
+  PluginInstallBatchResponse,
+  PluginInstallItem,
   PluginMutationResponse,
   PluginBatchUpgradeResponse,
+  PluginRegistryVersionsResponse,
   PluginRemoveResponse,
   PluginsResponse,
   PluginUpdatesResponse,
@@ -230,6 +234,28 @@ export function upgradePlugins(names: string[]): Promise<PluginBatchUpgradeRespo
   return request<PluginBatchUpgradeResponse>('/plugins/upgrade-batch', {
     method: 'POST',
     body: JSON.stringify({ names }),
+  })
+}
+
+// ---------- 插件导出 / 导入（跨主机迁移） ----------
+
+/** 导出当前 profile 的第三方插件清单（仅生成文档，不修改任何状态） */
+export function exportPlugins(): Promise<PluginExportDocument> {
+  return request<PluginExportDocument>('/plugins/export')
+}
+
+/** 查询指定包名在 npm registry 的可用版本（供导入清单选择目标版本；失败仍返回 200 并带 error） */
+export function getPluginRegistryVersions(name: string): Promise<PluginRegistryVersionsResponse> {
+  return request<PluginRegistryVersionsResponse>(
+    `/plugins/registry-versions?name=${encodeURIComponent(name)}`,
+  )
+}
+
+/** 批量安装/更新插件（部分失败仍返回 200，逐项看 results；非 registry 项不带 version） */
+export function installPlugins(items: PluginInstallItem[]): Promise<PluginInstallBatchResponse> {
+  return request<PluginInstallBatchResponse>('/plugins/install-batch', {
+    method: 'POST',
+    body: JSON.stringify({ items }),
   })
 }
 

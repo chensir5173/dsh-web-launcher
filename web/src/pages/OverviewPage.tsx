@@ -107,10 +107,20 @@ export function OverviewPage({ onNavigate }: { onNavigate: (page: PageKey) => vo
   const rows = cfg ? buildArgRows(cfg) : []
 
   const canRestart = state === 'running' && !upgrading && busy === null
-  const canStop = state === 'running' && !upgrading && busy === null
+  // starting 状态也允许停止：后端会终止进行中的启动进程树并收敛为 stopped
+  const canStop = (state === 'running' || state === 'starting') && !upgrading && busy === null
   const canStart = (state === 'stopped' || state === 'error') && !upgrading && busy === null
   const showStop = state === 'running' || state === 'starting' || state === 'stopping'
   const canOpen = state === 'running' && !!url && !opening
+  const stopTitle = upgrading
+    ? '升级进行中，暂不可操作服务'
+    : busy === 'stop' || state === 'stopping'
+      ? '正在停止 dsh，请稍候'
+      : state === 'starting'
+        ? '正在启动 dsh，点击停止立即终止启动进程'
+        : state === 'running'
+          ? '停止正在运行的 dsh 服务'
+          : undefined
 
   const runAction = async (kind: 'restart' | 'stop' | 'start', fn: () => Promise<boolean>) => {
     if (busy !== null) return
@@ -172,7 +182,7 @@ export function OverviewPage({ onNavigate }: { onNavigate: (page: PageKey) => vo
               className="btn danger"
               disabled={!canStop}
               onClick={() => runAction('stop', stopService)}
-              title={upgrading ? '升级进行中，暂不可操作服务' : undefined}
+              title={stopTitle}
             >
               <Icon
                 name={busy === 'stop' ? 'refresh' : 'player-stop'}

@@ -13,9 +13,11 @@
 | 需求 | 实现 |
 | --- | --- |
 | 封装 `dsh web` 命令 | 解析 `dsh.cmd`/`dshPath`，按配置拼装参数启动；支持启动/停止/重启、状态与版本探测 |
+| 启动中可停止 | dsh 处于「启动中」（尚未输出 Web 入口地址）时概览页「停止」按钮保持可点：点击后立即终止正在启动的进程（Windows 终止 Job Object 整棵进程树，macOS/Linux 立即发送 SIGTERM 并在兜底时再次终止），打断启动并收敛为「已停止」，无需等启动完成 |
 | 醒目显示 http:// 前端 URL | 概览页大号显示 DSH Web URL（含 token），操作区为「打开 Web UI」主按钮 + 「复制链接」；打开方式由「启动设置」的 windowMode（内嵌桌面窗口 / 默认浏览器）决定；URL 从 dsh 启动日志中解析，不再怕日志刷屏 |
 | 重启 / 选择版本升级 | 「版本与升级」页按语义化版本降序列出 latest/预发布/当前版本（最新在最上方、默认选中 latest，缺 tags 时以最高版本号兜底），可切换版本执行升级（npm 全局安装）；默认升级前先停止运行中或启动中的 dsh 并确认退出，安装期间禁止启动/重启 dsh，成功后自动启动新版本并刷新入口，安装失败则自动恢复运行原版本 dsh（均写入日志）；关闭自动重启时保留运行中的 dsh，不主动停止/重启；版本列表默认只展示最新 5 个，可「展开全部 / 收起」 |
-| 插件管理 | 「插件管理」页列出当前 profile 的第三方插件（仅 `package.json` 的 `dependencies`，排除 `@deepseek-ai/*` 官方随附插件），显示版本、来源与启用状态；支持搜索/筛选、单个启停、批量关闭/启用/删除（删除需确认）；仅 npm registry 来源的插件可升级，版本列表默认最新 5 个并可展开/收起，默认选中 latest，也可指定任意已发布版本升级；写操作前如 DSH 在运行会先停止，操作后自动重启并提示结果 |
+| 插件管理 | 「插件管理」页列出当前 profile 的第三方插件（仅 `package.json` 的 `dependencies`，排除 `@deepseek-ai/*` 官方随附插件），显示版本、来源与启用状态；支持搜索/筛选、单个启停、批量关闭/启用/删除（删除需确认）；仅 npm registry 来源的插件可升级，版本列表默认最新 5 个并可展开/收起，默认选中 latest，也可指定任意已发布版本升级；写操作前如 DSH 在运行会先停止，操作后自动重启并提示结果；支持插件导出/导入迁移：导出当前 profile 的第三方插件清单 JSON（来源、规格、已安装版本与启用状态），导入只生成待处理清单、不会自动安装或更新，registry 插件默认目标版本为 latest 且可在清单内手动改选任意已发布版本（清单持久化，可稍后继续处理），用户主动点击「立即安装」/「立即更新」后才按目标主机现状执行安装或更新（已满足项自动跳过），完成后按需重启一次 |
+| 构建环境提示 | 一键构建脚本启动时预检 Node.js 20+、npm、cargo 与平台打包工具（macOS：sips/iconutil/plutil/ditto，Windows：PowerShell）；缺失时逐项打印中文安装提示与 PATH 建议后退出，不抛异常堆栈，也不执行任何前端构建、cargo 编译或打包；`--skip-build` 仅要求平台打包工具；macOS 双击入口与构建脚本会自动补充常见工具链目录（`~/.cargo/bin`、Homebrew、nvm 等） |
 | 单文件发行（内嵌前端） | 构建时把 `web/dist` 的全部静态资源编入 exe，运行时从内存响应 GET/HEAD，支持 SPA 路由回退与路径穿越拒绝；外部 `web/dist` 可用于开发覆盖（见「前端资源内嵌与外部覆盖」） |
 | 独立日志窗口，可收起/展开 | 底部日志抽屉：全局收起/点击展开，实时 SSE 日志流、按来源过滤（stdout/stderr/system/upgrade）、搜索、清空、自动滚动 |
 | `--host` / `--trusted-host` 等做成设置并透传 | 「启动设置」页支持 profile、dshPath、host、port、publicUrl、trustedHosts、noOpen、tlsCert/tlsKey、extraArgs、autoStart、windowMode、日志缓冲大小；`--host` 提供本机 IP 下拉框，自动获取当前系统可用地址并在候选中标注推荐地址（默认路由 / 有网关的局域网 IPv4 优先）；打开/刷新设置页始终按上次保存的选择显示（含留空与手动输入），不会自动填入或覆盖。可按网卡切换、选择「手动输入…」或留空使用 dsh 默认值；右侧实时显示最终命令预览，保存后透传给 dsh 实际执行 |
@@ -26,10 +28,10 @@
 
 ## 快速使用（发行包）
 
-发行包位于按版本隔离的 `release/dsh-web-launcher-<版本>/`（当前为 `release/dsh-web-launcher-0.1.6/`），只需分发一个可执行文件；前端已编译进 exe，不再附带 `web/` 目录：
+发行包位于按版本隔离的 `release/dsh-web-launcher-<版本>/`（当前为 `release/dsh-web-launcher-0.1.7/`），只需分发一个可执行文件；前端已编译进 exe，不再附带 `web/` 目录：
 
 ```
-release/dsh-web-launcher-0.1.6/
+release/dsh-web-launcher-0.1.7/
 ├─ dsh-web-launcher.exe     # 单文件主程序（release 构建，内含前端静态资源）
 └─ README.md
 ```
@@ -81,7 +83,8 @@ SKIP_BUILD=1 ./scripts/package-macos.sh
 - 来源分类：本地路径（file/link/portal/workspace）、Git（github/gitlab/bitbucket/git+/git@/.git）、URL（http/https）与 npm registry（其余）；**只有 registry 来源可以升级**，其它来源仍可启停或删除。
 - 启用/关闭：一次原子写回 profile 的 `package.json`（保留其它字段，2 空格缩进、末尾换行）；批量操作一次写盘，幂等无变化不写盘。
 - 升级：先通过 `pnpm view <name> versions dist-tags --json` 查询版本，未指定版本时取 `dist-tags.latest`，指定版本必须存在；随后执行 `dsh plugin --profile <profile> add <name>@<版本> --save-exact`。删除执行 `dsh plugin --profile <profile> remove <name...>`。
-- 安全与互斥：插件写操作串行执行；若 DSH 正在运行会先停止，操作完成（无论成败）后自动重启并在响应/界面中提示重启失败警告；DSH 升级进行中时插件管理接口返回 409，插件写操作进行中时也不能启动 DSH 升级；写接口校验 `Origin`，仅接受本机 HTTP 来源（无 `Origin` 的本机 CLI 放行）。
+- 导出/导入迁移（`GET /api/plugins/export`、`GET /api/plugins/registry-versions?name=<pkg>`、`POST /api/plugins/install-batch`）：导出当前 profile 的第三方插件为 `dsh-web-launcher.plugins` v1 JSON 文档（含 name/spec/version/enabled/source，不含官方 `@deepseek-ai/*`）；「插件管理」页的「导出插件」可预览/复制/下载该 JSON。导入文件只在客户端校验并生成待处理清单（持久化到 localStorage，刷新或稍后继续处理不丢），不会调用安装/更新接口；registry 项默认目标为 `latest`（缺失时用版本列表最高版本），可逐项从版本列表手动改选任意已发布版本；非 registry 项按导出规格原样迁移（目标主机需能访问对应路径/仓库/URL），已安装相同规格时跳过。用户点击「立即安装」/「立即更新」后才调用 `install-batch`：registry 缺省取 `dist-tags.latest`、显式版本必须已发布；目标主机未安装→安装，已安装且目标不同→更新/切换，已安装且目标相同（或非 registry 规格相同）→跳过；仅存在待执行项时才停止 DSH，全部执行完只重启一次；部分失败仍返回 200 并逐项报告，成功的项退出待处理清单，失败项保留可重试。
+- 安全与互斥：插件写操作（含 `install-batch`）串行执行；若 DSH 正在运行会先停止，操作完成（无论成败）后自动重启并在响应/界面中提示重启失败警告；DSH 升级进行中时插件管理接口返回 409，插件写操作进行中时也不能启动 DSH 升级；写接口校验 `Origin`，仅接受本机 HTTP 来源（无 `Origin` 的本机 CLI 放行）。
 
 > 依赖：内嵌窗口需要系统已安装 **Microsoft Edge WebView2 Runtime**（Windows 11 通常自带；缺失时启动会弹出中文提示并退出）。WebView2Loader.dll 已内嵌在 exe 中，首次运行释放到 `%LOCALAPPDATA%\dsh-web-launcher\WebView2Loader.dll`。dsh 和 npm 需在 PATH 中或已全局安装（默认会查找 `%APPDATA%\npm\dsh.cmd`）。
 >
@@ -89,7 +92,7 @@ SKIP_BUILD=1 ./scripts/package-macos.sh
 >
 > 低完整性（Low Integrity）环境（例如受限沙箱会话）：`msedgewebview2.exe` 会崩溃并导致控制器创建失败（`HRESULT 0x8000FFFF`）；同时低完整性进程启动 Chrome/Edge 会因 Mojo/命名管道访问被拒（`0x5`）而退出，`ShellExecuteW` 也可能返回成功但浏览器立即结束。启动器通过进程令牌的 `TokenIntegrityLevel` 检测完整性，处于 Low/Untrusted 时不尝试创建 WebView2，也不尝试自动打开浏览器：stderr 与系统日志给出中文提示和启动器 URL，保持控制台可见并继续提供 API，请复制 URL 到普通浏览器手动打开（例如从资源管理器/普通终端以中完整性运行启动器，或手动访问提示的地址）。`openWindowOnLaunch=true/false` 都不再自动打开浏览器；`POST /api/open` 任意 mode 均返回 409 中文错误。若需要内嵌桌面窗口，请在资源管理器或普通终端（中完整性）中启动 `dsh-web-launcher.exe`。
 >
-> Windows 安全提示（“无法验证发布者”/“打开文件 - 安全警告”）：自编译未签名的 exe/zip 从网络/压缩包复制后可能带有 Mark-of-the-Web（`Zone.Identifier`），Windows 附件管理器会显示未知发布者警告。建议优先对发行包执行 **右键 → 属性 → 解除锁定**，或在解压目录运行 `Get-ChildItem -Recurse | Unblock-File` / 对 zip 运行 `Unblock-File release\dsh-web-launcher-0.1.5-win-x64.zip`；仓库的 `scripts/package-release.ps1` 在打包时自动清理 `Zone.Identifier` 并校验。启动器不会也无需关闭系统 SmartScreen/安全策略，也不会修改全局系统设置。
+> Windows 安全提示（“无法验证发布者”/“打开文件 - 安全警告”）：自编译未签名的 exe/zip 从网络/压缩包复制后可能带有 Mark-of-the-Web（`Zone.Identifier`），Windows 附件管理器会显示未知发布者警告。建议优先对发行包执行 **右键 → 属性 → 解除锁定**，或在解压目录运行 `Get-ChildItem -Recurse | Unblock-File` / 对 zip 运行 `Unblock-File release\dsh-web-launcher-0.1.7-win-x64.zip`；仓库的 `scripts/package-release.ps1` 在打包时自动清理 `Zone.Identifier` 并校验。启动器不会也无需关闭系统 SmartScreen/安全策略，也不会修改全局系统设置。
 
 ## 命令行（CLI）
 
@@ -153,7 +156,7 @@ dsh-web-launcher --version | --help
 ## HTTP API（默认 127.0.0.1:17800）
 
 - `GET /api/health` → `{ ok, version }`
-- `GET /api/status`；`POST /api/start | /api/stop | /api/restart`（dsh 升级进行中时，`start` 与 `restart` 返回 409 中文错误，不启动新进程；`stop` 仍可用于中止运行）
+- `GET /api/status`；`POST /api/start | /api/stop | /api/restart`（dsh 升级进行中时，`start` 与 `restart` 返回 409 中文错误，不启动新进程；`stop` 仍可用于中止运行，也支持在 `starting` 阶段打断启动并终止进程，返回收敛后的 `stopped` 状态）
 - `GET /api/config` / `PUT /api/config`
 - `GET /api/command-preview` → `{ program, args, commandLine }`
 - `GET /api/local-ips` → `{ ips: [{ address, interface, family: "ipv4" | "ipv6", recommended }], recommended, error? }`（枚举本机 OperStatus=Up 的非环回/非链路本地单播地址，推荐默认路由 IPv4；自动探测失败时 ips 为空并带中文 error）
@@ -163,16 +166,19 @@ dsh-web-launcher --version | --help
 - `POST /api/upgrade { version, restart? }` → 202；`GET /api/upgrade/status`（`restart` 默认 `true`）。升级任务在安装前先停止初始状态为 `starting`/`running` 的 dsh 并等待 `stopped`，停止未确认则取消 npm 安装并返回 `phase=error`；安装期间 `phase=running`，`/api/start` 与 `/api/restart` 返回 409。安装成功后若 `restart=true` 自动启动新版本；若 npm 安装失败，已停止的原 dsh 会自动恢复运行，`message` 保留 npm 失败原因并追加恢复结果（`restart=false` 不主动停止或重启运行中的 dsh）
 - `GET /api/plugins` → `{ profile, profileDir, plugins, error? }`（插件项含 `name/version/spec/enabled/source/upgradable`）
 - `GET /api/plugins/versions?name=<pkg>` → `{ name, current, latest, tags, versions, error? }`（仅 registry 来源；`pnpm view` 失败时 `error` 有中文说明、`versions` 为空）
+- `GET /api/plugins/registry-versions?name=<pkg>` → 与上同形；允许按安全包名查询目标主机尚未安装的 registry 插件（导入清单用），`current` 为已安装版本或 `null`，版本列表降序
+- `GET /api/plugins/export` → `{ format: "dsh-web-launcher.plugins", version: 1, exportedAt, launcherVersion, profile, plugins: [{ name, spec, version, enabled, source }] }`（只读；升级进行中返回 409，清单缺失/损坏返回 500 中文错误）
 - `POST /api/plugins/enable` / `POST /api/plugins/disable` `{ names: [...] }` → `{ changed, unchanged, restarted, warning, plugins }`
 - `POST /api/plugins/remove` `{ names: [...] }` → `{ removed, restarted, warning, plugins }`
 - `POST /api/plugins/upgrade` `{ name, version? }` → `{ name, from, version, restarted, warning, plugins }`（缺省取 `dist-tags.latest`，`version` 必须已发布）
+- `POST /api/plugins/install-batch` `{ items: [{ name, source, spec, version? }] }` → `{ results: [{ name, action: "installed" | "updated" | "skipped" | "failed", from, version, message }], restarted, warning, plugins }`（导入后「立即安装 / 立即更新」使用；单次最多 200 项、不允许重复包名与官方包；registry 项按 `version`/`latest` 解析并校验已发布，非 registry 项必须提供与来源匹配的 `spec`；所有校验与版本解析在停止 DSH 前完成，全部跳过时不停止/不重启；部分失败仍返回 200 逐项报告）
 - 插件写接口错误返回 `{ error }`（中文）；DSH 升级进行中或插件操作进行中冲突返回 409，非本机 `Origin` 返回 403。
 - `POST /api/open`（可选 JSON 体 `{ "mode": "browser" | "webview" }`）→ `{ ok, mode, url }`（不传 mode 沿用配置 windowMode；显式 `browser` 强制系统默认浏览器（低完整性下不调用）；显式 `webview` 强制内嵌 WebView2 窗口；返回 mode 为 `webview`/`app`/`browser`/`none`；无 URL 时 409；非法 mode 时 400 中文错误；低完整性（Low Integrity）时任意 mode（webview/browser/未指定）均返回 409 中文错误「无法创建内嵌 WebView2 桌面窗口或启动浏览器；请在浏览器中手动打开：`<url>`」并写 system 日志，不启动窗口/浏览器）
 - `POST /api/logs/clear`
 
 ## 开发与构建
 
-前置要求：Node 20+/npm、Rust 1.98（edition 2024）。全新克隆首次构建需要联网下载 npm 与 Cargo 依赖（`npm ci` 按 `web/package-lock.json` 安装，`cargo build/test` 按 `Cargo.lock` 拉取）；本机已有可用缓存时可给 cargo 命令加 `--offline`。仓库仅跟踪源码、构建脚本、测试与文档；`target/`、`release/`、`0-AI-WorkSpace/`、`.vscode/`、`web/node_modules/`、`web/dist/` 均由 `.gitignore` 忽略。
+前置要求：Node 20+/npm、Rust 1.98（edition 2024）。一键构建脚本 `scripts/build-release.mjs` 会在任何构建/打包动作前预检 Node 20+、npm、cargo 与平台打包工具（macOS：sips/iconutil/plutil/ditto，Windows：PowerShell）；缺失时逐项打印中文安装提示与 PATH 建议后以退出码 1 正常退出（不抛异常堆栈、不改动任何文件），`--skip-build` 不要求 npm/cargo；macOS 的 `build-release.command` 与脚本会自动把 `~/.cargo/bin`、Homebrew、nvm 等常见工具链目录补进当前进程 PATH（仅本次运行生效）。全新克隆首次构建需要联网下载 npm 与 Cargo 依赖（`npm ci` 按 `web/package-lock.json` 安装，`cargo build/test` 按 `Cargo.lock` 拉取）；本机已有可用缓存时可给 cargo 命令加 `--offline`。仓库仅跟踪源码、构建脚本、测试与文档；`target/`、`release/`、`0-AI-WorkSpace/`、`.vscode/`、`web/node_modules/`、`web/dist/` 均由 `.gitignore` 忽略。
 
 ```bash
 # 干净克隆后从源码编译并运行
@@ -212,6 +218,8 @@ node scripts/build-release.mjs --skip-build
 
 测试命令（Rust 单元/集成、前端单测与静态检查、黑盒 e2e、GUI 冒烟及低完整性回归）与历史验证记录见 [docs/TESTING.md](docs/TESTING.md)；历史记录保留当时的版本与环境。
 
+新增纯函数/脚本单测：`node tests/plugin-import.test.mjs`（导入校验、默认 latest、版本调整、动作与 install-batch 载荷构造）、`node tests/build-release-preflight.test.mjs`（缺少 npm/cargo 等环境时的中文提示与退出行为）、`node tests/version-list.test.mjs`。
+
 源码结构：
 - `src/`：`config.rs`、`args.rs`、`logbuf.rs`、`process.rs`（进程与 Job Object 进程树管理）、`runner.rs`、`upgrade.rs`、`plugins.rs`（第三方插件清单/启停/删除/升级与写互斥）、`open.rs`、`webview.rs`（原生 COM 手写 WebView2 桌面窗口宿主，含窗口线程、完成回调、内嵌 Loader 释放）、`macos.rs`（macOS 原生窗口宿主：tao 事件循环 + wry/WKWebView + 菜单 + GUI PATH 补齐）、`netinfo.rs`（本机网卡 IP 枚举与推荐逻辑，Windows `GetAdaptersAddresses`）、`api.rs`（Axum 路由/SSE/静态托管）、`cli.rs`、`http_client.rs`、`main.rs`
 - `web/src/`：`App.tsx`、`state/LauncherContext.tsx`、`pages/{Overview,Settings,Plugins,Upgrade}Page.tsx`、`components/{Shell,LogDock,Icon,Switch}.tsx`、`lib/`（含 `versionList.ts`：版本列表前 5 / 展开收起）、`styles/`
@@ -220,8 +228,8 @@ node scripts/build-release.mjs --skip-build
 - `web/public/brand-icon.png`：复用 DeepSeek Harness 桌面版图标（1024×1024 PNG），用于标题栏与 favicon
 - `tests/`：`fake-dsh/`、`fake-npm/`、`backend.rs`（Rust 集成测试）、`version-list.test.mjs`（可见版本前 5/展开收起纯函数单测）、`e2e.mjs`、`run-e2e.sh`、`ui-check.mjs`、`gui-smoke.mjs`、`run-gui-smoke.sh`、`low-integrity-smoke.mjs`、`low-integrity-smoke.sh`、`win-gui-helper.ps1`
 - `scripts/package-release.ps1`：单文件发行包打包脚本（从 `Cargo.toml` 读取版本，只定位版本隔离目录 `release/dsh-web-launcher-<版本>`、不触碰旧的未版本化目录，校验 exe 版本匹配、清理该版本目录内历史 `web/` 残留并校验 zip 不含 `web/` 条目、删除 debug.log 杂项、递归 `Unblock-File` 清除 `Zone.Identifier`、生成并校验版本化 zip）
-- `scripts/package-macos.sh`：macOS `.app` 打包脚本（从 `Cargo.toml` 读版本 → `cargo build --release`，`SKIP_BUILD=1` 可跳过 → 由 `design/brand-icon.png` 经 `sips`/`iconutil` 生成 `AppIcon.icns` → 写 `Info.plist` → ad-hoc `codesign` 并校验 → 输出 `release/dsh-web-launcher-<版本>-macos/DSH Web Launcher.app`，并用 `ditto` 生成 `release/dsh-web-launcher-<版本>-macos-<arch>.zip`；只构建当前机器架构）
-- `scripts/build-release.mjs`：跨平台一键构建脚本（Node 20+，仅 Windows/macOS：按需 `npm ci` + `npm run build` → `cargo build --release` → 调 `package-release.ps1` 或 `package-macos.sh` 打包；`--skip-build` 复用已有 release 产物只重新打包；最后打印 zip 路径/大小/SHA-256）
+- `scripts/package-macos.sh`：macOS `.app` 打包脚本（从 `Cargo.toml` 读版本 → `cargo build --release`，`SKIP_BUILD=1` 可跳过且不要求 cargo → 由 `design/brand-icon.png` 经 `sips`/`iconutil` 生成 `AppIcon.icns` → 写 `Info.plist` → ad-hoc `codesign` 并校验 → 输出 `release/dsh-web-launcher-<版本>-macos/DSH Web Launcher.app`，并用 `ditto` 生成 `release/dsh-web-launcher-<版本>-macos-<arch>.zip`；只构建当前机器架构）
+- `scripts/build-release.mjs`：跨平台一键构建脚本（Node 20+，仅 Windows/macOS：预检 npm/cargo/平台打包工具并逐项提示 → 按需 `npm ci` + `npm run build` → `cargo build --release` → 调 `package-release.ps1` 或 `package-macos.sh` 打包；`--skip-build` 复用已有 release 产物只重新打包且不要求 npm/cargo；最后打印 zip 路径/大小/SHA-256）
 - `build-release.bat` / `build-release.command`：根目录双击入口（Windows / macOS），转调 `scripts/build-release.mjs`，结束后暂停显示结果并透传退出码
 - `docs/TESTING.md`：测试命令与历史测试/验证记录（保留当时的版本与环境；结果以实际运行当前代码为准）
 - `0-AI-WorkSpace/`：本地计划与进度草稿目录（已由 `.gitignore` 忽略，不随仓库分发）
@@ -233,4 +241,4 @@ node scripts/build-release.mjs --skip-build
 - 内嵌显式桌面窗口依赖 Microsoft Edge WebView2 Runtime；`--no-window` 或回退模式下仍使用 Edge/Chrome `--app` 或默认浏览器。
 - 版本列表来自 npm 公开 registry，需要网络；一次 `npm view` 同时查询 versions 与 dist-tags，已兼容 npm 11 的顶层对象输出与 npm 12 的多字段单元素数组包装输出；dist-tags 缺失时前端自动用最高版本号兜底且不显示整页错误，查询失败时版本页显示错误并支持重试，不影响已安装 dsh 的使用。
 - 若 WebView2 Runtime 缺失，GUI 模式启动会弹窗提示并退出；可使用 `--no-window`（此时 `windowMode=app` 回退到 Edge/Chrome `--app`，找不到则回退默认浏览器）。
-- 插件管理需要本机可用的 `dsh` 与 `pnpm`（可用 `DSH_LAUNCHER_PNPM` 指定 pnpm）；插件版本查询走 `pnpm view <name> versions dist-tags --json`，升级/删除走 `dsh plugin --profile <profile> add|remove`，均需要网络或对应 registry 可达。插件写操作会先停止正在运行的 DSH、完成后尝试重启（响应含 `restarted`/`warning`），请避免在插件执行关键任务时操作；`dsh plugin` 与 `pnpm view` 默认超时分别为 600 秒与 10 秒。
+- 插件管理需要本机可用的 `dsh` 与 `pnpm`（可用 `DSH_LAUNCHER_PNPM` 指定 pnpm）；插件版本查询走 `pnpm view <name> versions dist-tags --json`，升级/删除/导入安装走 `dsh plugin --profile <profile> add|remove`，均需要网络或对应 registry 可达。导入的导出文件只包含插件元数据（不打包插件代码或本地文件）：registry 插件安装时重新从 registry 拉取所选版本，本地路径/Git/URL 插件按导出规格在目标主机重新安装，因此本地路径需在目标主机同样可访问；导入清单的启用状态仅作展示参考，不会覆盖目标主机已有插件的启停状态（新安装插件的启用状态由 DSH 自身决定）。插件写操作会先停止正在运行的 DSH、完成后尝试重启（响应含 `restarted`/`warning`），请避免在插件执行关键任务时操作；`dsh plugin` 与 `pnpm view` 默认超时分别为 600 秒与 10 秒。

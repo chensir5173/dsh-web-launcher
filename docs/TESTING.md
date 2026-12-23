@@ -8,9 +8,16 @@
 # Rust 单元测试与集成测试（依赖已缓存时可加 --offline）
 cargo test
 
-# 前端版本列表纯函数单测与 UI 静态检查
+# 前端纯函数单测（版本列表 / 插件导入清单）与 UI 静态检查
 node tests/version-list.test.mjs
+node tests/plugin-import.test.mjs
 node tests/ui-check.mjs
+
+# 一键构建脚本的构建环境预检（缺少 npm/cargo 等必需工具时的中文提示与退出行为）
+node --test tests/build-release-preflight.test.mjs
+
+# 仅运行 Rust 库单测（跨平台，含插件迁移与启动中停止的 unix 夹具测试）
+cargo test --lib --offline
 
 # 黑盒端到端测试（假 dsh / 假 npm 夹具，33 项断言）
 bash tests/run-e2e.sh
@@ -25,6 +32,7 @@ bash tests/low-integrity-smoke.sh
 
 ## 历史验证记录
 
+- 0.1.7（macOS x64 本机）：Rust 库单测 84/84 通过（`cargo test --lib --offline`；新增 `install_parse_plan_and_serialization_contract`、`install_batch_export_and_registry_versions_flow_with_fake_tools`（unix 假 pnpm/dsh 全流程）与 `stop_during_starting_interrupts_process_and_converges_to_stopped`；`cargo test --no-run --offline` 全部测试目标编译通过）。前端：`node tests/plugin-import.test.mjs` 27/27、`node tests/version-list.test.mjs` 10/10、`node tests/build-release-preflight.test.mjs` 6/6、`node tests/ui-check.mjs` FAIL=0 WARN=0、`npm run typecheck` 与 `npm run build` 成功（dist JS `index-DXAw3wIG.js`、CSS `index-Cvp-7bov.css`）。一键发布：`node scripts/build-release.mjs` 成功，产物 `release/dsh-web-launcher-0.1.7-macos/DSH Web Launcher.app`（`--version` 输出 `dsh-web-launcher 0.1.7`）与 `release/dsh-web-launcher-0.1.7-macos-x64.zip`（2,851,748 字节，SHA-256 `5e50ff14f976f5bf542efc4fbf68b344eabaa81dcbf643e79f2a73bd3badcb3b`）。真实 release 二进制 HTTP 冒烟（隔离 `DSH_LAUNCHER_DSH_HOME`、假 pnpm/dsh 夹具、独立 config 与动态端口；脚本位于不随仓库分发的 `0-AI-WorkSpace/tmp/smoke-017/`）：27/27 PASS，覆盖 `/api/health`=0.1.7、导出（格式/字段/排除官方）、registry-versions（未安装可查、current/latest/降序）、install-batch（未发布版本 400 且不调用 dsh、非本机 Origin 403、默认 latest 安装、指定版本更新、同规格跳过、幂等重复全部 skipped、逐项结果与 GET /api/plugins 刷新）、以及 starting 阶段 POST /api/stop（6ms 内收敛 stopped、PID 已终止）。构建环境预检：受限 PATH/临时 HOME 下运行脚本打印 `[缺少构建环境]` 逐项中文提示（npm/cargo 等）并以 1 退出，不抛堆栈、不开始构建；已修复 macOS iconutil/plutil/ditto 不支持 `--version` 被误判缺失的问题。说明：本机为 macOS，Windows 专用集成/e2e/GUI 冒烟与低完整性套件（`.cmd`/PowerShell 夹具）与真实联网 DSH 插件安装未在本机执行，相关行为由 unix/单元/HTTP 冒烟与代码路径验证。
 - 后端单元测试 74/74（含 WebView2、低完整性判定、开窗请求解析、npm 11/12 输出解析、本机 IP 过滤与推荐逻辑等）、集成测试 4/4 全过（`cargo test --offline`）。
 - 黑盒 e2e 33/33 PASS（H1、H2、CLI1–3、S0、C1–7、O1–3、S1–3、L1–4、R1–2、V1–2、U1–3、T1、F1、Z1；新增 H2 校验 `GET /api/local-ips` 的结构与推荐项），含停止后进程树退出、SSE、升级成功/失败、受限环境无孤儿进程等；耗时约 11 秒。
 - 前端静态检查 21 项全 PASS（0 FAIL / 0 WARN）。

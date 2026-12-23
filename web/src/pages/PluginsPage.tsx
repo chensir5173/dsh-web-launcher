@@ -1,18 +1,49 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
 import { useLauncher } from '../state/LauncherContext'
 import * as api from '../lib/api'
 import type {
+  PluginExportDocument,
   PluginBatchUpgradeResponse,
   PluginInfo,
+  PluginInstallBatchResponse,
   PluginsResponse,
   PluginMutationResponse,
+  PluginRegistryVersionsResponse,
   PluginSource,
   PluginUpdateInfo,
   PluginVersionsResponse,
 } from '../lib/types'
 import { compareVersions, isPrerelease, sortVersionsDesc } from '../lib/versions'
 import { VERSION_PREVIEW_LIMIT, previewVersions } from '../lib/versionList'
-import { errorMessage } from '../lib/utils'
+import {
+  PLUGIN_IMPORT_STORAGE_KEY,
+  PLUGIN_IMPORT_VERSION_CONCURRENCY,
+  buildInstallBatchPayload,
+  buildPluginExportFilename,
+  computeImportAction,
+  createImportPlan,
+  encodeImportPlanStorage,
+  formatInstallResultDetail,
+  formatInstallResultToast,
+  formatPlanSummaryText,
+  formatPluginExportJson,
+  installActionLabel,
+  nonRegistryMigrationHint,
+  normalizeRegistryVersions,
+  parsePluginExportDocument,
+  parseStoredImportPlan,
+  planPrimaryActionLabel,
+  planRunningLabel,
+  removeCompletedImportItems,
+  resolveRegistryTargetVersion,
+  restoreImportPlan,
+  summarizeImportPlan,
+  summarizeInstallResults,
+  type ImportActionInfo,
+  type ImportPlanItem,
+  type ImportPlanSummary,
+} from '../lib/pluginImport'
+import { copyText, errorMessage } from '../lib/utils'
 import { Icon } from '../components/Icon'
 import { Switch } from '../components/Switch'
 
@@ -74,8 +105,18 @@ function toggleErrorText(action: 'enable' | 'disable'): string {
 }
 
 interface BusyState {
-  kind: 'toggle' | 'batch' | 'remove' | 'upgrade'
+  kind: 'toggle' | 'batch' | 'remove' | 'upgrade' | 'import'
   label: string
+}
+
+interface ImportExecState {
+  report: PluginInstallBatchResponse | null
+  error: string | null
+}
+
+interface ImportPlanRow {
+  item: ImportPlanItem
+  action: ImportActionInfo
 }
 
 interface VersionPanelState {
@@ -100,7 +141,7 @@ function isPanelOpen(panel: VersionPanelState | null, name: string): boolean {
 }
 
 export function PluginsPage() {
-  const { status, pushToast } = useLauncher()
+  const { status, upgrade, pushToast } = useLauncher()
 
   const [data, setData] = useState<PluginsResponse | null>(null)
   const [loading, setLoading] = useState(true)
@@ -119,7 +160,160 @@ export function PluginsPage() {
   const updatesReqRef = useRef(0)
   const [upgradeDialog, setUpgradeDialog] = useState<UpgradeDialogState | null>(null)
 
+  // ---- 插件导出 / 导入（跨主机迁移）状态 ----
+  const [exporting, setExporting] = useState(false)
+  const [exportDoc, setExportDoc] = useState<PluginExportDocument | null>(null)
+  const [importPlan, setImportPlan] = useState<ImportPlanItem[]>([])
+  const [importHydrated, setImportHydrated] = useState(false)
+  const [importDialogOpen, setImportDialogOpen] = useState(false)
+  const [importExec, setImportExec] = useState<ImportExecState | null>(null)
+  const [importRunningLabel, setImportRunningLabel] = useState<string | null>(null)
+  const [discardConfirm, setDiscardConfirm] = useState(false)
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const importPlanRef = useRef<ImportPlanItem[]>([])
+  const planEpochRef = useRef(0)
+  const versionActiveRef = useRef(0)
+  const versionInFlightRef = useRef<Set<string>>(new Set())
+  const pumpVersionFetchesRef = useRef<() => void>(() => {})
+
   const plugins = useMemo(() => data?.plugins ?? [], [data])
+  const currentProfile = data?.profile || status?.profile || ''
+
+  /** 同步写入导入清单的 ref 与 state，保证异步回调与后续读取拿到同一份最新清单。 */
+  const commitImportPlan = useCallback((next: ImportPlanItem[]) => {
+    importPlanRef.current = next
+    setImportPlan(next)
+  }, [])
+
+  // 首次拿到当前 profile 时恢复持久化清单；profile 不一致、损坏或空清单一律丢弃并清键
+  useEffect(() => {
+    if (currentProfile === '') return
+    planEpochRef.current += 1
+    const stored = (() => {
+      try {
+        return parseStoredImportPlan(window.localStorage.getItem(PLUGIN_IMPORT_STORAGE_KEY))
+      } catch {
+        return null
+      }
+    })()
+    const restored = restoreImportPlan(stored, currentProfile)
+    if (restored === null) {
+      try {
+        window.localStorage.removeItem(PLUGIN_IMPORT_STORAGE_KEY)
+      } catch {
+        // 本地存储不可用时忽略
+      }
+      commitImportPlan([])
+    } else {
+      commitImportPlan(restored)
+    }
+    setImportExec(null)
+    setImportHydrated(true)
+  }, [currentProfile, commitImportPlan])
+
+  // 清单变更后持久化（仅必要字段）；清空时移除 key
+  useEffect(() => {
+    if (!importHydrated || currentProfile === '') return
+    try {
+      if (importPlan.length === 0) {
+        window.localStorage.removeItem(PLUGIN_IMPORT_STORAGE_KEY)
+      } else {
+        window.localStorage.setItem(PLUGIN_IMPORT_STORAGE_KEY, encodeImportPlanStorage(currentProfile, importPlan))
+      }
+    } catch {
+      // 本地存储配额不足/隐私模式时忽略，清单仍保留在当前页面内
+    }
+  }, [importPlan, importHydrated, currentProfile])
+
+  /** 应用 registry 版本查询成功结果：更新版本列表/最新/当前版本，并保留仍可用的手动目标或回退最新。 */
+  const applyRegistryResponse = useCallback(
+    (epoch: number, name: string, res: PluginRegistryVersionsResponse) => {
+      if (planEpochRef.current !== epoch) return
+      const prev = importPlanRef.current
+      const index = prev.findIndex((item) => item.name === name && item.source === 'registry')
+      if (index < 0) return
+      const current = prev[index]
+      const normalized = normalizeRegistryVersions(res)
+      const currentVersion = normalized.current ?? current.currentVersion
+      const nextItem: ImportPlanItem = normalized.error
+        ? { ...current, loading: false, error: normalized.error, currentVersion }
+        : {
+            ...current,
+            loading: false,
+            error: null,
+            versionsLoaded: true,
+            versions: normalized.versions,
+            latest: normalized.latest,
+            currentVersion,
+            targetVersion: resolveRegistryTargetVersion(
+              current.targetVersion,
+              normalized.latest,
+              normalized.versions,
+            ),
+          }
+      const next = prev.slice()
+      next[index] = nextItem
+      commitImportPlan(next)
+    },
+    [commitImportPlan],
+  )
+
+  /** 标记某个 registry 版本查询失败（保留已有目标版本，等待用户点击重试）。 */
+  const applyRegistryFailure = useCallback(
+    (epoch: number, name: string, message: string) => {
+      if (planEpochRef.current !== epoch) return
+      const prev = importPlanRef.current
+      const index = prev.findIndex((item) => item.name === name && item.source === 'registry')
+      if (index < 0) return
+      const next = prev.slice()
+      next[index] = { ...prev[index], loading: false, error: message, versionsLoaded: false }
+      commitImportPlan(next)
+    },
+    [commitImportPlan],
+  )
+
+  /** 调度待查询的 registry 项：最多同时 4 个请求，每个在途请求用 epoch+名称 去重。 */
+  const pumpVersionFetches = useCallback(() => {
+    const epoch = planEpochRef.current
+    for (const item of importPlanRef.current) {
+      if (versionActiveRef.current >= PLUGIN_IMPORT_VERSION_CONCURRENCY) break
+      if (item.source !== 'registry' || !item.loading || item.versionsLoaded || item.error !== null) continue
+      const key = epoch + '::' + item.name
+      if (versionInFlightRef.current.has(key)) continue
+      versionInFlightRef.current.add(key)
+      versionActiveRef.current += 1
+      void api
+        .getPluginRegistryVersions(item.name)
+        .then((res) => {
+          if (planEpochRef.current === epoch) applyRegistryResponse(epoch, item.name, res)
+        })
+        .catch((err: unknown) => {
+          if (planEpochRef.current === epoch) {
+            applyRegistryFailure(epoch, item.name, errorMessage(err, '获取插件版本失败'))
+          }
+        })
+        .finally(() => {
+          versionInFlightRef.current.delete(key)
+          versionActiveRef.current = Math.max(0, versionActiveRef.current - 1)
+          pumpVersionFetchesRef.current()
+        })
+    }
+  }, [applyRegistryResponse, applyRegistryFailure])
+
+  useEffect(() => {
+    pumpVersionFetchesRef.current = pumpVersionFetches
+  }, [pumpVersionFetches])
+
+  useEffect(() => {
+    pumpVersionFetchesRef.current()
+  }, [importPlan])
+
+  // 卸载时让所有在途版本查询失效，避免对已卸载页面写状态
+  useEffect(() => {
+    return () => {
+      planEpochRef.current += 1
+    }
+  }, [])
 
   const applyPlugins = useCallback((list: PluginInfo[]) => {
     const next = Array.isArray(list) ? list : []
@@ -232,6 +426,8 @@ export function PluginsPage() {
 
   const panelSubmitting = panel?.submitting ?? false
   const anyBusy = busy !== null || panelSubmitting
+  const executingImport = busy?.kind === 'import'
+  const upgrading = upgrade.running || status?.upgrading === true
 
   const openPanel = (plugin: PluginInfo) => {
     if (anyBusy) return
@@ -405,17 +601,250 @@ export function PluginsPage() {
     }
   }
 
-  // 确认弹窗：Esc 关闭（操作进行中不响应）
+  /** 调用导出接口生成插件导出文档并打开 JSON 预览对话框（无插件时不打开）。 */
+  const handleExport = async () => {
+    if (anyBusy || loading || exporting || upgrading || !data || plugins.length === 0) return
+    setExporting(true)
+    try {
+      const res = await api.exportPlugins()
+      const list = Array.isArray(res.plugins) ? res.plugins : []
+      if (list.length === 0) {
+        pushToast('info', '当前 profile 没有可导出的第三方插件')
+        return
+      }
+      setExportDoc({ ...res, plugins: list })
+      pushToast('success', '已生成插件导出 JSON（' + list.length + ' 个插件）')
+    } catch (err) {
+      pushToast('error', errorMessage(err, '导出插件失败'))
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  /** 关闭导出预览对话框；导出 JSON 仅用于展示/复制/下载，不影响任何状态。 */
+  const closeExportDialog = () => {
+    setExportDoc(null)
+  }
+
+  /** 复制导出 JSON：优先 Clipboard API，失败时 copyText 自动降级并提示。 */
+  const handleCopyExport = async () => {
+    if (exportDoc === null) return
+    const ok = await copyText(formatPluginExportJson(exportDoc))
+    if (ok) pushToast('success', '已复制导出 JSON')
+    else pushToast('error', '复制失败，请手动选择 JSON 内容复制')
+  }
+
+  /** 通过 Blob 下载导出 JSON，文件名带 profile 与 UTC 时间戳。 */
+  const handleDownloadExport = () => {
+    if (exportDoc === null) return
+    const filename = buildPluginExportFilename(exportDoc.profile || currentProfile)
+    try {
+      const text = formatPluginExportJson(exportDoc)
+      const blob = new Blob([text], { type: 'application/json;charset=utf-8' })
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = filename
+      link.style.display = 'none'
+      document.body.appendChild(link)
+      link.click()
+      document.body.removeChild(link)
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+      pushToast('success', '已开始下载 ' + filename)
+    } catch (err) {
+      pushToast('error', errorMessage(err, '下载导出文件失败，请复制 JSON 手动保存'))
+    }
+  }
+
+  /** 触发隐藏的文件选择框，选择要导入的插件导出 JSON。 */
+  const handleImportClick = () => {
+    if (anyBusy || loading || exporting || upgrading || !data) return
+    const input = fileInputRef.current
+    if (!input) return
+    input.value = ''
+    input.click()
+  }
+
+  /** 读取并校验导入文件为暂存清单：只生成待处理项，绝不调用安装/更新接口。 */
+  const handleImportFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0] ?? null
+    e.target.value = ''
+    if (file === null) return
+    if (anyBusy || exporting || upgrading) return
+    if (currentProfile === '') {
+      pushToast('error', '尚未获取当前 profile，暂时无法导入插件')
+      return
+    }
+    let text = ''
+    try {
+      text = await file.text()
+    } catch {
+      pushToast('error', '读取导入文件失败，请确认文件可读后重试')
+      return
+    }
+    const parsed = parsePluginExportDocument(text)
+    if (!parsed.ok) {
+      pushToast('error', parsed.error)
+      return
+    }
+    // 跨主机迁移允许导出文件来自不同 profile：profile 仅作参考，清单始终安装到当前 profile。
+    const sourceProfile = parsed.document.profile
+    const fromOtherProfile = sourceProfile !== currentProfile
+    if (parsed.items.length === 0) {
+      pushToast('error', '导出文件中没有可导入的插件，当前清单未改变')
+      return
+    }
+    const hadPlan = importPlanRef.current.length > 0
+    const next = createImportPlan(parsed.items)
+    planEpochRef.current += 1
+    commitImportPlan(next)
+    setImportExec(null)
+    setDiscardConfirm(false)
+    setImportDialogOpen(true)
+    pushToast(
+      'info',
+      '已导入 ' +
+        next.length +
+        ' 个插件到待处理清单（尚未安装或更新）' +
+        (fromOtherProfile
+          ? '（来自 profile「' + sourceProfile + '」，将安装到当前 profile「' + currentProfile + '」）'
+          : '') +
+        (hadPlan ? '，已替换原有清单' : ''),
+    )
+  }
+
+  /** 手动调整 registry 项的目标版本（空值视为待选版本）。 */
+  const handleSelectImportVersion = (name: string, version: string) => {
+    if (anyBusy) return
+    const prev = importPlanRef.current
+    const next = prev.map((item) =>
+      item.name === name && item.source === 'registry'
+        ? { ...item, targetVersion: version === '' ? null : version }
+        : item,
+    )
+    commitImportPlan(next)
+  }
+
+  /** 从暂存清单移除单个插件；移除最后一项时清空清单、关闭对话框并移除持久化 key。 */
+  const handleRemoveImportItem = (name: string) => {
+    if (anyBusy) return
+    const prev = importPlanRef.current
+    const next = prev.filter((item) => item.name !== name)
+    if (next.length === prev.length) return
+    commitImportPlan(next)
+    if (next.length === 0) {
+      try {
+        window.localStorage.removeItem(PLUGIN_IMPORT_STORAGE_KEY)
+      } catch {
+        // 忽略存储失败
+      }
+      setImportExec(null)
+      setImportDialogOpen(false)
+      setDiscardConfirm(false)
+      pushToast('info', '导入清单已清空')
+    }
+  }
+
+  /** 重试失败的 registry 版本查询（保留已保存的手动目标版本）。 */
+  const handleRetryImportVersions = (name: string) => {
+    if (anyBusy) return
+    const prev = importPlanRef.current
+    if (!prev.some((item) => item.name === name && item.source === 'registry')) return
+    const next = prev.map((item) =>
+      item.name === name && item.source === 'registry'
+        ? { ...item, loading: true, error: null, versionsLoaded: false, versions: [], latest: null }
+        : item,
+    )
+    commitImportPlan(next)
+  }
+
+  /** 关闭导入对话框：仅收起 UI，不清空暂存清单（忙碌/执行中不可关闭）。 */
+  const closeImportDialog = useCallback(() => {
+    if (anyBusy) return
+    setImportDialogOpen(false)
+    setImportExec(null)
+    setDiscardConfirm(false)
+  }, [anyBusy])
+
+  /** 从页面提示条重新打开导入清单对话框。 */
+  const handleOpenImportDialog = () => {
+    if (anyBusy) return
+    setDiscardConfirm(false)
+    setImportExec(null)
+    setImportDialogOpen(true)
+  }
+
+  /** 丢弃整个暂存清单（须经提示条内联二次确认）；不会卸载任何已安装插件。 */
+  const handleDiscardImportPlan = () => {
+    if (anyBusy) return
+    planEpochRef.current += 1
+    commitImportPlan([])
+    setDiscardConfirm(false)
+    setImportExec(null)
+    setImportDialogOpen(false)
+    try {
+      window.localStorage.removeItem(PLUGIN_IMPORT_STORAGE_KEY)
+    } catch {
+      // 忽略存储失败
+    }
+    pushToast('info', '已丢弃导入清单（不会卸载已安装的插件）')
+  }
+
+  /** 主动执行导入清单：只把安装/更新/降级项发给 POST /api/plugins/install-batch。 */
+  const handleExecuteImport = async () => {
+    if (anyBusy || upgrading) return
+    const current = importPlanRef.current
+    if (current.length === 0) return
+    const payload = buildInstallBatchPayload(current, plugins)
+    if (payload.items.length === 0) return
+    const summary = summarizeImportPlan(current, plugins)
+    const runningLabel = planRunningLabel(summary)
+    setImportExec(null)
+    setImportRunningLabel(runningLabel)
+    setBusy({ kind: 'import', label: runningLabel })
+    try {
+      const res = await api.installPlugins(payload.items)
+      const results = Array.isArray(res.results) ? res.results : []
+      if (Array.isArray(res.plugins)) applyPlugins(res.plugins)
+      const remaining = removeCompletedImportItems(importPlanRef.current, results)
+      commitImportPlan(remaining)
+      if (remaining.length === 0) {
+        try {
+          window.localStorage.removeItem(PLUGIN_IMPORT_STORAGE_KEY)
+        } catch {
+          // 忽略存储失败
+        }
+      }
+      setImportExec({ report: res, error: null })
+      const resultSummary = summarizeInstallResults(results)
+      pushToast(resultSummary.failed > 0 ? 'error' : 'success', formatInstallResultToast(resultSummary))
+      if (res.warning) pushToast('error', res.warning)
+      await loadPlugins('silent')
+      void loadUpdates()
+    } catch (err) {
+      const msg = errorMessage(err, '批量安装插件失败')
+      setImportExec({ report: null, error: msg })
+      pushToast('error', msg)
+      await loadPlugins('silent')
+    } finally {
+      setImportRunningLabel(null)
+      setBusy(null)
+    }
+  }
+
+  // 弹窗：Esc 关闭（操作进行中不响应；关闭导入/导出对话框不清空暂存清单）
   useEffect(() => {
-    if (!confirmRemove && !upgradeDialog) return
+    if (!confirmRemove && !upgradeDialog && !importDialogOpen && !exportDoc) return
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || anyBusy) return
+      if (e.key !== 'Escape' || anyBusy || exporting) return
       if (confirmRemove) setConfirmRemove(null)
       if (upgradeDialog) setUpgradeDialog(null)
+      if (exportDoc) setExportDoc(null)
+      if (importDialogOpen) closeImportDialog()
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [confirmRemove, upgradeDialog, anyBusy])
+  }, [confirmRemove, upgradeDialog, importDialogOpen, exportDoc, anyBusy, exporting, closeImportDialog])
 
   const keyword = query.trim().toLowerCase()
   const filtered = useMemo(() => {
@@ -429,6 +858,13 @@ export function PluginsPage() {
       return true
     })
   }, [plugins, filter, keyword])
+
+  const exportJson = useMemo(() => (exportDoc ? formatPluginExportJson(exportDoc) : ''), [exportDoc])
+  const importRows = useMemo<ImportPlanRow[]>(
+    () => importPlan.map((item) => ({ item, action: computeImportAction(item, plugins) })),
+    [importPlan, plugins],
+  )
+  const importSummary = useMemo(() => summarizeImportPlan(importPlan, plugins), [importPlan, plugins])
 
   const enabledCount = plugins.filter((p) => p.enabled).length
   const disabledCount = plugins.length - enabledCount
@@ -474,14 +910,28 @@ export function PluginsPage() {
   }
 
   const serviceActive = status?.state === 'running' || status?.state === 'starting' || status?.state === 'stopping'
-  const profileName = data?.profile || status?.profile || '—'
+  const profileName = currentProfile || '—'
   const headCount = plugins.length === 0 ? 0 : enabledCount + disabledCount
   const modalRunningText = serviceActive
     ? '当前 DSH 正在运行：删除前会先停止服务，完成后自动重启并恢复运行。'
     : '若操作期间 DSH 正在运行，会先停止服务，完成后自动重启并恢复运行。'
+  const exportDisabled = anyBusy || loading || exporting || upgrading || !data || plugins.length === 0
+  const exportTitle = upgrading
+    ? '升级进行中，暂不可导出插件'
+    : plugins.length === 0
+      ? '当前没有可导出的第三方插件'
+      : anyBusy || loading || exporting
+        ? '请等待当前操作完成'
+        : '导出当前 profile 的第三方插件清单为 JSON'
+  const importDisabled = anyBusy || loading || exporting || upgrading || !data
+  const importTitle = upgrading
+    ? '升级进行中，暂不可导入插件'
+    : anyBusy || loading || exporting
+      ? '请等待当前操作完成'
+      : '从导出的 JSON 文件导入插件清单（导入不等于安装或更新）'
 
   return (
-    <div className="page">
+    <div className="page plg-page">
       <div className="head">
         <div>
           <h1>插件管理</h1>
@@ -492,8 +942,89 @@ export function PluginsPage() {
             <Icon name="refresh" className={loading ? 'ic spin' : 'ic'} />
             {loading ? '刷新中…' : '刷新插件列表'}
           </button>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => void handleExport()}
+            disabled={exportDisabled}
+            title={exportTitle}
+          >
+            <Icon name={exporting ? 'refresh' : 'download'} className={exporting ? 'ic spin' : 'ic'} />
+            {exporting ? '导出中…' : '导出插件'}
+          </button>
+          <button
+            type="button"
+            className="btn"
+            onClick={handleImportClick}
+            disabled={importDisabled}
+            title={importTitle}
+          >
+            <Icon name="upload" />
+            导入插件
+          </button>
+          <input
+            ref={fileInputRef}
+            type="file"
+            className="plg-import-file"
+            accept=".json,application/json"
+            onChange={(e) => void handleImportFileChange(e)}
+            tabIndex={-1}
+            aria-hidden="true"
+          />
         </div>
       </div>
+
+      {importPlan.length > 0 && !importDialogOpen && (
+        <div className="plg-import-banner" role="status">
+          <Icon name="upload" />
+          <div className="plg-import-banner-text">
+            <b>有 {importPlan.length} 个插件来自导入清单，尚未安装/更新</b>
+            <span>
+              {discardConfirm
+                ? '确认丢弃？只会清除待处理清单，不会卸载任何已安装插件。'
+                : '清单已保存在本机，可稍后查看并手动调整目标版本，确认后才会执行。'}
+            </span>
+          </div>
+          <div className="plg-import-banner-actions">
+            {discardConfirm ? (
+              <>
+                <button type="button" className="btn sm" onClick={() => setDiscardConfirm(false)} disabled={anyBusy}>
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="btn sm danger"
+                  onClick={handleDiscardImportPlan}
+                  disabled={anyBusy}
+                >
+                  <Icon name="x" />
+                  确认丢弃
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="btn sm primary"
+                  onClick={handleOpenImportDialog}
+                  disabled={anyBusy}
+                >
+                  <Icon name="upload" />
+                  查看清单
+                </button>
+                <button
+                  type="button"
+                  className="btn sm"
+                  onClick={() => setDiscardConfirm(true)}
+                  disabled={anyBusy}
+                >
+                  丢弃
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
 
       <section className="facts" aria-label="插件概况">
         <div className="fact">
@@ -912,6 +1443,35 @@ export function PluginsPage() {
             if (anyBusy) return
             setUpgradeDialog(null)
           }}
+        />
+      )}
+
+      {exportDoc && (
+        <PluginExportDialog
+          doc={exportDoc}
+          json={exportJson}
+          onCopy={() => void handleCopyExport()}
+          onDownload={handleDownloadExport}
+          onClose={closeExportDialog}
+        />
+      )}
+
+      {importDialogOpen && (
+        <PluginImportDialog
+          rows={importRows}
+          summary={importSummary}
+          busy={anyBusy}
+          running={executingImport}
+          runningLabel={importRunningLabel}
+          upgrading={upgrading}
+          report={importExec?.report ?? null}
+          error={importExec?.error ?? null}
+          onSelectVersion={handleSelectImportVersion}
+          onRemove={handleRemoveImportItem}
+          onRetry={handleRetryImportVersions}
+          onExecute={() => void handleExecuteImport()}
+          onBackToPlan={() => setImportExec(null)}
+          onClose={closeImportDialog}
         />
       )}
     </div>
@@ -1358,6 +1918,408 @@ function PluginVersionPanel({
           </button>
         </div>
       )}
+    </div>
+  )
+}
+
+interface PluginExportDialogProps {
+  doc: PluginExportDocument
+  json: string
+  onCopy: () => void
+  onDownload: () => void
+  onClose: () => void
+}
+
+/** 插件导出预览对话框：展示格式化 JSON，支持复制、下载与关闭（不修改任何状态）。 */
+function PluginExportDialog({ doc, json, onCopy, onDownload, onClose }: PluginExportDialogProps) {
+  const count = Array.isArray(doc.plugins) ? doc.plugins.length : 0
+  return (
+    <div
+      className="plg-modal-mask"
+      role="presentation"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose()
+      }}
+    >
+      <div
+        className="plg-modal plg-export-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="plg-export-title"
+        aria-describedby="plg-export-desc"
+      >
+        <div className="plg-modal-head">
+          <Icon name="download" />
+          <h2 id="plg-export-title">导出插件</h2>
+          <button
+            type="button"
+            className="btn sm ghost icon-only plg-modal-x"
+            onClick={onClose}
+            aria-label="关闭导出对话框"
+            title="关闭"
+          >
+            <Icon name="x" />
+          </button>
+        </div>
+        <p className="plg-modal-desc" id="plg-export-desc">
+          已生成 profile <b>{doc.profile || '—'}</b> 的插件导出 JSON（共 {count} 个插件
+          {doc.launcherVersion ? '，启动器版本 ' + doc.launcherVersion : ''}
+          {doc.exportedAt ? '，导出时间 ' + doc.exportedAt : ''}）。可在其他主机导入；导入本身不会自动安装或更新插件。
+        </p>
+        <textarea
+          className="textarea plg-export-json"
+          value={json}
+          readOnly
+          spellCheck={false}
+          aria-label="插件导出 JSON"
+          onFocus={(e) => e.currentTarget.select()}
+        />
+        <p className="plg-modal-note">
+          格式 {doc.format} · 版本 {doc.version}。下载文件名形如 dsh-plugins-&lt;profile&gt;-&lt;时间戳&gt;.json。
+        </p>
+        <div className="plg-modal-actions">
+          <button type="button" className="btn" onClick={onClose}>
+            关闭
+          </button>
+          <button type="button" className="btn" onClick={onCopy}>
+            <Icon name="copy" />
+            复制 JSON
+          </button>
+          <button type="button" className="btn primary" onClick={onDownload}>
+            <Icon name="download" />
+            下载 JSON
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+interface PluginImportDialogProps {
+  rows: ImportPlanRow[]
+  summary: ImportPlanSummary
+  busy: boolean
+  running: boolean
+  runningLabel: string | null
+  upgrading: boolean
+  report: PluginInstallBatchResponse | null
+  error: string | null
+  onSelectVersion: (name: string, version: string) => void
+  onRemove: (name: string) => void
+  onRetry: (name: string) => void
+  onExecute: () => void
+  onBackToPlan: () => void
+  onClose: () => void
+}
+
+/** 插件导入清单对话框：暂存/手动调整版本/主动执行/展示逐项结果；关闭不清空暂存清单。 */
+function PluginImportDialog({
+  rows,
+  summary,
+  busy,
+  running,
+  runningLabel,
+  upgrading,
+  report,
+  error,
+  onSelectVersion,
+  onRemove,
+  onRetry,
+  onExecute,
+  onBackToPlan,
+  onClose,
+}: PluginImportDialogProps) {
+  const closeButton = (
+    <button
+      type="button"
+      className="btn sm ghost icon-only plg-modal-x"
+      onClick={onClose}
+      disabled={busy}
+      aria-label="关闭导入对话框"
+      title={busy ? '正在执行，暂不可关闭' : '关闭（保留待处理清单）'}
+    >
+      <Icon name="x" />
+    </button>
+  )
+
+  if (report !== null) {
+    const results = Array.isArray(report.results) ? report.results : []
+    const resultSummary = summarizeInstallResults(results)
+    const remaining = rows.length
+    return (
+      <div
+        className="plg-modal-mask"
+        role="presentation"
+        onClick={(e) => {
+          if (e.target === e.currentTarget && !busy) onClose()
+        }}
+      >
+        <div
+          className="plg-modal plg-upgrade-modal plg-import-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="plg-import-result-title"
+        >
+          <div className="plg-modal-head">
+            <Icon name={resultSummary.failed > 0 ? 'info-circle' : 'check'} />
+            <h2 id="plg-import-result-title">导入执行结果</h2>
+            {closeButton}
+          </div>
+          <div className="plg-import-body">
+            <div className="plg-upgrade-summary" aria-label="导入执行结果统计">
+              <span className="stat installed">
+                已安装<b>{resultSummary.installed}</b>
+              </span>
+              <span className="stat updated">
+                已更新<b>{resultSummary.updated}</b>
+              </span>
+              <span className="stat skipped">
+                已跳过<b>{resultSummary.skipped}</b>
+              </span>
+              <span className="stat failed">
+                失败<b>{resultSummary.failed}</b>
+              </span>
+            </div>
+            {results.length > 0 ? (
+              <ul className="plg-upgrade-list" aria-label="导入执行明细">
+                {results.map((r, index) => (
+                  <li key={r.name + '-' + String(index)} className="plg-upgrade-item">
+                    <span className="plg-upgrade-name">{r.name}</span>
+                    <span className="plg-upgrade-detail">{formatInstallResultDetail(r)}</span>
+                    <span className={'plg-upgrade-state ' + r.action}>{installActionLabel(r.action)}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="plg-modal-note">服务未返回逐项执行结果。</p>
+            )}
+            {report.warning && (
+              <div className="v-error" role="alert">
+                <Icon name="info-circle" />
+                <div className="v-error-body">
+                  <span>{report.warning}</span>
+                </div>
+              </div>
+            )}
+            {report.restarted && <p className="plg-modal-note">DSH 已自动重启，服务恢复运行。</p>}
+            <p className="plg-modal-note">
+              {remaining > 0
+                ? '仍有 ' + remaining + ' 个插件保留在导入清单中（执行失败或尚未执行），可查看剩余项后调整并重试。'
+                : '导入清单中的待执行项已全部处理，清单已清空。'}
+            </p>
+          </div>
+          <div className="plg-modal-actions">
+            {remaining > 0 && (
+              <button type="button" className="btn" onClick={onBackToPlan} disabled={busy}>
+                <Icon name="folder" />
+                查看剩余项（{remaining}）
+              </button>
+            )}
+            <button type="button" className="btn primary" onClick={onClose} disabled={busy} autoFocus={!busy}>
+              <Icon name={busy ? 'refresh' : 'check'} className={busy ? 'ic spin' : 'ic'} />
+              {busy ? '正在刷新…' : '完成'}
+            </button>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  const primaryLabel = running ? (runningLabel ?? '正在执行…') : planPrimaryActionLabel(summary)
+  const primaryDisabled = busy || upgrading || summary.executableCount === 0
+  const primaryTitle = upgrading
+    ? '升级进行中，暂不可安装或更新插件'
+    : summary.executableCount === 0
+      ? '没有待安装或更新的插件'
+      : '确认后只把待安装/更新/降级项发送给启动器执行'
+  return (
+    <div
+      className="plg-modal-mask"
+      role="presentation"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !busy) onClose()
+      }}
+    >
+      <div
+        className="plg-modal plg-import-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="plg-import-title"
+        aria-describedby="plg-import-desc"
+      >
+        <div className="plg-modal-head">
+          <Icon name="upload" />
+          <h2 id="plg-import-title">导入插件清单（{rows.length}）</h2>
+          {closeButton}
+        </div>
+        <div className="plg-import-notice" id="plg-import-desc" role="note">
+          <Icon name="info-circle" />
+          <span>
+            <b>导入不等于安装或更新：</b>
+            以下插件只会暂存在待处理清单中，点击下方按钮前不会修改当前主机。默认使用最新版本，可逐个手动调整目标版本；关闭对话框不会清空清单。
+          </span>
+        </div>
+        <div className="plg-import-body">
+          {rows.length === 0 ? (
+            <div className="plg-empty plg-import-empty" role="status">
+              <Icon name="folder" />
+              <div className="plg-empty-title">待处理清单为空</div>
+              <div className="plg-empty-sub">请关闭对话框后重新导入插件导出文件。</div>
+            </div>
+          ) : (
+            <div className="plg-import-list" role="list" aria-label="待处理插件清单">
+              {rows.map(({ item, action }) => {
+                const registry = item.source === 'registry'
+                const installedVersion = action.currentVersion
+                return (
+                  <div className="plg-import-row" role="listitem" key={item.name}>
+                    <div className="plg-import-main">
+                      <div className="plg-import-title">
+                        <span className="plg-import-name">{item.name}</span>
+                        <span className={'plg-source ' + item.source} title={sourceTitle(item.source)}>
+                          {sourceLabel(item.source)}
+                        </span>
+                        <span className={'plg-import-tag ' + action.kind}>{action.label}</span>
+                      </div>
+                      <div className="plg-import-spec" title={'规格 ' + item.spec}>
+                        {item.spec || '—'}
+                      </div>
+                      <div className="plg-import-meta">
+                        <span className={'plg-import-cur' + (installedVersion ? '' : ' none')}>
+                          {installedVersion ? '当前已安装 ' + installedVersion : '未安装'}
+                        </span>
+                        <span className="plg-import-ref">
+                          导出时：{item.exportedVersion ?? '未知版本'} · {item.exportedEnabled ? '已启用' : '已关闭'}
+                        </span>
+                      </div>
+                      {registry ? (
+                        <>
+                          <div className="plg-import-meta">
+                            {item.loading && (
+                              <span className="plg-import-loading" role="status">
+                                <Icon name="refresh" className="ic spin" />
+                                正在获取可用版本…
+                              </span>
+                            )}
+                            {!item.loading && !item.error && item.versions.length === 0 && (
+                              <span className="plg-import-loading">暂无可选版本</span>
+                            )}
+                            {!item.loading && !item.error && item.latest !== null && (
+                              <span className="plg-import-latest">默认最新版本：{item.latest}</span>
+                            )}
+                          </div>
+                          {item.error && (
+                            <div className="plg-import-row-error" role="alert">
+                              <Icon name="info-circle" />
+                              <span>{item.error}</span>
+                              <button
+                                type="button"
+                                className="btn sm"
+                                onClick={() => onRetry(item.name)}
+                                disabled={busy || running}
+                              >
+                                <Icon name="refresh" />
+                                重试
+                              </button>
+                            </div>
+                          )}
+                          <div className="plg-import-controls">
+                            <label className="plg-import-label" htmlFor={'plg-import-version-' + item.name}>
+                              目标版本
+                            </label>
+                            <select
+                              id={'plg-import-version-' + item.name}
+                              className="select plg-import-select"
+                              value={item.targetVersion ?? ''}
+                              onChange={(e) => onSelectVersion(item.name, e.target.value)}
+                              disabled={busy || running || item.loading || !!item.error || item.versions.length === 0}
+                              aria-label={item.name + ' 目标版本'}
+                            >
+                              {item.targetVersion === null && (
+                                <option value="">
+                                  {item.loading
+                                    ? '正在获取版本…'
+                                    : item.error
+                                      ? '版本查询失败'
+                                      : item.versions.length === 0
+                                        ? '暂无可选版本'
+                                        : '请选择目标版本'}
+                                </option>
+                              )}
+                              {item.targetVersion !== null && !item.versions.includes(item.targetVersion) && (
+                                <option value={item.targetVersion}>{item.targetVersion}（已选）</option>
+                              )}
+                              {item.versions.map((version) => {
+                                const marks: string[] = []
+                                if (version === item.latest) marks.push('最新')
+                                if (version === installedVersion) marks.push('当前版本')
+                                return (
+                                  <option key={version} value={version}>
+                                    {version}
+                                    {marks.length > 0 ? '（' + marks.join(' · ') + '）' : ''}
+                                  </option>
+                                )
+                              })}
+                            </select>
+                          </div>
+                        </>
+                      ) : (
+                        <div className="plg-import-migrate" role="note">
+                          {nonRegistryMigrationHint(item.source)}
+                        </div>
+                      )}
+                    </div>
+                    <div className="plg-import-side">
+                      <button
+                        type="button"
+                        className="btn sm"
+                        onClick={() => onRemove(item.name)}
+                        disabled={busy || running}
+                        title={'从待处理清单移除 ' + item.name}
+                        aria-label={'移除 ' + item.name}
+                      >
+                        <Icon name="x" />
+                        移除
+                      </button>
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </div>
+        <div className="plg-import-foot">
+          <div className="plg-import-summary" role="status">
+            <span>{formatPlanSummaryText(summary)}</span>
+            <span className="plg-import-foot-hint">
+              确认后点击右侧按钮才会调用安装/更新接口；仅发送待安装/更新/降级项，关闭对话框不会清空清单。
+            </span>
+          </div>
+          {error && (
+            <div className="v-error" role="alert">
+              <Icon name="info-circle" />
+              <div className="v-error-body">
+                <span>{error}</span>
+              </div>
+            </div>
+          )}
+          <div className="plg-modal-actions">
+            <button type="button" className="btn" onClick={onClose} disabled={busy}>
+              关闭
+            </button>
+            <button
+              type="button"
+              className="btn primary"
+              onClick={onExecute}
+              disabled={primaryDisabled}
+              title={primaryTitle}
+            >
+              <Icon name={running ? 'refresh' : 'download'} className={running ? 'ic spin' : 'ic'} />
+              {primaryLabel}
+            </button>
+          </div>
+        </div>
+      </div>
     </div>
   )
 }

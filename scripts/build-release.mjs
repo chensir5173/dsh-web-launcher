@@ -13,6 +13,117 @@ import { fileURLToPath } from "node:url";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const RELEASE_DIR = path.join(ROOT, "release");
 
+/** 常见工具链安装目录（macOS 从访达启动时 PATH 往往只有 /usr/bin:/bin:/usr/sbin:/sbin）。 */
+export function toolPathDirs(env = process.env, platform = process.platform) {
+  const home = env.HOME || env.USERPROFILE || "";
+  const dirs = [path.dirname(process.execPath)];
+  if (home) {
+    dirs.push(
+      path.join(home, ".cargo", "bin"),
+      path.join(home, ".local", "bin"),
+      path.join(home, "Library", "pnpm"),
+      path.join(home, ".npm-global", "bin"),
+    );
+  }
+  if (platform === "darwin") dirs.push("/opt/homebrew/bin", "/usr/local/bin");
+  if (platform === "win32" && env.APPDATA) dirs.push(path.join(env.APPDATA, "npm"));
+  return dirs;
+}
+
+/** 把存在且尚未在 PATH 中的常见工具链目录追加到 PATH，返回本次新增的目录。 */
+export function augmentPath(envPath = process.env.PATH || "", dirs = toolPathDirs()) {
+  const current = String(envPath || "").split(path.delimiter).filter(Boolean);
+  const additions = [];
+  for (const dir of dirs) {
+    if (dir && existsSync(dir) && !current.includes(dir) && !additions.includes(dir)) {
+      additions.push(dir);
+    }
+  }
+  if (additions.length > 0) {
+    process.env.PATH = [...current, ...additions].join(path.delimiter);
+  }
+  return additions;
+}
+
+/** 探测命令是否可执行：Windows 用 where；其它平台以能否启动为准（不要求 --version 退出 0）。 */
+function commandAvailable(command) {
+  if (process.platform === "win32") {
+    // .cmd 经 shell 执行时找不到命令不会产生 spawn ENOENT（cmd 退出码 1）；
+    // 用 where 判断 PATH 中是否存在该命令（npm.cmd / powershell.exe 均可）。
+    const result = spawnSync("where", [command], { stdio: "ignore" });
+    return !result.error && result.status === 0;
+  }
+  const result = spawnSync(command, ["--version"], { stdio: "ignore" });
+  // 命令存在但可能不支持 --version（如 macOS iconutil/plutil/ditto 会报选项错误并退出 1）；
+  // 只有 spawn 本身失败（ENOENT/EACCES 等）才视为缺失。
+  return !result.error;
+}
+
+/** 必需工具列表：构建需要 npm 与 cargo，并始终需要平台打包工具。 */
+export function requiredTools(platform, skipBuild) {
+  const tools = [];
+  if (!skipBuild) {
+    tools.push({
+      command: platform === "win32" ? "npm.cmd" : "npm",
+      label: "npm",
+      hint:
+        platform === "win32"
+          ? "请安装 Node.js 20+（https://nodejs.org/）并确认 npm 位于 PATH 或 %APPDATA% 下的 npm 目录"
+          : "请安装 Node.js 20+（https://nodejs.org/，或使用 nvm）并确认 npm 位于 PATH",
+    });
+    tools.push({
+      command: "cargo",
+      label: "cargo",
+      hint: "请安装 Rust 工具链（https://rustup.rs/），确认 ~/.cargo/bin 在 PATH 中",
+    });
+  }
+  if (platform === "darwin") {
+    for (const tool of ["sips", "iconutil", "plutil", "ditto"]) {
+      tools.push({
+        command: tool,
+        label: tool,
+        hint: "macOS 打包需要系统自带工具，请确认已安装 Xcode Command Line Tools 且 PATH 正常",
+      });
+    }
+  } else if (platform === "win32") {
+    tools.push({
+      command: "powershell.exe",
+      label: "PowerShell",
+      hint: "请确认 powershell.exe 位于 PATH 中",
+    });
+  }
+  return tools;
+}
+
+/** 返回缺失的必需工具（保持 requiredTools 的顺序）；isAvailable 可注入以便单测。 */
+export function findMissingTools(platform, skipBuild, isAvailable = commandAvailable) {
+  return requiredTools(platform, skipBuild).filter((tool) => !isAvailable(tool.command));
+}
+
+/** 生成缺失构建环境的中文提示（逐项列出缺失工具、安装方向与未执行任何构建的说明）。 */
+export function formatMissingEnvironment(missing, platform) {
+  const lines = ["[缺少构建环境] 无法继续，请先安装或配置以下必需工具："];
+  for (const tool of missing) lines.push("  - " + tool.label + "：" + tool.hint);
+  lines.push("");
+  if (platform === "darwin") {
+    lines.push("提示：从访达双击脚本时 PATH 很短，可在终端执行");
+    lines.push('  export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:$PATH"');
+    lines.push("后重新运行本脚本（或在终端直接执行 node scripts/build-release.mjs）。");
+  } else if (platform === "win32") {
+    lines.push("提示：可先在命令提示符 / PowerShell 中确认 node -v、npm -v、cargo --version 均可执行，再重新运行构建。");
+  } else {
+    lines.push("提示：请先在终端确认所需工具均可在 PATH 中找到，再重新运行构建。");
+  }
+  lines.push("本次未执行任何前端构建、cargo 编译或打包操作。");
+  return lines.join("\n");
+}
+
+/** 检查当前构建环境：完整时返回 null，否则返回可直接打印的中文提示。 */
+function checkEnvironment(skipBuild) {
+  const missing = findMissingTools(process.platform, skipBuild);
+  return missing.length > 0 ? formatMissingEnvironment(missing, process.platform) : null;
+}
+
 /** 打印命令行帮助。 */
 function printHelp() {
   console.log("用法：node scripts/build-release.mjs [--skip-build]");
@@ -34,7 +145,12 @@ function readVersion() {
 function run(command, args, options = {}) {
   console.log(`\n> ${command} ${args.join(" ")}`);
   const result = spawnSync(command, args, { cwd: ROOT, stdio: "inherit", ...options });
-  if (result.error) throw new Error(`无法启动命令 ${command}：${result.error.message}`);
+  if (result.error) {
+    if (result.error.code === "ENOENT") {
+      throw new Error(`未找到命令 ${command}，请确认已安装并在 PATH 中`);
+    }
+    throw new Error(`无法启动命令 ${command}：${result.error.message}`);
+  }
   if (result.status !== 0) {
     const detail = result.status ?? result.signal ?? "unknown";
     throw new Error(`命令失败（退出码 ${detail}）：${command} ${args.join(" ")}`);
@@ -55,7 +171,12 @@ function runNpm(args, cwd) {
 function runShell(line, cwd) {
   console.log(`\n> ${line}`);
   const result = spawnSync(line, { cwd, stdio: "inherit", shell: true });
-  if (result.error) throw new Error(`无法启动命令 ${line}：${result.error.message}`);
+  if (result.error) {
+    if (result.error.code === "ENOENT") {
+      throw new Error(`未找到命令 ${line}，请确认已安装并在 PATH 中`);
+    }
+    throw new Error(`无法启动命令 ${line}：${result.error.message}`);
+  }
   if (result.status !== 0) {
     const detail = result.status ?? result.signal ?? "unknown";
     throw new Error(`命令失败（退出码 ${detail}）：${line}`);
@@ -119,12 +240,34 @@ function main() {
     printHelp();
     return;
   }
+  const addedDirs = augmentPath();
+  if (addedDirs.length > 0) {
+    console.log("已补充工具链搜索目录：" + addedDirs.join(path.delimiter));
+  }
+  const nodeMajor = Number.parseInt(process.versions.node.split(".")[0] ?? "0", 10);
+  if (!(nodeMajor >= 20)) {
+    console.error(
+      "\n[缺少构建环境] 需要 Node.js 20 及以上，当前为 " +
+        process.versions.node +
+        "；请升级 Node.js 后重试。本次未执行任何构建或打包操作。",
+    );
+    process.exitCode = 1;
+    return;
+  }
   const unknown = args.filter((arg) => arg !== "--skip-build");
   if (unknown.length > 0) throw new Error(`未知参数：${unknown.join(" ")}（使用 --help 查看用法）`);
   const skipBuild = args.includes("--skip-build");
 
   if (process.platform !== "win32" && process.platform !== "darwin") {
     throw new Error(`当前平台 ${process.platform} 不受支持：只支持 Windows 与 macOS`);
+  }
+
+  // 在任何构建/打包动作之前完成必需工具检查；缺失时只打印中文提示并正常退出（不抛异常）。
+  const missingMessage = checkEnvironment(skipBuild);
+  if (missingMessage) {
+    console.error("\n" + missingMessage);
+    process.exitCode = 1;
+    return;
   }
 
   const version = readVersion();
@@ -146,9 +289,13 @@ function main() {
   console.log(`  SHA256: ${sha256(zipPath)}`);
 }
 
-try {
-  main();
-} catch (err) {
-  console.error(`\n构建失败：${err instanceof Error ? err.message : String(err)}`);
-  process.exitCode = 1;
+// 仅作为脚本直接运行时执行主流程；被测试 import 时不触发构建。
+const invokedPath = process.argv[1] ? path.resolve(process.argv[1]) : "";
+if (invokedPath === fileURLToPath(import.meta.url)) {
+  try {
+    main();
+  } catch (err) {
+    console.error(`\n构建失败：${err instanceof Error ? err.message : String(err)}`);
+    process.exitCode = 1;
+  }
 }
