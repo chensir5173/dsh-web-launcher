@@ -9,15 +9,24 @@ pub mod api;
 pub mod args;
 pub mod cli;
 pub mod config;
+pub mod hosttoken;
 pub mod http_client;
+pub mod lifecycle;
 pub mod logbuf;
 #[cfg(target_os = "macos")]
 pub mod macos;
 pub mod netinfo;
 pub mod open;
+pub mod operations;
 pub mod plugins;
 pub mod process;
+pub mod retention;
+pub mod runlog;
 pub mod runner;
+mod startup_env;
 pub mod timefmt;
+pub mod update;
 pub mod upgrade;
+#[cfg(windows)]
+pub mod wintree;
 pub mod webview;

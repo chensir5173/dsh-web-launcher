@@ -1,0 +1,179 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate stable tag, versions and CHANGELOG
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      RELEASE_TAG: ${{ github.ref_name }}
+    steps:
+      - name: Checkout tag commit with tags
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+      - name: Setup Node 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+      - name: Validate stable tag, versions and CHANGELOG
+        run: |
+          set -euo pipefail
+          node scripts/release/validate.mjs --tag "$RELEASE_TAG" --repo "$GITHUB_WORKSPACE" --notes-out release-notes.md
+      - name: Upload extracted release notes
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release-notes
+          path: release-notes.md
+          if-no-files-found: error
+          retention-days: 7
+
+  test:
+    name: Automated tests
+    needs: [validate]
+    runs-on: macos-15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout tag commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Setup Node 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+      - name: Install web dependencies
+        run: |
+          set -euo pipefail
+          npm --prefix web ci
+      - name: Web typecheck and build
+        run: |
+          set -euo pipefail
+          npm --prefix web run typecheck
+          npm --prefix web run build
+      - name: Node release and launcher tests
+        run: |
+          set -euo pipefail
+          node --test tests/release-validate.test.mjs tests/release-packaging.test.mjs tests/release-notes.test.mjs tests/release-publish.test.mjs tests/release-workflow.test.mjs tests/launcher-update-client.test.mjs tests/launcher-update-settings.test.mjs tests/launcher-update-view.test.mjs tests/window-state.test.mjs tests/plugin-import.test.mjs tests/version-list.test.mjs
+      - name: Rust library tests
+        run: |
+          set -euo pipefail
+          cargo test --lib
+      - name: Update gates (full offline suite)
+        run: |
+          set -euo pipefail
+          node scripts/run-update-tests.mjs
+
+  build:
+    name: Build ${{ matrix.platform }}
+    needs: [validate]
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-x64
+            runner: windows-latest
+          - platform: macos-x64
+            runner: macos-15-intel
+          - platform: macos-arm64
+            runner: macos-15
+    steps:
+      - name: Checkout tag commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Setup Node 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+      - name: Assert macOS runner architecture matches matrix platform
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          EXPECTED_PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          OS="$(uname -s)"
+          ARCH="$(uname -m)"
+          ACTUAL="$(node scripts/release/package-contract.mjs platform --os macos --arch "$ARCH")"
+          echo "runner os=$OS arch=$ARCH expected=$EXPECTED_PLATFORM actual=$ACTUAL"
+          if [ "$OS" != "Darwin" ]; then
+            echo "当前 runner 不是 macOS（uname -s=$OS）" >&2
+            exit 1
+          fi
+          if [ "$ACTUAL" != "$EXPECTED_PLATFORM" ]; then
+            echo "runner 架构与矩阵平台不一致：期望 $EXPECTED_PLATFORM，实际 $ACTUAL（uname -m=$ARCH）" >&2
+            exit 1
+          fi
+      - name: Assert Windows runner architecture matches matrix platform
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          EXPECTED_PLATFORM: ${{ matrix.platform }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $actual = node scripts/release/package-contract.mjs platform --os windows --arch "$env:PROCESSOR_ARCHITECTURE"
+          if ($LASTEXITCODE -ne 0) { throw "无法识别 Windows runner 架构：$env:PROCESSOR_ARCHITECTURE" }
+          $actualText = "$actual".Trim()
+          Write-Host "runner os=$env:OS arch=$env:PROCESSOR_ARCHITECTURE expected=$env:EXPECTED_PLATFORM actual=$actualText"
+          if ($env:OS -ne 'Windows_NT') { throw "当前 runner 不是 Windows（OS=$env:OS）" }
+          if ($actualText -ne $env:EXPECTED_PLATFORM) { throw "runner 架构与矩阵平台不一致：期望 $env:EXPECTED_PLATFORM，实际 $actualText（PROCESSOR_ARCHITECTURE=$env:PROCESSOR_ARCHITECTURE）" }
+      - name: Run Windows native update gates
+        if: matrix.platform == 'windows-x64' && runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/run-update-tests.mjs --groups=rust
+      - name: Build and package release zip
+        run: |
+          set -euo pipefail
+          node scripts/build-release.mjs
+      - name: Upload package artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: package-${{ matrix.platform }}
+          path: release/dsh-web-launcher-*-${{ matrix.platform }}.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish release once all gates pass
+    needs: [validate, test, build]
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Checkout release scripts
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Setup Node 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+      - name: Download all platform packages
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: package-*
+          merge-multiple: true
+          path: release
+      - name: Download extracted release notes
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: release-notes
+          path: notes
+      - name: Create draft, verify remote assets, and publish release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          node scripts/release/publish.mjs --version "$VERSION" --release-dir release --notes-file notes/release-notes.md

@@ -15,6 +15,9 @@ export const DEFAULT_CONFIG: Config = {
   autoStart: true,
   openWindowOnLaunch: true,
   windowMode: 'app',
+  closeWindowAction: 'ask',
+  keepDshOnExit: false,
+  autoCheckLauncherUpdates: true,
   logBufferSize: 5000,
 }
 

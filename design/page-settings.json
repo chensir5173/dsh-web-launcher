@@ -23,6 +23,18 @@
         "kind": "desktop",
         "size": "1280x800"
       }
+    },
+    "settings.html": {
+      "original": {
+        "kind": "desktop",
+        "size": "1280x800"
+      }
+    },
+    "upgrade.html": {
+      "original": {
+        "kind": "desktop",
+        "size": "1280x800"
+      }
     }
   },
   "format": "dsh-design-studio/page-settings@1"

@@ -1,0 +1,23 @@
+{
+  "screens": {
+    "upgrade.html": {
+      "original": {
+        "kind": "desktop",
+        "size": "1280x800"
+      }
+    },
+    "update-detail.html": {
+      "original": {
+        "kind": "desktop",
+        "size": "1280x800"
+      }
+    },
+    "update-progress.html": {
+      "original": {
+        "kind": "desktop",
+        "size": "1280x800"
+      }
+    }
+  },
+  "format": "dsh-design-studio/page-settings@1"
+}

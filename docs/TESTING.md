@@ -2,9 +2,69 @@
 
 > 根目录 README 面向首次接触项目的开发者，只保留目的、环境、构建与使用说明。本文件收纳测试命令与历史测试/验证记录；历史记录保留当时的版本与环境，结果以实际运行当前代码为准。
 
+## 自更新验证入口（CR-33）
+
+仓库根执行统一入口（Node 24；不新增 npm 依赖）：
+
+```bash
+node scripts/run-update-tests.mjs          # 完整门禁：rust + node + browser + docs
+node scripts/run-update-tests.mjs --list   # 只列出自动发现的测试，不执行
+node scripts/run-update-tests.mjs --groups=node,docs              # 局部迭代，输出会标明不代表完整通过
+node scripts/run-update-tests.mjs --groups=rust --rust-targets=update_api  # 仅一个 Rust 更新目标
+npm --prefix web test                     # 仅 4 个前端测试文件（84 个 Node 用例），不启动浏览器
+```
+
+入口默认离线调用 cargo，不执行 `npm ci`、不下载工具、不忽略失败。任一组失败、工具缺失或浏览器不可用都会使退出码非零；`--groups` / `--rust-targets` 是局部迭代过滤，完整门禁不得带这些参数，局部通过不能写成完整门禁通过。
+
+- **rust**：自动发现 `tests/update_*.rs` 顶层集成目标（以后新增的 `tests/update_dsh_integration.rs`、`tests/update_config_matrix.rs` 只要落盘就会自动纳入，无需改清单），逐个执行 `cargo test --offline --test <target> -- --test-threads=1`，并执行 `cargo test --offline --lib`、`cargo fmt --all -- --check`、`cargo clippy --offline --all-targets -- -D warnings`。`rustfmt` / `clippy` 缺失记 `ENV_GAP` 并非零退出，不联网安装、不声称已检查；Rust 输出中的既有 `#[ignore]` 单独列出为未执行、不计通过。
+- **node**：自动发现 `tests/*.test.mjs`（不含独立浏览器集成文件），含既有发布脚本测试（validate/packaging/notes/publish/workflow）、构建预检、前端更新模型、窗口状态、插件/版本测试，以及新增的发布接线回归。Node 子进程以 `--test-isolation=none` 在当前进程顺序运行，以适应受限 Windows 会话对匿名管道的限制。
+- **browser**：先用当前源码执行 `npm --prefix web run build`，再由 Node 24 内置 WebSocket 经 CDP 驱动真实无头 Chrome/Chromium/Edge 运行 `tests/update-ui-integration.test.mjs`。覆盖候选横幅、详情、检查/忽略/开始请求的宿主凭据与禁用态、下载→校验→成功结果、错误与中止后重试、真实 Tab/Shift+Tab/Escape 键盘焦点行为、SSE 断连/重连恢复。浏览器只访问本机 `web/dist` 静态资源，`fetch` 与 `EventSource` 是页面注入的契约替身；**不是**真实后端/真实 dsh/真实安装替换/真实 WebView/Cmd+Q 验收，也**不把**只扫 dist 的 `tests/ui-check.mjs` 当作浏览器测试。`CHROME_PATH` 可覆盖浏览器路径；缺 `web/node_modules`、未执行构建或浏览器不能启动时非零退出并标注环境缺口。
+- **docs**：检查 README 与 docs 现有文档（共 6 个文件）的本地 Markdown 链接目标和代码围栏闭合，并检查约定门禁产物存在。
+
+发布工作流接线（`.github/workflows/release.yml`）：
+
+- macOS `test` job 在现有 Node/Rust 测试之后运行完整 `node scripts/run-update-tests.mjs`；Windows x64 的 `build` job 在架构断言之后、构建打包之前运行 `node scripts/run-update-tests.mjs --groups=rust`，覆盖 Windows 原生进程控制/替换类测试。`publish` 仍只依赖 `validate`、`test`、`build`，所以新增门禁失败时不会进入发布。
+- `tests/release-gates.test.mjs` 锁定上述接线：真实 workflow 必须通过既有 `check-workflow.mjs`，删除步骤、把 macOS 全量入口改成局部 `--groups`、删除 Windows 输入或把门禁挪到打包后都被负例拒绝。workflow 静态通过不等于 GitHub Actions 已实跑；本轮未推送 tag，未验证 GitHub 托管 runner 的工具/浏览器预装或真实发布端到端。
+
+### 尚未闭环的真实链路（不得计为通过）
+
+- CR-26 的 Windows 真实 launcher/fake-dsh 进程集成（`tests/update_dsh_integration.rs` + `tests/update_self/`）与 CR-27 的冻结树配置矩阵（`tests/update_config_matrix.rs` + `tests/update_matrix/`）现已落盘；主执行者独立复跑 CR-26 目标为 7/7 通过（普通 stop/restart、保活接管、伪 dsh 自退，以及真实事务/handoff/supervisor 的成功健康提交、版本不一致首启回滚/接管、无监督者时下一 launcher 接管）；CR-27 矩阵 16/16 与取消/普通退出 4/4 的独立证据见下文与 [docs/UPDATE_PROGRESS.md](UPDATE_PROGRESS.md) 3.10。CR-26 旧/新/恢复均是同一测试构建副本、仅安装标识/事务不同，由夹具直接调用 handoff/启动监督者；不能用 fake-dsh、注入端口或测试夹具冒充真实 DSH 产品全流程、生产 HTTP/GitHub 下载或正式安装包端到端验收。生产安装端口接线状态以当前源码与进度文档为准，本入口的浏览器/发布门禁不能替代真实安装链路验收。
+- 平台条件编译：Windows 上 `update_backup.rs`、`update_handoff_record.rs`、`update_health.rs`、`update_store.rs`、`update_supervisor_process.rs`、`update_switch.rs`、`update_transaction.rs` 顶层 `#![cfg(unix)]` 不运行，入口显式列 `NOT_APPLICABLE` 而不是 0 tests 通过；`update_recovery_supervisor_windows.rs` 仅在 Windows 运行。macOS/Unix 上须另验这些目标，Windows 原生进程/替换由 Windows 真机或 CI job 另跑；其余文件内局部平台条件（如 `update_boot` 的 unix 真进程分支）以实际执行计数为准，不据目标 PASS 推断每个平台分支都跑过。
+- CR-34 macOS 真实 app bundle / ad-hoc 签名 / 真实监督者与 CR-35 Windows 真机进程控制、替换、WebView 原生验收仍需目标平台实跑。浏览器集成里的请求和事件是注入替身，不能替代这些验收，也不能验证真实 Cmd+Q 或用户中断磁盘上的安装。
+
+### 本轮本地验证记录（2026-12-28，Windows x64，受限 DSH 会话）
+
+- 当前会话受 DSH 文件/进程沙箱约束：Chrome 159 在临时 profile 启动后因 `OpenProcess` / `platform_channel.cc` 拒绝访问（0x5）退出，Node `--test` 默认子进程管道也会 `spawn EPERM`；因此无头 UI 浏览器测试在本会话只能记为 `ENV_GAP`（`--groups=browser` 退出 1，6 个用例在 before hook 即失败），不是通过。需在普通 Windows 终端或 CI runner 执行同一入口复核；本记录不覆盖正常主机结果。
+- 另见的既有发布测试失败来自其 `spawnSync` 子进程/管道被本会话拒绝（git/CLI 子进程返回 null），属当前执行环境限制；不能写成这些测试在正常环境失败，也不能写成已通过。`--groups=node,docs` 退出 1：docs PASS，node ENV_GAP；`tests/release-gates.test.mjs` 单独实跑 3/3 通过，`tests/release-workflow.test.mjs` 20/21 通过（唯一失败为子进程 `EPERM`）。
+- 已实跑且通过：`npm --prefix web run build`；`npm --prefix web test`（84/84）；`--groups=rust --rust-targets=update_links` 下的 `cargo test --offline --lib`（180 passed）与 `update_links`（8 passed），无 ignored。此 Rust 局部运行退出 1：`cargo fmt --all -- --check` 与 `cargo clippy --offline --all-targets -- -D warnings` 在当前工作树失败（格式化差异与既有/并发中的 lint、编译错误，不是本次 CR-33 改动引入）；不能宣称 Rust 门禁通过，也不在本入口中弱化断言或跳过。完整 Rust 套件、真实 dsh 全流程、配置矩阵、macOS/Windows CI 真机验收未在本会话完成。
+
+### 生产安装端口接线后的补充验证（2026-12-28，主执行者独立复跑的相关子集）
+
+- 该段记录晚于上面的 CR-33 局部门禁记录：此后生产组合根已注入 `RealInstallPort`，并新增真实状态机单测与清理集成测试；之前 `--lib` 的 180 条不包含这些新增用例，不能把旧总数当作当前代码完整套件结果。
+- 已实跑且通过（Windows x64、离线串行，原始日志在本地被忽略的 `0-AI-WorkSpace/tmp/cr-install-lead-*.log`）：`cargo check --offline --tests` 退出 0（仅既有 warnings，lib 21 条）；`cargo test --offline --lib update::install_port:: -- --test-threads=1` **17 passed / 0 failed / 180 filtered out**（当前 lib 共 197 项，只跑端口过滤子集，未重跑其余 180 项）；`cargo test --offline --test update_install_port -- --test-threads=1` **4 passed / 0 failed**。
+- 相关更新控制面回归也独立顺序实跑通过：`update_api` **8 passed**、`update_guard` **7 passed**、`update_commit` **8 passed**、`update_admission` **8 passed**，全为 0 failed / exit 0；计数以本次实际日志为准。
+- 本段范围限制（3.9 端口接入时的快照）：端口单测主要用注入的运行时替身验证真实状态机/锁/取消/清理，不能用它们宣称真实网络下载、真实提交成功、Windows 健康通过或新版接管已端到端验收。该段写时 Windows 受监看健康尚未接入、后续已改变，见下节；macOS 仍不在本生产端口支持范围。该段没有重跑完整 Rust 套件、浏览器真实启动、发布工作流或真机窗口，不把上面的历史 `ENV_GAP`/fmt/clippy 红门改为通过。
+
+### Windows 受监看健康与配置矩阵的冻结后验证（2026-12-28，主执行者独立复跑）
+
+- `update_windows_health` 独立实跑 **12 passed / 0 failed / 2 ignored / 100.34s**（忽略项为 helper 与 decoy 角色入口），`update_recovery_supervisor_windows` **1 passed / 0 failed / 2 ignored / 3.60s**；日志 `0-AI-WorkSpace/tmp/win-health-lead-independent.log`。正例覆盖真实监督者启动安装根 helper、生产健康路由/TCP、继承匿名写端报告、挑战/身份/目标版本/PID 核验、持久提交、备份晋升、监督者退出后新版继续存活；负例含错事务/报告 PID/版本/健康 PID/挑战、畸形报告、提前关管道仍存活、提前退出、spawn 失败与 60 秒静默超时，核验受控终止、恢复、不重复启动旧版。helper 是测试 exe 的副角色，不是真实 CLI `cmd_serve`/正式包/dsh 产品全流程。
+- `cargo test --offline --lib -- --test-threads=1` 独立实跑 **197 passed / 0 failed / 0 ignored / 12.64s**（`win-health-lead-lib-all.log`）；同时独立串行通过 `update_api` **8**、`update_guard` **7**、`update_commit` **8**、`update_admission` **8**、`update_install_port` **4**（`win-health-lead-regressions.log`）。Windows 的 Unix 条件编译健康/监督者旧测试仍为 0 tests，不计通过；Unix/macOS 原生分支本轮未实跑。
+- CR-27 配置矩阵冻结版 **16/16 PASS / 79.12s**，取消/普通退出回归 **4/4 PASS / 2.35s**，证据日志在 `0-AI-WorkSpace/tmp/cr27-matrix-evidence/`；覆盖 keep=false/true × Running/Stopped × 准备失败/替换失败/健康失败/成功，以及 PendingPort 模型下取消/普通退出四格。真实进程是编译的 launcher、真实监督者及 `.cmd`/Node fake-dsh；不是真实 DSH 产品、真实联网下载或正式安装包端到端，且原生活动窗口/托盘/OS 信号路径不在该套件通过范围。
+- CR-26 冻结后主执行者独立运行 `cargo test --offline --test update_dsh_integration -- --nocapture --test-threads=1`：**7 passed / 0 failed / 0 ignored / 34.74s / exit 0**，日志 `0-AI-WorkSpace/tmp/cr26-lead-independent.log`；核对三份测试文件哈希与实现者冻结值一致。普通生命周期 4 项 + 更新链 3 项：成功健康提交后新 launcher 接管同 dsh 根/子 PID、端口和持续日志并正确普通 restart/stop；实际健康 version 不一致失败完整恢复旧安装、旧记录与旧 launcher 接管（终态 RolledBackHealthFailed/FirstStartFailedRolledBack、非成功）；无监督者时不丢 Update 记录/活 dsh、下一 launcher 接管同 PID，普通 stop 清记录但不推进事务。全部是 Windows 真实 launcher/supervisor 和 `.cmd`/Node fake-dsh；旧/新/恢复 exe 为同一测试 `0.1.7` 构建副本，仅安装标识/事务不同；测试直接调用真实事务/handoff 并启动监督者，不经过 GitHub 下载/生产 HTTP 自动更新入口。健康失败仅覆盖版本不一致，不是其他健康/监督者故障矩阵；也不是实际 DSH 产品或正式发布包。
+- 限制：观察器身份改变/不可读导致拒终止、终止调用失败、备份轮换失败和提交后 POST 失败尚无 Windows 故障注入通过记录；未新增 Job，强杀监督者不保证自动清理，退出仍受外层 Job 约束。完整 Rust 全集成、浏览器真实启动、发布 workflow、macOS 实机及正式包升级仍不得由上述局部通过推断为全绿。
+
+## macOS 启动加载 zsh 导出环境（2026-12-28）
+
+正常用户启动在创建 Tokio/窗口线程前调用一次交互式 `/bin/zsh`；实现主体是跨平台可编译的 `src/startup_env.rs`，macOS 包装和入口接线在 `src/macos.rs`、`src/main.rs`。自动化边界如下：
+
+- **Windows x64（可移植核心）**：`cargo test --offline --lib startup_env -- --test-threads=1` 为 **14 passed / 0 failed / 197 filtered out**；之后 `cargo test --offline --lib -- --test-threads=1` 为 **211 passed / 0 failed / 0 ignored**。覆盖 NUL 环境块解析/无部分导入、非 UTF-8/换行/等号/空值、用户导出与 PATH、`DSH_LAUNCHER_*` 保护、Shell 瞬态过滤、未导出/启动器独有项保留、内部角色识别，以及 Windows 上真实有界子进程的输出上限与非零退出/超时回收；这些测试不验证 macOS 的 zsh 启动或原生窗口。
+- **macOS arm64（SSH 真实主机，macOS 27.3，rustc 1.98.1）**：最终格式化源码以 `rustc --edition 2024 --test startup_env.rs` 单独编译运行 **11 passed / 0 failed**（Windows 专用的 3 个测试不编译）。另以隔离 `ZDOTDIR`、`env -i` 的独立 harness 加载真实 `/bin/zsh -i`，**6/6 场景通过**：成功导入导出变量/PATH/空值/等号/换行/非 UTF-8，同时保护配置变量、瞬态与启动器独有项，rc 只运行一次且不导入别名/函数；rc 非零时原环境不变地回退；超过 1 MiB 提前拒绝并保持原环境；5 秒超时及 zsh 已退出但后台子进程仍占 stdout 两种场景均回退且清理测试子进程组；内部角色标记存在时不启动 zsh。最终证据在本地被忽略目录 `0-AI-WorkSpace/tests/zsh-env/final-mac-probe.log`（源码 SHA-256 `ceee75525db217fb6df371270dcc753f42b4ab9de81454b52641afd4bbda2d5a`），harness 与 runner 同目录保存；仅使用临时目录和一次性清理，未读取真实用户 rc。
+- **未验证边界**：上述 Mac 验证是独立模块测试和真实 loader harness，不是完整 `dsh-web-launcher.app` 的编译/签名/打包或 GUI 真机端到端。原远程检出依赖缓存与当前锁文件不匹配，离线完整 crate 构建报缺少 `reqwest`，未联网安装依赖，也未修改该远程原检出。Windows 不编译 `src/macos.rs`，因此没有用 Windows 测试代替 macOS 原生验证；macOS 实际 zsh/zshrc 副作用属用户环境行为。
+
 ## 测试命令
 
 ```bash
+# 以下为历史命令，版本/平台条件见各条说明；自更新统一入口以上节为准。
 # Rust 单元测试与集成测试（依赖已缓存时可加 --offline）
 cargo test
 
@@ -19,6 +79,15 @@ node --test tests/build-release-preflight.test.mjs
 # 仅运行 Rust 库单测（跨平台，含插件迁移与启动中停止的 unix 夹具测试）
 cargo test --lib --offline
 
+# 关闭行为与退出保留的定向回归（macOS 可执行；涉及真实子进程与信号，建议串行）
+cargo test --test config_contract --test fixture_smoke --test window_state --test window_api \
+  --test dsh_runtime --test exit_flow --test exit_signals --test relaunch \
+  --test retention_handoff --test offline_cli --test retention_integration --offline -- --test-threads=1
+node --test tests/window-state.test.mjs
+
+# 隔离测试临时根（建议每次新建并在结束后删除；这些测试会启动真实启动器二进制和 fake dsh）
+DSH_TEST_TMP_ROOT="$(mktemp -d)" cargo test --test retention_integration --offline -- --test-threads=1
+
 # 黑盒端到端测试（假 dsh / 假 npm 夹具，33 项断言）
 bash tests/run-e2e.sh
 
@@ -29,6 +98,8 @@ bash tests/run-gui-smoke.sh
 # 低完整性降级回归（受限 / Low Integrity 环境必跑）
 bash tests/low-integrity-smoke.sh
 ```
+
+关闭行为测试在 macOS 上直接运行；Windows 的托盘、原生关闭路由、信号和进程树终止需要在 Windows 真机另行验收，条件编译代码不能以 macOS 通过冒充。`tests/backend.rs` 中依赖 Windows `.cmd` 的既有用例在 macOS 上会因无法执行 `.cmd` 而失败（既有基线）；以上定向套件使用 fake-dsh 的跨平台脚本与真实启动器二进制。`exit_signals` 与 `retention_integration` 会发送 SIGINT/SIGTERM 并验证进程树和 retained-dsh 记录，运行后应确认无 fake-dsh 孤儿进程。
 
 ## 历史验证记录
 

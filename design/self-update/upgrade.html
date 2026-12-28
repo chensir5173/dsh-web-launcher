@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="zh-CN" data-state="available">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="dsh-states" content="available:发现更新, auto-off:自动检查关闭, latest:已是最新, check-error:检查失败">
+  <meta name="dsh-design" content="desktop">
+  <title>版本与升级 · DSH Web Launcher</title>
+  <link rel="stylesheet" href="tokens.css">
+  <link rel="stylesheet" href="app.css">
+  <link rel="stylesheet" href="update.css">
+</head>
+<body class="up-page">
+<div class="app">
+  <header class="titlebar">
+    <div class="brand"><img class="brand-mark" src="brand-icon.png" alt="">DSH Web Launcher</div>
+    <div class="crumb"><i></i><span>版本与升级</span></div>
+    <div class="winctl" aria-hidden="true"></div>
+  </header>
+  <div class="shell">
+    <aside class="side">
+      <div class="nav-label">工作台</div>
+      <nav class="nav">
+        <button type="button"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-world-outline"></use></svg>服务概览</button>
+        <button type="button"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-settings-outline"></use></svg>启动设置</button>
+        <button type="button" class="active"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-upload-outline"></use></svg>版本与升级<span class="nav-flag">新</span></button>
+        <button type="button"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-terminal-outline"></use></svg>运行日志<span class="count">1,284</span></button>
+      </nav>
+      <div class="side-foot">
+        <div class="lbl">已安装 dsh</div>
+        <div class="ver"><span>0.2.2-rc.5</span></div>
+        <button type="button" class="upd"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-upload-outline"></use></svg>可升级至 0.3.0-rc.2</button>
+        <div class="launch-foot">
+          <div class="lbl">启动器</div>
+          <div class="ver"><span>v0.3.1</span></div>
+          <div class="lt"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-download-outline"></use></svg>可更新至 v0.4.0</div>
+        </div>
+      </div>
+    </aside>
+    <main class="main">
+      <section class="update-banner" role="status" aria-label="发现启动器新版本">
+        <span class="ub-mark"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-download-outline"></use></svg></span>
+        <div class="ub-copy">
+          <div class="ub-title">启动器有新版本 <code>v0.4.0</code><span class="ub-chip">正式版</span></div>
+          <div class="ub-sub">支持一键更新并重启，保留全部配置；此流程不会升级正在使用的 DSH 版本。</div>
+        </div>
+        <div class="ub-actions">
+          <button type="button" class="btn sm" data-banner-dismiss>稍后</button>
+          <a class="btn primary sm" href="update-detail.html">查看更新</a>
+        </div>
+      </section>
+
+      <div class="head">
+        <div>
+          <h1>版本与升级</h1>
+          <div class="sub">DSH 服务由 npm 升级，启动器本体单独更新；两者互不自动升级，更新启动器也不会改动 dsh 或启动配置。</div>
+        </div>
+      </div>
+
+      <section class="card launch-card" aria-label="启动器更新">
+        <!-- 有可用更新 -->
+        <div class="launch-variant lv-available">
+          <div class="launch-row">
+            <span class="launch-mark"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-refresh-outline"></use></svg></span>
+            <div class="launch-copy">
+              <div class="launch-title">启动器更新 <span class="badge info"><span class="sdot"></span>发现新版本</span></div>
+              <div class="launch-sub">当前 <code>v0.3.1</code><span class="arr">→</span>最新正式版 <code>v0.4.0</code><span class="sep">·</span>2026-12-24 发布</div>
+            </div>
+            <div class="launch-actions">
+              <button type="button" class="btn sm"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-refresh-outline"></use></svg>检查更新</button>
+              <a class="btn primary sm" href="update-detail.html">查看更新</a>
+            </div>
+          </div>
+          <div class="launch-meta">
+            <span class="lm-left"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-clock-outline"></use></svg>上次检查：今天 17:18 · 已获取 v0.4.0 的更新清单</span>
+            <span class="lm-right"><span>自动检查更新</span><button type="button" class="switch sm on" role="switch" aria-checked="true" aria-label="自动检查更新"></button></span>
+          </div>
+        </div>
+
+        <!-- 自动检查关闭，但本次手动检查发现更新 -->
+        <div class="launch-variant lv-auto-off">
+          <div class="launch-row">
+            <span class="launch-mark"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-refresh-outline"></use></svg></span>
+            <div class="launch-copy">
+              <div class="launch-title">启动器更新 <span class="badge info"><span class="sdot"></span>发现新版本</span></div>
+              <div class="launch-sub">当前 <code>v0.3.1</code><span class="arr">→</span>最新正式版 <code>v0.4.0</code><span class="sep">·</span>2026-12-24 发布</div>
+            </div>
+            <div class="launch-actions">
+              <button type="button" class="btn sm"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-refresh-outline"></use></svg>检查更新</button>
+              <a class="btn primary sm" href="update-detail.html">查看更新</a>
+            </div>
+          </div>
+          <div class="launch-meta">
+            <span class="lm-left"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-clock-outline"></use></svg>上次手动检查：12月23日 09:14 · 自动检查已关闭</span>
+            <span class="lm-right"><span>自动检查更新</span><button type="button" class="switch sm" role="switch" aria-checked="false" aria-label="自动检查更新"></button></span>
+          </div>
+        </div>
+
+        <!-- 已是最新 -->
+        <div class="launch-variant lv-latest">
+          <div class="launch-row">
+            <span class="launch-mark"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-check-outline"></use></svg></span>
+            <div class="launch-copy">
+              <div class="launch-title">启动器更新 <span class="badge ok"><span class="sdot"></span>已是最新</span></div>
+              <div class="launch-sub">当前 <code>v0.4.0</code><span class="sep">·</span>未发现需要更新的正式版本</div>
+            </div>
+            <div class="launch-actions">
+              <button type="button" class="btn sm"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-refresh-outline"></use></svg>检查更新</button>
+            </div>
+          </div>
+          <div class="launch-meta">
+            <span class="lm-left"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-clock-outline"></use></svg>上次检查：今天 17:21 · 已与 GitHub 最新正式版核对</span>
+            <span class="lm-right"><span>自动检查更新</span><button type="button" class="switch sm on" role="switch" aria-checked="true" aria-label="自动检查更新"></button></span>
+          </div>
+        </div>
+
+        <!-- 手动检查失败 -->
+        <div class="launch-variant lv-check-error">
+          <div class="launch-row">
+            <span class="launch-mark"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-alert-triangle-outline"></use></svg></span>
+            <div class="launch-copy">
+              <div class="launch-title">启动器更新 <span class="badge err"><span class="sdot"></span>检查失败</span></div>
+              <div class="launch-sub">未能连接 GitHub Releases 获取更新清单，请检查网络后重试。</div>
+            </div>
+            <div class="launch-actions">
+              <a class="btn sm" href="https://github.com/chensir5173/dsh-web-launcher/releases" target="_blank" rel="noopener">打开发布页</a>
+              <button type="button" class="btn primary sm"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-refresh-outline"></use></svg>重试检查</button>
+            </div>
+          </div>
+          <div class="launch-meta">
+            <span class="lm-left err"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-alert-triangle-outline"></use></svg>上次检查：今天 17:18 · 网络请求失败，当前启动器与 dsh 不受影响</span>
+            <span class="lm-right"><span>自动检查更新</span><button type="button" class="switch sm on" role="switch" aria-checked="true" aria-label="自动检查更新"></button></span>
+          </div>
+        </div>
+      </section>
+
+      <section class="facts" aria-label="DSH 当前版本信息">
+        <div class="fact"><div class="k">当前 dsh 版本</div><div class="v">0.2.2-rc.5</div></div>
+        <div class="fact"><div class="k">最新稳定版 (latest)</div><div class="v accent">0.3.0-rc.2</div></div>
+        <div class="fact"><div class="k">安装方式</div><div class="v">npm -g @deepseek-ai/dsh</div></div>
+        <div class="fact"><div class="k">上次升级</div><div class="v">2026-12-10 21:04</div></div>
+      </section>
+
+      <div class="up-grid">
+        <section class="card versions" aria-label="DSH 版本选择">
+          <div class="card-head">
+            <span class="card-title">选择 dsh 版本</span>
+            <span class="v-pill">npm · @deepseek-ai/dsh</span>
+          </div>
+          <div class="v-sub">选择要安装的版本并升级 DSH 服务；DSH 升级不会升级或重启启动器。</div>
+          <div class="filter-row">
+            <label class="search">
+              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.6-3.6"></path></svg>
+              <input type="search" aria-label="筛选版本号" placeholder="筛选版本号，例如 0.3 或 alpha">
+            </label>
+            <div class="segmented" role="group" aria-label="版本类型">
+              <button type="button" class="on">全部</button>
+              <button type="button">稳定</button>
+              <button type="button">预发布</button>
+            </div>
+          </div>
+          <div class="version-list" role="radiogroup" aria-label="可升级的 dsh 版本">
+            <label class="version-row selected">
+              <input type="radio" name="dsh-version" value="0.3.0-rc.2" checked>
+              <span class="radio"></span><span class="v-name">0.3.0-rc.2</span><span class="v-date">2026-12-12</span>
+              <span class="v-tags"><span class="tag latest">LATEST</span></span>
+            </label>
+            <label class="version-row">
+              <input type="radio" name="dsh-version" value="0.3.0-alpha.1">
+              <span class="radio"></span><span class="v-name">0.3.0-alpha.1</span><span class="v-date">2026-12-08</span>
+              <span class="v-tags"><span class="tag pre">预发布</span></span>
+            </label>
+            <label class="version-row">
+              <input type="radio" name="dsh-version" value="0.3.0-rc.1">
+              <span class="radio"></span><span class="v-name">0.3.0-rc.1</span><span class="v-date">2026-12-05</span>
+              <span class="v-tags"><span class="tag pre">预发布</span></span>
+            </label>
+            <label class="version-row">
+              <input type="radio" name="dsh-version" value="0.3.0-alpha.0">
+              <span class="radio"></span><span class="v-name">0.3.0-alpha.0</span><span class="v-date">2026-12-01</span>
+              <span class="v-tags"><span class="tag pre">预发布</span></span>
+            </label>
+            <label class="version-row">
+              <input type="radio" name="dsh-version" value="0.2.2-rc.5">
+              <span class="radio"></span><span class="v-name">0.2.2-rc.5</span><span class="v-date">2026-12-10</span>
+              <span class="v-tags"><span class="tag current">当前</span></span>
+            </label>
+          </div>
+          <div class="versions-foot">
+            <div class="selected-note">已选 <b>0.3.0-rc.2</b> · 完成后自动重启运行中的 dsh</div>
+            <button type="button" class="btn primary"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-upload-outline"></use></svg>升级到 0.3.0-rc.2</button>
+          </div>
+        </section>
+
+        <div class="up-side">
+          <section class="card process-card" aria-label="DSH 升级过程与选项">
+            <div class="card-head">
+              <span class="card-title">升级过程</span>
+              <span class="badge neutral">npm 全局安装</span>
+            </div>
+            <ol class="steps">
+              <li class="step"><span class="step-no">1</span><div class="step-copy"><span class="step-title">安装选定版本</span><span class="step-desc"><code>npm install -g @deepseek-ai/dsh@0.3.0-rc.2</code></span></div></li>
+              <li class="step"><span class="step-no">2</span><div class="step-copy"><span class="step-title">重启并切换入口</span><span class="step-desc">成功后重启运行中的 dsh，新 Web 地址写入日志窗口</span></div></li>
+              <li class="step"><span class="step-no">3</span><div class="step-copy"><span class="step-title">失败时保留当前版本</span><span class="step-desc">安装未完成不会替换当前可用版本，可修正后重试</span></div></li>
+            </ol>
+            <div class="process-divider"></div>
+            <div class="opts">
+              <div class="opt-row"><span class="opt-label">升级后自动重启 dsh</span><button type="button" class="switch sm on" role="switch" aria-checked="true" aria-label="升级后自动重启 dsh"></button></div>
+              <div class="opt-row"><span class="opt-label">安装失败时保留当前版本</span><button type="button" class="switch sm on" role="switch" aria-checked="true" aria-label="安装失败时保留当前版本"></button></div>
+            </div>
+            <div class="process-note"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-info-circle-outline"></use></svg><span>启动器更新独立于此流程，不会自动升级 dsh。</span></div>
+          </section>
+          <section class="card output-card" aria-label="最近一次 DSH 升级输出">
+            <div class="output-head"><span class="output-title">最近一次升级输出</span><span class="output-meta">12-10 21:04 · 完成</span></div>
+            <div class="output-code">
+              <div class="output-line cmd">$ npm install -g @deepseek-ai/dsh@0.2.2-rc.5</div>
+              <div class="output-line"><svg class="ic ok-sign" aria-hidden="true"><use href="icons.svg#ic-tabler-check-outline"></use></svg>OK · 42 packages in 18s · dsh Web ready</div>
+            </div>
+          </section>
+        </div>
+      </div>
+
+      <section class="logbar" aria-label="运行日志（已收起）">
+        <svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-terminal-outline"></use></svg>
+        <span class="name">运行日志</span>
+        <span class="live"><span class="dot"></span>实时</span>
+        <span class="meta">1,284 行</span>
+        <span class="last">dsh web: http://127.0.0.1:3080/?token=dsh_web_7f3c…</span>
+        <button type="button" class="expand"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-chevron-up-outline"></use></svg>展开日志</button>
+      </section>
+      <div class="statusbar"><span>配置 · %APPDATA%\dsh-web-launcher\config.json</span><span>API 127.0.0.1:17800 · CLI 同源</span></div>
+    </main>
+  </div>
+</div>
+<script>
+  (function () {
+    var later = document.querySelector("[data-banner-dismiss]");
+    var banner = document.querySelector(".update-banner");
+    if (later && banner) later.addEventListener("click", function () { banner.classList.add("dismissed"); });
+  })();
+</script>
+</body>
+</html>

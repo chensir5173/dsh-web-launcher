@@ -1,0 +1,60 @@
+/* DSH Web Launcher · 「启动器更新」卡（按 design/self-update/upgrade.html / update.css 的 launch-card 规范） */
+
+.launch-card{position:relative;padding:11px 16px 9px;margin-bottom:10px;flex:none;min-width:0;overflow:hidden;background:linear-gradient(180deg,#FFFFFF 0%,#FAFCFF 100%)}
+.launch-card a.btn{text-decoration:none}
+.launch-card .launch-variant{display:block;min-width:0}
+.launch-card .launch-row{display:flex;align-items:center;gap:12px;min-width:0}
+.launch-card .launch-mark{width:38px;height:38px;border-radius:10px;display:grid;place-items:center;flex:none;background:var(--primary-soft);color:var(--primary)}
+.launch-card .launch-mark .ic{width:19px;height:19px}
+.launch-card .lv-latest .launch-mark{background:var(--teal-soft);color:var(--success)}
+.launch-card .lv-latest.is-loading .launch-mark{background:var(--primary-soft);color:var(--primary)}
+.launch-card .lv-check-error .launch-mark{background:#FFF3E0;color:var(--warn)}
+.launch-card .launch-copy{flex:1;min-width:0}
+.launch-card .launch-title{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;line-height:1.4;color:var(--text);min-width:0;flex-wrap:wrap}
+.launch-card .launch-title .badge{height:20px;padding:0 7px;gap:5px;font-size:11px;line-height:1}
+.launch-card .badge.info{background:var(--primary-soft);color:var(--primary)}
+.launch-card .badge.ok{background:var(--teal-soft);color:var(--success)}
+.launch-card .badge.err{background:#FDECEA;color:var(--danger)}
+.launch-card .sdot{width:5px;height:5px;border-radius:50%;background:currentColor;flex:none;display:inline-block}
+.launch-card .launch-sub{display:flex;align-items:center;gap:5px;margin-top:1px;min-width:0;font-size:12px;line-height:1.5;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.launch-card .launch-sub code{font-family:var(--mono);font-size:11.5px;font-weight:600;color:var(--text);background:#EEF3FB;border-radius:4px;padding:0 5px;line-height:1.6;flex:none}
+.launch-card .launch-sub .arr{color:#8C9BB0;margin:0 1px;flex:none}
+.launch-card .launch-sub .sep{color:#B2BDCD;margin:0 2px;flex:none}
+.launch-card .lv-check-error .launch-sub,.launch-card .is-loading .launch-sub{white-space:normal;overflow-wrap:anywhere}
+.launch-card .launch-actions{display:flex;align-items:center;gap:6px;flex:none;flex-wrap:wrap;justify-content:flex-end}
+.launch-card .btn.sm{height:28px;padding:0 10px;border-radius:7px;font-size:12px;gap:5px}
+.launch-card .btn.sm .ic{width:14px;height:14px}
+.launch-card .btn{transition:background var(--dur) var(--ease),border-color var(--dur) var(--ease),color var(--dur) var(--ease),transform var(--dur-fast) var(--ease),box-shadow var(--dur) var(--ease)}
+.launch-card .btn:hover:not(:disabled){background:var(--surface-2);border-color:#B6C2D4}
+.launch-card .btn.primary:hover:not(:disabled){background:#1F4BE2;border-color:#1F4BE2}
+.launch-card .btn:focus-visible,.launch-card .switch:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
+.launch-card .btn:disabled{opacity:.56;cursor:not-allowed;box-shadow:none}
+.launch-card .btn:disabled:hover{transform:none}
+.launch-card .launch-meta{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:7px;min-width:0}
+.launch-card .lm-left{display:inline-flex;align-items:center;gap:6px;min-width:0;flex:1 1 auto;font-size:12px;line-height:1.5;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.launch-card .lm-left .ic{width:13px;height:13px;flex:none}
+.launch-card .lm-left.err{color:#A93B2F}
+.launch-card .lm-left > .lm-text{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.launch-card .lm-left.err > .lm-text{overflow:visible;white-space:normal;overflow-wrap:anywhere}
+.launch-card .lm-right{display:inline-flex;align-items:center;gap:8px;flex:none;font-size:12px;color:var(--muted);line-height:1.5}
+.launch-card .switch.sm{width:36px;height:24px}
+.launch-card .switch.sm::after{top:4px;left:2px;width:16px;height:16px}
+.launch-card .switch.sm.on::after{transform:translateX(16px)}
+.launch-card .switch.sm:disabled{opacity:.92;cursor:default}
+.launch-card .switch.sm:not(.on):disabled{background:var(--line-strong)}
+
+/* 窄屏：允许换行，避免卡片在页面缩小时横向溢出 */
+@media (max-width:1120px){
+  .launch-card .launch-row{flex-wrap:wrap;row-gap:8px}
+  .launch-card .launch-copy{flex:1 1 260px}
+  .launch-card .launch-sub{white-space:normal;overflow-wrap:anywhere}
+  .launch-card .launch-meta{flex-wrap:wrap;row-gap:6px}
+  .launch-card .lm-left{flex:1 1 100%;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}
+  .launch-card .lm-left > .lm-text{overflow:visible;white-space:normal;overflow-wrap:anywhere}
+  .launch-card .lm-right{margin-left:auto}
+}
+@media (max-width:760px){
+  .launch-card .launch-row{gap:10px}
+  .launch-card .launch-actions{width:100%;justify-content:flex-start}
+  .launch-card .lm-right{width:100%;justify-content:space-between;margin-left:0}
+}

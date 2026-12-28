@@ -1,8 +1,10 @@
 //! 版本查询与升级（npm view / npm install -g，流式日志与状态）。
 
 use crate::logbuf::strip_ansi;
-use crate::process::{Inner, RunState, StartError, Status, UpgradeStatus};
-use crate::runner::run_streaming;
+use crate::lifecycle::{LifecyclePhase, RegisterError};
+use crate::operations::NewOperation;
+use crate::process::{ActiveOperation, Inner, RunState, StartError, Status, UpgradeStatus};
+use crate::runner::run_streaming_in_scope;
 use crate::timefmt::{now_rfc3339, now_unix};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -287,22 +289,41 @@ fn set_upgrade(inner: &Arc<Inner>, status: UpgradeStatus) {
 pub fn start_upgrade(inner: &Arc<Inner>, version: String, restart: bool) -> Result<(), StartError> {
     let version = validate_version(&version).map_err(|m| StartError::new(400, m))?;
     let initial_state;
+    let operation;
     {
         // 与 start_process 使用同一把 upgrade 锁：在升级占位前完成进程状态快照，
         // 避免“刚判定未运行，另一个启动请求抢先 spawn”或启动中的 dsh 被漏停。
         let mut u = inner.upgrade.lock().unwrap();
-        if u.running {
+        // 退出协调器的拒绝理由优先于业务互斥说明：GuardPending / Finalizing 下
+        // 必须先告诉用户当前在确认退出或正在退出，而不是泛称插件忙。
+        let refusal = match inner.lifecycle.snapshot().phase {
+            LifecyclePhase::GuardPending => Some(RegisterError::GuardPending),
+            LifecyclePhase::Finalizing => Some(RegisterError::Finalizing),
+            LifecyclePhase::Exited => Some(RegisterError::Exited),
+            _ => None,
+        };
+        if let Some(err) = refusal {
+            return Err(StartError::new(err.http_status(), err.message()));
+        }
+        // running 只用于既有页面显示与进程门禁；是否已有升级任务以登记表为准。
+        if inner.lifecycle.registry().is_upgrading() {
             return Err(StartError::new(409, "已有升级任务正在进行中，请等待完成"));
         }
-        if crate::plugins::is_write_active() {
+        if crate::plugins::is_write_active(inner) {
             return Err(StartError::new(409, "插件管理操作正在进行中，请等待完成"));
         }
         initial_state = inner.proc_info.lock().unwrap().state;
+        let detail = format!("正在安装 {}@{}…", DSH_PACKAGE, version);
+        // 先在协调器状态锁内准入并登记，再置 running；退出守卫/收尾中的请求
+        // 在这里直接拒绝，不会 spawn 任务或改写升级状态。
+        operation = inner
+            .begin_operation(NewOperation::upgrade("升级 dsh", detail.clone()))
+            .map_err(|err| StartError::new(err.http_status(), err.message()))?;
         *u = UpgradeStatus {
             running: true,
             target: Some(version.clone()),
             phase: "running".to_string(),
-            message: Some(format!("正在安装 {}@{}…", DSH_PACKAGE, version)),
+            message: Some(detail),
             finished_at: None,
         };
     }
@@ -314,9 +335,12 @@ pub fn start_upgrade(inner: &Arc<Inner>, version: String, restart: bool) -> Resu
     inner.broadcast_status();
 
     let inner_task = Arc::clone(inner);
-    tokio::spawn(async move {
-        run_upgrade_task(inner_task, version, restart, initial_state).await;
+    let scope = operation.scope().clone();
+    let handle = tokio::spawn(async move {
+        run_upgrade_task(inner_task, operation, version, restart, initial_state).await;
     });
+    // 退出收尾会取消本任务的取消域；abort 句柄必须在 spawn 后立即登记。
+    scope.register_task(&handle);
     Ok(())
 }
 
@@ -334,6 +358,7 @@ fn start_dsh_after_upgrade(inner: &Arc<Inner>) -> Result<Status, String> {
 
 async fn run_upgrade_task(
     inner: Arc<Inner>,
+    operation: ActiveOperation,
     version: String,
     restart: bool,
     initial_state: RunState,
@@ -348,11 +373,13 @@ async fn run_upgrade_task(
     if should_stop || initial_state == RunState::Stopping {
         if should_stop {
             inner.add_log("system", "升级前停止 dsh，避免 npm 覆盖文件时被占用…");
+            operation.update_detail(format!("正在停止 dsh，准备升级到 {}…", version));
         } else {
             inner.add_log(
                 "system",
                 "升级前等待 dsh 完成停止，避免 npm 覆盖文件时被占用…",
             );
+            operation.update_detail(format!("正在等待 dsh 停止，准备升级到 {}…", version));
         }
         let stop_status = inner.stop_process().await;
         if stop_status.state != RunState::Stopped {
@@ -364,10 +391,12 @@ async fn run_upgrade_task(
                 reason
             );
             inner.add_log("system", message.clone());
+            operation.update_detail(message.clone());
             {
                 let mut cache = inner.versions_cache.lock().unwrap();
                 *cache = None;
             }
+            drop(operation);
             set_upgrade(
                 &inner,
                 UpgradeStatus {
@@ -383,6 +412,7 @@ async fn run_upgrade_task(
         stopped_for_upgrade = should_stop;
     }
 
+    operation.update_detail(format!("正在安装 {}@{}…", DSH_PACKAGE, version));
     let npm = npm_program();
     let args = vec![
         "install".to_string(),
@@ -390,7 +420,8 @@ async fn run_upgrade_task(
         format!("{}@{}", DSH_PACKAGE, version),
     ];
     let inner_line = Arc::clone(&inner);
-    let outcome = run_streaming(&npm, &args, INSTALL_TIMEOUT, move |text, _is_err| {
+    let scope = operation.scope().clone();
+    let outcome = run_streaming_in_scope(&scope, &npm, &args, INSTALL_TIMEOUT, move |text, _is_err| {
         let cleaned = strip_ansi(text);
         let line = cleaned.trim_end();
         if !line.trim().is_empty() {
@@ -422,9 +453,11 @@ async fn run_upgrade_task(
 
     if ok {
         inner.add_log("system", message.clone());
+        operation.update_detail("正在刷新 dsh 版本信息…");
         inner.refresh_version().await;
         if restart && was_running && stopped_for_upgrade {
             inner.add_log("system", "升级完成，正在重启 dsh…");
+            operation.update_detail("正在重启 dsh…");
             match start_dsh_after_upgrade(&inner) {
                 Ok(_) => {}
                 Err(reason) => {
@@ -438,6 +471,7 @@ async fn run_upgrade_task(
         // 升级失败不能把原本运行中的 dsh 留在停止状态；包安装失败时旧版本仍在，恢复启动。
         if restart && was_running && stopped_for_upgrade {
             inner.add_log("system", "升级失败，正在恢复运行原版本 dsh…");
+            operation.update_detail("升级失败，正在恢复原版本 dsh…");
             match start_dsh_after_upgrade(&inner) {
                 Ok(_) => {
                     message.push_str("；已自动恢复运行原版本 dsh");
@@ -464,12 +498,19 @@ async fn run_upgrade_task(
         message: Some(message),
         finished_at: Some(now_rfc3339()),
     };
+    operation.update_detail(if ok { "升级完成" } else { "升级失败" });
+    // 先注销登记再提交终态：观察者看到 running=false 时，登记表必已为空。
+    // 任务本体此时已完成（仅剩状态提交）；随后 set_upgrade 广播终态。
+    drop(operation);
     set_upgrade(&inner, status);
 }
 
-/// 当前 upgrade 状态是否在运行（供测试/其它模块）。
+/// 是否已登记升级操作：唯一来源是协调器登记表，不读取旧 `running` 布尔。
+/// 仍短暂持有 `upgrade` 锁，延续与 start_upgrade/插件写检查的互斥协议：
+/// 插件写先登记再检查，start_upgrade 持锁登记，二者不会同时通过。
 pub fn is_upgrading(inner: &Arc<Inner>) -> bool {
-    inner.upgrade.lock().unwrap().running
+    let _serialize_admission = inner.upgrade.lock().unwrap();
+    inner.lifecycle.registry().is_upgrading()
 }
 
 #[cfg(test)]
@@ -592,5 +633,430 @@ mod tests {
         };
         let v2 = serde_json::to_value(&with_err).unwrap();
         assert_eq!(v2["error"], "x");
+    }
+    #[cfg(unix)]
+    mod registration_tests {
+        use super::*;
+        use crate::config::Config;
+        use crate::lifecycle::{ExitAdmission, ExitSource, LifecyclePhase};
+        use crate::operations::OperationKind;
+        use std::ffi::OsString;
+        use std::os::unix::fs::PermissionsExt;
+        use std::path::{Path, PathBuf};
+        use std::sync::Mutex;
+        use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+        static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+        const FAKE_NPM: &str = r#"#!/bin/sh
+if [ -n "$DSH_LAUNCHER_TEST_NPM_CALLS" ]; then
+  printf '%s\n' "$*" >> "$DSH_LAUNCHER_TEST_NPM_CALLS"
+fi
+if [ -n "$DSH_LAUNCHER_TEST_NPM_GATE" ]; then
+  while [ ! -e "$DSH_LAUNCHER_TEST_NPM_GATE" ]; do
+    sleep 0.05
+  done
+fi
+if [ "$DSH_LAUNCHER_TEST_NPM_FAIL" = "1" ]; then
+  echo "simulated npm install failure" >&2
+  exit 1
+fi
+if [ "$1" = "view" ]; then
+  printf '%s\n' '{"versions":["1.0.0","1.2.3"],"dist-tags":{"latest":"1.2.3"}}'
+fi
+exit 0
+"#;
+
+        const FAKE_DSH: &str = r#"#!/bin/sh
+if [ -n "$DSH_LAUNCHER_TEST_DSH_CALLS" ]; then
+  printf '%s\n' "$*" >> "$DSH_LAUNCHER_TEST_DSH_CALLS"
+fi
+if [ -n "$DSH_LAUNCHER_TEST_DSH_GATE" ]; then
+  while [ ! -e "$DSH_LAUNCHER_TEST_DSH_GATE" ]; do
+    sleep 0.05
+  done
+fi
+printf '%s\n' "1.2.3"
+exit 0
+"#;
+
+        struct TempDir(PathBuf);
+
+        impl TempDir {
+            fn new(name: &str) -> Self {
+                let nanos = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos();
+                let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("target")
+                    .join("test-tmp-upgrade")
+                    .join(format!("{name}-{}-{nanos}", std::process::id()));
+                let _ = std::fs::remove_dir_all(&path);
+                std::fs::create_dir_all(&path).unwrap();
+                Self(path)
+            }
+
+            fn join(&self, name: &str) -> PathBuf {
+                self.0.join(name)
+            }
+        }
+
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        struct EnvRestore {
+            key: &'static str,
+            previous: Option<OsString>,
+        }
+
+        impl EnvRestore {
+            fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
+                let previous = std::env::var_os(key);
+                // 测试模块内用 ENV_LOCK 串行所有会读写这些变量的用例。
+                unsafe { std::env::set_var(key, value) };
+                Self { key, previous }
+            }
+        }
+
+        impl Drop for EnvRestore {
+            fn drop(&mut self) {
+                unsafe {
+                    match self.previous.take() {
+                        Some(value) => std::env::set_var(self.key, value),
+                        None => std::env::remove_var(self.key),
+                    }
+                }
+            }
+        }
+
+        fn write_script(path: &Path, body: &str) {
+            std::fs::write(path, body).unwrap();
+            let mut permissions = std::fs::metadata(path).unwrap().permissions();
+            permissions.set_mode(0o755);
+            std::fs::set_permissions(path, permissions).unwrap();
+        }
+
+        fn install_fakes(temp: &TempDir) -> (PathBuf, PathBuf) {
+            let npm = temp.join("fake-npm.sh");
+            let dsh = temp.join("fake-dsh.sh");
+            write_script(&npm, FAKE_NPM);
+            write_script(&dsh, FAKE_DSH);
+            (npm, dsh)
+        }
+
+        fn make_inner(temp: &TempDir, dsh: &Path) -> Arc<Inner> {
+            let mut config = Config::default();
+            config.dsh_path = Some(dsh.to_string_lossy().into_owned());
+            Inner::new(temp.join("config.json"), config, 0, None)
+        }
+
+        async fn wait_until<F: FnMut() -> bool>(mut predicate: F, label: &str) {
+            for _ in 0..400 {
+                if predicate() {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            panic!("等待超时：{label}");
+        }
+
+        async fn wait_for_content(path: &Path, needle: &str) {
+            let label = format!("文件 {} 包含 {needle:?}", path.display());
+            wait_until(
+                || {
+                    std::fs::read_to_string(path)
+                        .map(|text| text.contains(needle))
+                        .unwrap_or(false)
+                },
+                &label,
+            )
+            .await;
+        }
+
+        async fn wait_terminal(inner: &Arc<Inner>) {
+            wait_until(
+                || !is_upgrading(inner) && !inner.upgrade_status().running,
+                "升级任务进入终态",
+            )
+            .await;
+        }
+
+        #[tokio::test]
+        async fn upgrade_registration_visible_detail_progress_then_removed_on_success() {
+            let _serial = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let temp = TempDir::new("success");
+            let (npm, dsh) = install_fakes(&temp);
+            let calls = temp.join("npm.calls");
+            let dsh_calls = temp.join("dsh.calls");
+            let npm_gate = temp.join("npm.gate");
+            let dsh_gate = temp.join("dsh.gate");
+            let _npm_env = EnvRestore::set("DSH_LAUNCHER_NPM", &npm);
+            let _calls_env = EnvRestore::set("DSH_LAUNCHER_TEST_NPM_CALLS", &calls);
+            let _gate_env = EnvRestore::set("DSH_LAUNCHER_TEST_NPM_GATE", &npm_gate);
+            let _fail_env = EnvRestore::set("DSH_LAUNCHER_TEST_NPM_FAIL", "");
+            let _dsh_calls_env = EnvRestore::set("DSH_LAUNCHER_TEST_DSH_CALLS", &dsh_calls);
+            let _dsh_gate_env = EnvRestore::set("DSH_LAUNCHER_TEST_DSH_GATE", &dsh_gate);
+            let inner = make_inner(&temp, &dsh);
+
+            start_upgrade(&inner, "1.2.3".to_string(), false).expect("首次升级应获准登记");
+            let snap = inner.lifecycle.registry().snapshot();
+            assert_eq!(snap.len(), 1, "一次升级只登记一条：{snap:?}");
+            assert_eq!(snap[0].kind, OperationKind::Upgrade);
+            assert_eq!(snap[0].title, "升级 dsh");
+            assert_eq!(snap[0].detail, "正在安装 @deepseek-ai/dsh@1.2.3…");
+            assert_eq!(snap[0].completed, None);
+            assert_eq!(snap[0].total, None);
+            assert!(is_upgrading(&inner));
+            assert!(inner.upgrade_status().running);
+            assert!(inner.status().upgrading);
+
+            // 退出守卫与窗口状态共用同一条登记；取消守卫不应取消在途升级。
+            let admission = inner.try_admit_exit(ExitSource::Tray);
+            assert!(admission.created(), "有升级操作时应新建等待确认守卫");
+            let guard_id = admission.guard_id().expect("应有 guard id").to_string();
+            let lifecycle = inner.lifecycle.snapshot();
+            let guard = lifecycle.exit_guard.expect("守卫视图应存在");
+            assert_eq!(guard.id, guard_id);
+            assert_eq!(guard.operations, snap, "守卫引用登记表中的同一条升级操作");
+            inner.cancel_guard(&guard_id).expect("取消守卫");
+            assert_eq!(
+                inner.lifecycle.registry().snapshot(),
+                snap,
+                "取消守卫不取消在途升级"
+            );
+            assert!(inner.lifecycle.snapshot().exit_guard.is_none());
+
+            wait_for_content(&calls, "install -g @deepseek-ai/dsh@1.2.3").await;
+            assert_eq!(
+                inner.lifecycle.registry().snapshot()[0].detail,
+                "正在安装 @deepseek-ai/dsh@1.2.3…"
+            );
+            std::fs::write(&npm_gate, "go").unwrap();
+            wait_for_content(&dsh_calls, "--version").await;
+            assert_eq!(
+                inner.lifecycle.registry().snapshot()[0].detail,
+                "正在刷新 dsh 版本信息…",
+                "刷新版本阶段应更新同一条登记的 detail"
+            );
+
+            std::fs::write(&dsh_gate, "go").unwrap();
+            wait_terminal(&inner).await;
+            let status = inner.upgrade_status();
+            assert_eq!(status.phase, "done");
+            assert!(!status.running);
+            assert_eq!(status.target.as_deref(), Some("1.2.3"));
+            assert!(
+                status
+                    .message
+                    .as_deref()
+                    .is_some_and(|message| message.contains("升级成功")),
+                "message={:?}",
+                status.message
+            );
+            assert!(
+                inner.lifecycle.registry().is_empty(),
+                "成功终态后登记必须为空"
+            );
+            assert!(!is_upgrading(&inner));
+            assert!(!inner.status().upgrading);
+        }
+
+        #[tokio::test]
+        async fn failed_upgrade_removes_registration_and_reports_error() {
+            let _serial = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let temp = TempDir::new("failure");
+            let (npm, dsh) = install_fakes(&temp);
+            let calls = temp.join("npm.calls");
+            let gate = temp.join("npm.gate");
+            let _npm_env = EnvRestore::set("DSH_LAUNCHER_NPM", &npm);
+            let _calls_env = EnvRestore::set("DSH_LAUNCHER_TEST_NPM_CALLS", &calls);
+            let _gate_env = EnvRestore::set("DSH_LAUNCHER_TEST_NPM_GATE", &gate);
+            let _fail_env = EnvRestore::set("DSH_LAUNCHER_TEST_NPM_FAIL", "1");
+            let _dsh_gate_env = EnvRestore::set("DSH_LAUNCHER_TEST_DSH_GATE", "");
+            let inner = make_inner(&temp, &dsh);
+
+            start_upgrade(&inner, "1.2.3".to_string(), false).expect("升级应获准登记");
+            assert_eq!(inner.lifecycle.registry().len(), 1);
+            assert!(is_upgrading(&inner));
+            wait_for_content(&calls, "install -g @deepseek-ai/dsh@1.2.3").await;
+            std::fs::write(&gate, "go").unwrap();
+            wait_terminal(&inner).await;
+
+            let status = inner.upgrade_status();
+            assert_eq!(status.phase, "error");
+            assert!(!status.running);
+            assert!(
+                status
+                    .message
+                    .as_deref()
+                    .is_some_and(|message| message.contains("升级失败")
+                        && message.contains("simulated npm install failure")),
+                "message={:?}",
+                status.message
+            );
+            assert!(
+                inner.lifecycle.registry().is_empty(),
+                "失败终态后登记必须为空"
+            );
+            assert!(!is_upgrading(&inner));
+            assert!(!inner.status().upgrading);
+        }
+
+        #[tokio::test]
+        async fn start_upgrade_is_rejected_while_guard_pending_and_recovers_after_cancel() {
+            let _serial = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let temp = TempDir::new("guard-pending");
+            let (npm, dsh) = install_fakes(&temp);
+            let calls = temp.join("npm.calls");
+            let _npm_env = EnvRestore::set("DSH_LAUNCHER_NPM", &npm);
+            let _calls_env = EnvRestore::set("DSH_LAUNCHER_TEST_NPM_CALLS", &calls);
+            let _gate_env = EnvRestore::set("DSH_LAUNCHER_TEST_NPM_GATE", "");
+            let _fail_env = EnvRestore::set("DSH_LAUNCHER_TEST_NPM_FAIL", "");
+            let _dsh_gate_env = EnvRestore::set("DSH_LAUNCHER_TEST_DSH_GATE", "");
+            let inner = make_inner(&temp, &dsh);
+
+            let placeholder = inner
+                .begin_operation(NewOperation::plugin_write("占位插件写", "等待退出确认"))
+                .unwrap();
+            let admission = inner.try_admit_exit(ExitSource::Tray);
+            assert!(admission.created(), "有活动操作时应新建守卫");
+            let guard_id = admission.guard_id().expect("应有 guard id").to_string();
+            assert_eq!(
+                inner.lifecycle.snapshot().phase,
+                LifecyclePhase::GuardPending
+            );
+            let before_upgrade = inner.upgrade_status();
+            let before_ops = inner.lifecycle.registry().snapshot();
+            let before_state = inner.status().state;
+
+            let err = start_upgrade(&inner, "1.2.3".to_string(), false).unwrap_err();
+            assert_eq!(err.code, 409);
+            assert_eq!(err.message, "正在等待退出确认，暂时不能开始新操作");
+            assert_eq!(inner.upgrade_status(), before_upgrade, "拒绝不得改 upgrade 状态");
+            assert_eq!(
+                inner.lifecycle.registry().snapshot(),
+                before_ops,
+                "GuardPending 时登记表不得增加"
+            );
+            assert_eq!(inner.status().state, before_state, "拒绝不得改进程状态");
+            assert!(!calls.exists(), "拒绝的升级请求不得 spawn npm");
+
+            inner.cancel_guard(&guard_id).expect("取消守卫");
+            assert_eq!(
+                inner.lifecycle.registry().snapshot(),
+                before_ops,
+                "取消守卫不应取消占位操作"
+            );
+            drop(placeholder);
+            assert!(inner.lifecycle.registry().is_empty());
+
+            start_upgrade(&inner, "1.2.3".to_string(), false).expect("取消守卫后应允许升级");
+            wait_terminal(&inner).await;
+            assert_eq!(inner.upgrade_status().phase, "done");
+            assert!(inner.lifecycle.registry().is_empty());
+        }
+
+        #[tokio::test]
+        async fn start_upgrade_is_rejected_while_finalizing_and_recovers_after_abort() {
+            let _serial = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let temp = TempDir::new("finalizing");
+            let (npm, dsh) = install_fakes(&temp);
+            let calls = temp.join("npm.calls");
+            let _npm_env = EnvRestore::set("DSH_LAUNCHER_NPM", &npm);
+            let _calls_env = EnvRestore::set("DSH_LAUNCHER_TEST_NPM_CALLS", &calls);
+            let _gate_env = EnvRestore::set("DSH_LAUNCHER_TEST_NPM_GATE", "");
+            let _fail_env = EnvRestore::set("DSH_LAUNCHER_TEST_NPM_FAIL", "");
+            let _dsh_gate_env = EnvRestore::set("DSH_LAUNCHER_TEST_DSH_GATE", "");
+            let inner = make_inner(&temp, &dsh);
+
+            let admission = inner.try_admit_exit(ExitSource::Tray);
+            assert_eq!(admission, ExitAdmission::Finalizing);
+            assert_eq!(
+                inner.lifecycle.snapshot().phase,
+                LifecyclePhase::Finalizing
+            );
+            let before_upgrade = inner.upgrade_status();
+            assert!(inner.lifecycle.registry().is_empty());
+
+            let err = start_upgrade(&inner, "1.2.3".to_string(), false).unwrap_err();
+            assert_eq!(err.code, 409);
+            assert_eq!(err.message, "启动器正在退出，不能开始新操作");
+            assert_eq!(inner.upgrade_status(), before_upgrade, "拒绝不得改 upgrade 状态");
+            assert!(
+                inner.lifecycle.registry().is_empty(),
+                "Finalizing 时登记表必须仍为空"
+            );
+            assert!(!calls.exists(), "拒绝的升级请求不得 spawn npm");
+
+            inner.abort_finalizing().expect("中止收尾恢复 Normal");
+            start_upgrade(&inner, "1.2.3".to_string(), false).expect("中止收尾后应允许升级");
+            wait_terminal(&inner).await;
+            assert_eq!(inner.upgrade_status().phase, "done");
+            assert!(inner.lifecycle.registry().is_empty());
+        }
+
+        #[tokio::test]
+        async fn fetch_versions_read_only_is_not_registered() {
+            let _serial = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let temp = TempDir::new("read-only");
+            let (npm, dsh) = install_fakes(&temp);
+            let calls = temp.join("npm.calls");
+            let gate = temp.join("npm.gate");
+            let _npm_env = EnvRestore::set("DSH_LAUNCHER_NPM", &npm);
+            let _calls_env = EnvRestore::set("DSH_LAUNCHER_TEST_NPM_CALLS", &calls);
+            let _gate_env = EnvRestore::set("DSH_LAUNCHER_TEST_NPM_GATE", &gate);
+            let _fail_env = EnvRestore::set("DSH_LAUNCHER_TEST_NPM_FAIL", "");
+            let inner = make_inner(&temp, &dsh);
+
+            let inner_task = Arc::clone(&inner);
+            let handle = tokio::spawn(async move { fetch_versions(&inner_task, true).await });
+            wait_for_content(&calls, "view @deepseek-ai/dsh versions dist-tags --json").await;
+            assert!(
+                inner.lifecycle.registry().is_empty(),
+                "只读版本查询进行中不得登记"
+            );
+            assert!(!is_upgrading(&inner));
+            assert_eq!(inner.upgrade_status(), UpgradeStatus::default());
+            assert!(!inner.status().upgrading);
+
+            std::fs::write(&gate, "go").unwrap();
+            let response = handle.await.expect("fetch_versions task 不应 panic");
+            assert!(response.error.is_none(), "error={:?}", response.error);
+            assert!(response.versions.contains(&"1.2.3".to_string()));
+            assert_eq!(
+                response.tags.get("latest").map(String::as_str),
+                Some("1.2.3")
+            );
+            assert!(inner.lifecycle.registry().is_empty());
+            assert!(!is_upgrading(&inner));
+            assert_eq!(inner.upgrade_status(), UpgradeStatus::default());
+        }
+
+        #[tokio::test]
+        async fn is_upgrading_derives_from_registry_not_running_flag() {
+            let inner = Inner::new(
+                PathBuf::from("unused.json"),
+                Config::default(),
+                0,
+                None,
+            );
+            assert!(!is_upgrading(&inner));
+            let operation = inner
+                .begin_operation(NewOperation::upgrade("测试升级", "进行中"))
+                .unwrap();
+            assert!(inner.lifecycle.registry().is_upgrading());
+            assert!(!inner.upgrade.lock().unwrap().running);
+            assert!(
+                is_upgrading(&inner),
+                "登记表有升级时 is_upgrading 为 true，即使旧 running 仍为 false"
+            );
+            drop(operation);
+            assert!(!is_upgrading(&inner));
+            assert!(!inner.lifecycle.registry().is_upgrading());
+        }
     }
 }

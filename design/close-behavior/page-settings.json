@@ -1,0 +1,23 @@
+{
+  "screens": {
+    "settings.html": {
+      "original": {
+        "kind": "desktop",
+        "size": "1280x800"
+      }
+    },
+    "close-dialog.html": {
+      "original": {
+        "kind": "desktop",
+        "size": "1280x800"
+      }
+    },
+    "guard-dialog.html": {
+      "original": {
+        "kind": "desktop",
+        "size": "1280x800"
+      }
+    }
+  },
+  "format": "dsh-design-studio/page-settings@1"
+}

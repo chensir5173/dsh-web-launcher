@@ -1,18 +1,21 @@
 //! 本地 HTTP API、SSE 与静态资源托管（axum 0.8）。
 
 use crate::config::Config;
+use crate::hosttoken::HOST_TOKEN_HEADER;
+use crate::lifecycle::{CloseAction, CloseOutcome, ExitResponseOutcome, LifecycleError};
 use crate::open::OpenResult;
-use crate::process::{AppEvent, Inner, StartError, Status};
+use crate::process::{AppEvent, Inner, StartError, Status, WindowVisibility};
 use crate::upgrade::{self, VersionsResponse};
 use axum::body::Bytes;
 use axum::extract::{Query, State};
-use axum::http::{Method, StatusCode, Uri, header};
+use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use futures_core::Stream;
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::json;
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -30,6 +33,18 @@ mod embedded_web {
 
 /// 构造对外提供的 axum Router。
 pub fn build_router(inner: Arc<Inner>) -> Router {
+    build_router_with_external_link_opener(inner, Arc::new(crate::open::SystemExternalLinkOpener))
+}
+
+/// 测试可注入外部链接打开器，确保验收不会真的启动系统浏览器；生产入口仍是 build_router。
+pub fn build_router_with_external_link_opener(
+    inner: Arc<Inner>,
+    opener: Arc<dyn crate::open::ExternalLinkOpener>,
+) -> Router {
+    build_router_routes(inner).layer(Extension(opener))
+}
+
+fn build_router_routes(inner: Arc<Inner>) -> Router {
     let cors = CorsLayer::new()
         .allow_origin(Any)
         .allow_methods(Any)
@@ -37,10 +52,30 @@ pub fn build_router(inner: Arc<Inner>) -> Router {
     Router::new()
         .route("/api/health", get(health))
         .route("/api/status", get(get_status))
+        .route("/api/window/state", get(get_window_state))
+        .route("/api/window/close-response", post(post_window_close_response))
+        .route("/api/window/exit-response", post(post_window_exit_response))
+        .route("/api/window/show", post(post_window_show))
         .route("/api/start", post(post_start))
         .route("/api/stop", post(post_stop))
         .route("/api/restart", post(post_restart))
         .route("/api/config", get(get_config).put(put_config))
+        .route(
+            "/api/launcher-update",
+            get(crate::update::routes::get_launcher_update),
+        )
+        .route(
+            "/api/launcher-update/check",
+            post(crate::update::routes::post_launcher_update_check),
+        )
+        .route(
+            "/api/launcher-update/ignore",
+            post(crate::update::routes::post_launcher_update_ignore),
+        )
+        .route(
+            "/api/launcher-update/start",
+            post(crate::update::routes::post_launcher_update_start),
+        )
         .route("/api/command-preview", get(get_command_preview))
         .route("/api/local-ips", get(get_local_ips))
         .route("/api/logs", get(get_logs))
@@ -73,6 +108,7 @@ pub fn build_router(inner: Arc<Inner>) -> Router {
             post(crate::plugins::handle_install_batch),
         )
         .route("/api/open", post(post_open))
+        .route("/api/open-external", post(post_open_external_link))
         .layer(cors)
         .fallback(static_handler)
         .with_state(inner)
@@ -99,6 +135,137 @@ async fn get_status(State(inner): State<Arc<Inner>>) -> Json<Status> {
     Json(inner.status())
 }
 
+/// GET /api/window/state：仅接受宿主 WebView 携带的有效凭据；响应不含凭据本身。
+async fn get_window_state(
+    State(inner): State<Arc<Inner>>,
+    headers: HeaderMap,
+) -> Response {
+    if !host_authorized(&inner, &headers) {
+        return json_error(StatusCode::UNAUTHORIZED, "缺少或无效的宿主鉴权凭据");
+    }
+    Json(inner.window_state()).into_response()
+}
+
+fn host_authorized(inner: &Inner, headers: &HeaderMap) -> bool {
+    let mut values = headers.get_all(HOST_TOKEN_HEADER).iter();
+    let provided = values.next().and_then(|value| value.to_str().ok());
+    values.next().is_none() && inner.host_token().verify_header(provided)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WindowCloseResponseRequest {
+    prompt_id: String,
+    action: CloseAction,
+    remember: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WindowExitResponseRequest {
+    guard_id: String,
+    confirm: bool,
+}
+
+fn parse_window_request<T: DeserializeOwned>(body: &Bytes) -> Result<T, Response> {
+    serde_json::from_slice(body).map_err(|error| {
+        json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("请求字段无效：{error}"),
+        )
+    })
+}
+
+fn lifecycle_error(error: LifecycleError) -> Response {
+    let status = StatusCode::from_u16(error.http_status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    json_error(status, error.to_string())
+}
+
+/// POST /api/window/close-response：消费关闭弹框。最小化先落盘再隐藏；退出由协调器
+/// 在保存成功后才能进入 Finalizing/GuardPending。
+async fn post_window_close_response(
+    State(inner): State<Arc<Inner>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !host_authorized(&inner, &headers) {
+        return json_error(StatusCode::UNAUTHORIZED, "缺少或无效的宿主鉴权凭据");
+    }
+    let request: WindowCloseResponseRequest = match parse_window_request(&body) {
+        Ok(request) => request,
+        Err(response) => return response,
+    };
+    if request.prompt_id.trim().is_empty() {
+        return json_error(StatusCode::UNPROCESSABLE_ENTITY, "promptId 不能为空");
+    }
+    match inner.close_response(&request.prompt_id, request.action, request.remember) {
+        Ok(CloseOutcome::Cancelled) => Json(json!({ "ok": true, "outcome": "cancelled" })).into_response(),
+        Ok(CloseOutcome::Minimize { remembered }) => {
+            // 协调器已先完成 remember 的原子保存并清除 prompt；之后才请求隐藏。
+            inner.set_window_visibility(WindowVisibility::HiddenToTray);
+            Json(json!({ "ok": true, "outcome": "minimized", "remembered": remembered })).into_response()
+        }
+        Ok(CloseOutcome::Finalizing) => {
+            Json(json!({ "ok": true, "outcome": "finalizing" })).into_response()
+        }
+        Ok(CloseOutcome::GuardPending { guard_id }) => {
+            Json(json!({ "ok": true, "outcome": "guardPending", "guardId": guard_id })).into_response()
+        }
+        Ok(CloseOutcome::UpdateRestart { coalesced }) => {
+            // 更新已提交：旧关闭弹框动作只合流到专用 UpdateRestart，不隐藏窗口、
+            // 不启动普通退出收尾，也不写入 remembered quit。
+            Json(json!({ "ok": true, "outcome": "updateRestart", "coalesced": coalesced })).into_response()
+        }
+        Err(error) => lifecycle_error(error),
+    }
+}
+
+/// POST /api/window/exit-response：确认或取消退出守卫；rememberQuit 只在确认时落盘。
+async fn post_window_exit_response(
+    State(inner): State<Arc<Inner>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !host_authorized(&inner, &headers) {
+        return json_error(StatusCode::UNAUTHORIZED, "缺少或无效的宿主鉴权凭据");
+    }
+    let request: WindowExitResponseRequest = match parse_window_request(&body) {
+        Ok(request) => request,
+        Err(response) => return response,
+    };
+    if request.guard_id.trim().is_empty() {
+        return json_error(StatusCode::UNPROCESSABLE_ENTITY, "guardId 不能为空");
+    }
+    match inner.exit_response(&request.guard_id, request.confirm) {
+        Ok(ExitResponseOutcome::Cancelled) => {
+            Json(json!({ "ok": true, "outcome": "cancelled" })).into_response()
+        }
+        Ok(ExitResponseOutcome::Finalizing) => {
+            Json(json!({ "ok": true, "outcome": "finalizing" })).into_response()
+        }
+        Err(error) => lifecycle_error(error),
+    }
+}
+
+/// POST /api/window/show：无凭据的唤醒命令，只把已有主窗口恢复/前置为可见。
+/// 无主窗口模式不可伪造窗口能力，返回 409 window_unavailable。
+async fn post_window_show(State(inner): State<Arc<Inner>>) -> Response {
+    // 先投递显式宿主请求，再同步 HiddenToTray → Visible，避免两次 Show 命令。
+    // 已 Visible 时没有状态迁移，但显式请求仍能恢复系统最小化/被遮挡的窗口。
+    if !inner.request_host_show() {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "当前启动器没有可显示的主窗口",
+                "code": "window_unavailable"
+            })),
+        )
+            .into_response();
+    }
+    inner.set_window_visibility(WindowVisibility::Visible);
+    Json(json!({ "ok": true })).into_response()
+}
+
 async fn get_local_ips() -> Json<crate::netinfo::LocalIpsResponse> {
     match tokio::task::spawn_blocking(crate::netinfo::list_local_ips).await {
         Ok(res) => Json(res),
@@ -116,8 +283,11 @@ async fn post_start(State(inner): State<Arc<Inner>>) -> Response {
     }
 }
 
-async fn post_stop(State(inner): State<Arc<Inner>>) -> Json<Status> {
-    Json(inner.stop_process().await)
+async fn post_stop(State(inner): State<Arc<Inner>>) -> Response {
+    match inner.stop_process_request().await {
+        Ok(st) => Json(st).into_response(),
+        Err(e) => error_from(e),
+    }
 }
 
 async fn post_restart(State(inner): State<Arc<Inner>>) -> Response {
@@ -199,6 +369,14 @@ fn app_event_to_sse(ev: AppEvent) -> Event {
         AppEvent::Upgrade(u) => Event::default()
             .event("upgrade")
             .data(serde_json::to_string(&u).unwrap_or_else(|_| "{}".to_string())),
+        AppEvent::WindowState(state) => Event::default()
+            .event("window-state")
+            .data(serde_json::to_string(&state).unwrap_or_else(|_| "{}".to_string())),
+        // 宿主专用控制事件；events() 会过滤，绝不下发给浏览器。
+        AppEvent::HostShowRequested => Event::default().comment("host-only"),
+        AppEvent::LauncherUpdate => Event::default()
+            .event("launcher-update")
+            .data("{}"),
     }
 }
 
@@ -226,6 +404,7 @@ async fn events(
     tokio::spawn(async move {
         loop {
             match broadcast_rx.recv().await {
+                Ok(AppEvent::HostShowRequested) => continue,
                 Ok(ev) => {
                     if tx.send(ev).is_err() {
                         break;
@@ -412,6 +591,47 @@ async fn post_open(State(inner): State<Arc<Inner>>, body: Bytes) -> Response {
         inner.add_log("system", format!("打开窗口失败：{}", result.url));
     }
     Json(result).into_response()
+}
+
+const MAX_OPEN_EXTERNAL_REQUEST_BYTES: usize = 8 * 1024;
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OpenExternalRequest {
+    url: String,
+}
+
+/// POST /api/open-external：发布说明中的外链只允许明确点击后交给系统默认浏览器。
+/// 必须带主 WebView 宿主凭据；服务端再次校验 URL，不信任前端或远端说明提供的地址。
+async fn post_open_external_link(
+    State(inner): State<Arc<Inner>>,
+    Extension(opener): Extension<Arc<dyn crate::open::ExternalLinkOpener>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !host_authorized(&inner, &headers) {
+        return json_error(StatusCode::UNAUTHORIZED, "需要启动器主界面凭据");
+    }
+    if body.len() > MAX_OPEN_EXTERNAL_REQUEST_BYTES {
+        return json_error(StatusCode::PAYLOAD_TOO_LARGE, "外部链接请求体过大");
+    }
+    let request: OpenExternalRequest = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(_) => return json_error(StatusCode::UNPROCESSABLE_ENTITY, "请求字段无效"),
+    };
+    let url = match crate::open::validate_external_url(&request.url) {
+        Ok(url) => url,
+        Err(message) => return json_error(StatusCode::UNPROCESSABLE_ENTITY, message),
+    };
+    let opened = tokio::task::spawn_blocking(move || opener.open_external(&url)).await;
+    match opened {
+        Ok(Ok(())) => Json(json!({ "ok": true })).into_response(),
+        Ok(Err(message)) => json_error(
+            StatusCode::BAD_GATEWAY,
+            format!("无法打开外部浏览器：{}", message),
+        ),
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "打开外部链接的任务异常退出"),
+    }
 }
 
 /// 查找可用于覆盖内嵌前端的外部 web/dist（含 index.html）。
@@ -853,5 +1073,47 @@ mod tests {
         // 嵌入表包含入口文件
         assert!(embedded_asset("index.html").is_some());
         assert!(embedded_asset("does-not-exist").is_none());
+    }
+
+    #[tokio::test]
+    async fn window_show_emits_explicit_host_request_even_when_already_visible() {
+        let inner = Arc::new(Inner::new(
+            PathBuf::from("unused-host-show-api.json"),
+            Config::default(),
+            0,
+            None,
+        ));
+        let mut rx = inner.events.subscribe();
+
+        // 已 Visible：无 WindowState 广播，但每次 POST 都显式请求宿主恢复/前置。
+        let before = inner.window_state();
+        let resp = post_window_show(State(Arc::clone(&inner))).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(matches!(rx.try_recv().unwrap(), AppEvent::HostShowRequested));
+        assert_eq!(inner.window_state(), before);
+        let resp = post_window_show(State(Arc::clone(&inner))).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(matches!(rx.try_recv().unwrap(), AppEvent::HostShowRequested));
+
+        // HiddenToTray：先收到显式 Show 请求，再收到 Visible 的状态快照。
+        inner.set_window_visibility(WindowVisibility::HiddenToTray);
+        while rx.try_recv().is_ok() {}
+        let resp = post_window_show(State(Arc::clone(&inner))).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(matches!(rx.try_recv().unwrap(), AppEvent::HostShowRequested));
+        match rx.try_recv().unwrap() {
+            AppEvent::WindowState(state) => {
+                assert_eq!(state.visibility, WindowVisibility::Visible)
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+        assert!(rx.try_recv().is_err());
+
+        // Unavailable：409 且不投递显示请求。
+        inner.set_window_visibility(WindowVisibility::Unavailable);
+        while rx.try_recv().is_ok() {}
+        let resp = post_window_show(State(Arc::clone(&inner))).await;
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        assert!(rx.try_recv().is_err());
     }
 }

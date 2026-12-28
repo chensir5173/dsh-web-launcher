@@ -5,6 +5,7 @@ import { LauncherProvider } from './state/LauncherContext'
 import './styles/tokens.css'
 import './styles/app.css'
 import './styles/pages.css'
+import './styles/close-behavior.css'
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

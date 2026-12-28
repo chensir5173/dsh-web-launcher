@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="zh-CN" data-state="downloading">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="dsh-states" content="downloading:下载中, verifying:校验并准备交接, fallback:安装位置不可写, rollback-replace:替换失败已回滚, rollback-start:新版首次启动失败已回滚, aborted:交接准备失败更新中止, success:更新成功">
+  <meta name="dsh-design" content="desktop">
+  <title>更新进度与结果 · DSH Web Launcher</title>
+  <link rel="stylesheet" href="tokens.css">
+  <link rel="stylesheet" href="app.css">
+  <link rel="stylesheet" href="update.css">
+</head>
+<body class="dialog-page">
+<iframe class="dialog-bg" src="upgrade.html?state=available" title="" tabindex="-1" aria-hidden="true"></iframe>
+<div class="dialog-scrim">
+  <section class="dialog progress-dialog" role="dialog" aria-modal="true" aria-labelledby="pg-title">
+    <header class="dlg-head">
+      <span class="dlg-mark is-progress"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-download-outline"></use></svg></span>
+      <span class="dlg-mark is-result ok"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-check-outline"></use></svg></span>
+      <span class="dlg-mark is-result warn"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-alert-triangle-outline"></use></svg></span>
+      <span class="dlg-mark is-result err"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-alert-triangle-outline"></use></svg></span>
+      <div class="dlg-heading">
+        <h2 id="pg-title">
+          <span class="dlg-title dt-downloading">正在下载更新</span>
+          <span class="dlg-title dt-verifying">正在校验并准备交接</span>
+          <span class="dlg-title dt-fallback">已下载新版本，无法自动替换</span>
+          <span class="dlg-title dt-rollback-replace">替换失败，已保留当前版本</span>
+          <span class="dlg-title dt-rollback-start">新版本未能启动，已自动回滚</span>
+          <span class="dlg-title dt-aborted">更新已中止，dsh 继续运行</span>
+          <span class="dlg-title dt-success">启动器已更新到 v0.4.0</span>
+        </h2>
+        <p class="dlg-sub ds-downloading">DSH Web Launcher v0.4.0 · macOS（Apple 芯片） · 安装包 18.6 MB</p>
+        <p class="dlg-sub ds-verifying">更新包已下载完成；校验通过并准备好交接后，才会替换当前启动器 v0.3.1。</p>
+        <p class="dlg-sub ds-fallback">当前安装位置不可写，本次未请求管理员权限。</p>
+        <p class="dlg-sub ds-rollback-replace">替换安装文件时出错，上一版本 v0.3.1 已被保留。</p>
+        <p class="dlg-sub ds-rollback-start">v0.4.0 首次启动未通过健康检查，已自动恢复并重新启动 v0.3.1。</p>
+        <p class="dlg-sub ds-aborted">无法准备好 dsh 的交接，更新已在替换启动器之前停止。</p>
+        <p class="dlg-sub ds-success">新版已启动并接管正在运行的 dsh，配置与设置全部保留。</p>
+      </div>
+    </header>
+
+    <!-- 进行中：下载与校验 -->
+    <div class="progress-view">
+      <div class="pg-v pg-v-download">
+        <div class="pg-lead"><span class="pg-label">下载更新包</span><span class="pg-percent">64<small>%</small></span></div>
+        <div class="progress-track" role="progressbar" aria-label="下载更新包" aria-valuemin="0" aria-valuemax="100" aria-valuenow="64"><div class="progress-fill p64"></div></div>
+        <div class="pg-meta"><span class="mono">11.8 / 18.6 MB</span><span class="eta">约 2.4 MB/s · 剩余约 3 秒</span></div>
+        <div class="pg-steps">
+          <div class="pg-step active"><span class="pg-ico"><span class="spin"></span></span><span class="t">下载更新包</span><span class="pg-sub">进行中</span></div>
+          <div class="pg-step"><span class="pg-ico">2</span><span class="t">校验 SHA-256 与文件大小</span></div>
+          <div class="pg-step"><span class="pg-ico">3</span><span class="t">替换启动器并交接 dsh</span></div>
+        </div>
+        <div class="handoff-note">
+          <svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-server-outline"></use></svg>
+          <div class="handoff-copy"><b>dsh 保持运行</b><p>下载与校验不会停止正在运行的 dsh；更新完成后由新版启动器接管，配置保持原样。</p></div>
+        </div>
+      </div>
+
+      <div class="pg-v pg-v-verify">
+        <div class="pg-lead"><span class="pg-label">更新包已下载完成</span><span class="pg-percent" aria-label="正在校验">100<small>%</small></span></div>
+        <div class="progress-track" role="progressbar" aria-label="下载更新包" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100"><div class="progress-fill p100"></div></div>
+        <div class="pg-meta"><span class="mono">18.6 MB · 下载完成</span><span class="eta">正在校验并核对更新清单…</span></div>
+        <div class="pg-steps">
+          <div class="pg-step done"><span class="pg-ico"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-check-outline"></use></svg></span><span class="t">下载更新包</span><span class="pg-sub">已完成</span></div>
+          <div class="pg-step active"><span class="pg-ico"><span class="spin"></span></span><span class="t">校验 SHA-256 与文件大小</span><span class="pg-sub">校验中</span></div>
+          <div class="pg-step"><span class="pg-ico">3</span><span class="t">准备 dsh 交接并替换启动器</span></div>
+        </div>
+        <div class="handoff-note">
+          <svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-link-outline"></use></svg>
+          <div class="handoff-copy"><b>正在准备 dsh 交接</b><p>校验失败或无法准备交接时，本次更新会直接中止，不替换当前启动器，也不会停止 dsh。</p></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 结果：不可写、回滚、中止、成功 -->
+    <div class="result-view rs-fallback">
+      <p class="result-copy">当前启动器的安装目录不可写，无法在原地替换升级。为避免请求管理员权限，本次只把新包下载并校验到下载目录；<b>当前 v0.3.1 与正在运行的 dsh 均未受影响。</b></p>
+      <div class="result-box">
+        <div class="rb-left">
+          <svg class="ic rb-ic" aria-hidden="true"><use href="icons.svg#ic-tabler-folder-outline"></use></svg>
+          <div class="rb-copy"><div class="rb-k">更新包与校验清单的位置</div><div class="rb-v">~/Downloads</div></div>
+        </div>
+        <span class="rb-tag"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-check-outline"></use></svg>已校验</span>
+      </div>
+      <p class="result-note">请打开下载文件夹手动安装或替换。若准备手动替换，请先按你的设置正常退出启动器；dsh 是否随退出停止仍由「退出时保留 dsh」决定。</p>
+    </div>
+
+    <div class="result-view rs-rollback-replace">
+      <p class="result-copy">替换安装文件时失败，新版未安装完成。上一版本 v0.3.1 已被保留并可继续使用，<b>正在运行的 dsh 没有被停止或重启。</b></p>
+      <div class="result-list">
+        <div class="result-row warn"><svg class="ic rr-ic" aria-hidden="true"><use href="icons.svg#ic-tabler-alert-triangle-outline"></use></svg><span>替换结果</span><span class="rr-val">写入失败，已回到上一版</span></div>
+        <div class="result-row ok"><svg class="ic rr-ic" aria-hidden="true"><use href="icons.svg#ic-tabler-check-outline"></use></svg><span>当前启动器</span><span class="rr-val">v0.3.1 · 可继续使用</span></div>
+        <div class="result-row ok"><svg class="ic rr-ic" aria-hidden="true"><use href="icons.svg#ic-tabler-check-outline"></use></svg><span>dsh 服务</span><span class="rr-val txt">保持运行，未重启</span></div>
+      </div>
+      <p class="result-note">可能原因：启动器文件被占用，或安装目录写入失败。排除后可在「版本与升级」中重新发起更新，失败详情已写入运行日志。</p>
+    </div>
+
+    <div class="result-view rs-rollback-start">
+      <p class="result-copy">新版 v0.4.0 首次启动时未在限定时间内通过健康检查（启动器版本与本地 API 响应）。系统已自动恢复并重新启动上一版 v0.3.1，<b>dsh 保持运行并由恢复后的启动器接管。</b></p>
+      <div class="result-list">
+        <div class="result-row warn"><svg class="ic rr-ic" aria-hidden="true"><use href="icons.svg#ic-tabler-alert-triangle-outline"></use></svg><span>首次启动健康检查</span><span class="rr-val txt">未通过：本地 API 无响应</span></div>
+        <div class="result-row ok"><svg class="ic rr-ic" aria-hidden="true"><use href="icons.svg#ic-tabler-check-outline"></use></svg><span>自动回滚</span><span class="rr-val">已恢复 v0.3.1 并重启</span></div>
+        <div class="result-row ok"><svg class="ic rr-ic" aria-hidden="true"><use href="icons.svg#ic-tabler-check-outline"></use></svg><span>dsh 服务</span><span class="rr-val txt">保持运行，已重新接管</span></div>
+      </div>
+      <p class="result-note">诊断信息已写入运行日志。自动回滚只覆盖启动阶段；若新版成功启动后再遇到运行异常，需要手动恢复保留的上一版。</p>
+    </div>
+
+    <div class="result-view rs-aborted">
+      <p class="result-copy">启动器未能为运行中的 dsh 准备好可验证的交接，因此本次更新在替换 v0.3.1 之前停止。<b>当前启动器与 dsh 均未被改动。</b></p>
+      <div class="result-box">
+        <div class="rb-left">
+          <svg class="ic rb-ic" aria-hidden="true"><use href="icons.svg#ic-tabler-server-outline"></use></svg>
+          <div class="rb-copy"><div class="rb-k">当前状态</div><div class="rb-v">启动器 v0.3.1 · dsh 保持运行</div></div>
+        </div>
+        <span class="rb-tag"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-check-outline"></use></svg>未替换</span>
+      </div>
+      <p class="result-note">dsh 没有被停止或重启，启动与关闭设置也没有改动。请稍后重试；若问题持续，可查看运行日志中的交接准备错误。</p>
+    </div>
+
+    <div class="result-view rs-success">
+      <p class="result-copy">新版启动器 v0.4.0 已启动并完成接管。<b>正在运行的 dsh 未被重启，配置和启动设置全部保留。</b></p>
+      <div class="result-list">
+        <div class="result-row ok"><svg class="ic rr-ic" aria-hidden="true"><use href="icons.svg#ic-tabler-check-outline"></use></svg><span>启动器</span><span class="rr-val">v0.4.0 · 已启动</span></div>
+        <div class="result-row ok"><svg class="ic rr-ic" aria-hidden="true"><use href="icons.svg#ic-tabler-check-outline"></use></svg><span>dsh 服务</span><span class="rr-val txt">保持运行，由新版启动器接管</span></div>
+        <div class="result-row ok"><svg class="ic rr-ic" aria-hidden="true"><use href="icons.svg#ic-tabler-check-outline"></use></svg><span>配置</span><span class="rr-val txt">全部保留</span></div>
+      </div>
+      <p class="result-note">上一版 v0.3.1 已保留用于回退。如果新版启动成功后在运行中出现问题，可以手动恢复上一版。</p>
+    </div>
+
+    <!-- 底部操作 -->
+    <footer class="dlg-foot" data-progress-only>
+      <span class="result-note">请保持启动器打开，更新完成后会自动重启。</span>
+      <div class="dlg-actions"><button type="button" class="dlg-btn primary" disabled>更新进行中</button></div>
+    </footer>
+    <footer class="dlg-foot ft-fallback" data-result-only>
+      <div class="dlg-actions">
+        <a class="dlg-btn" href="upgrade.html?state=available">关闭</a>
+        <button type="button" class="dlg-btn primary"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-folder-outline"></use></svg>打开下载文件夹</button>
+      </div>
+    </footer>
+    <footer class="dlg-foot ft-rollback-replace" data-result-only>
+      <div class="dlg-actions">
+        <button type="button" class="dlg-btn">查看运行日志</button>
+        <a class="dlg-btn primary" href="upgrade.html?state=available">继续使用 v0.3.1</a>
+      </div>
+    </footer>
+    <footer class="dlg-foot ft-rollback-start" data-result-only>
+      <div class="dlg-actions">
+        <button type="button" class="dlg-btn">查看诊断日志</button>
+        <a class="dlg-btn primary" href="upgrade.html?state=available">继续使用 v0.3.1</a>
+      </div>
+    </footer>
+    <footer class="dlg-foot ft-aborted" data-result-only>
+      <div class="dlg-actions">
+        <a class="dlg-btn" href="upgrade.html?state=available">稍后</a>
+        <a class="dlg-btn primary" href="update-progress.html?state=downloading">重试更新</a>
+      </div>
+    </footer>
+    <footer class="dlg-foot ft-success" data-result-only>
+      <div class="dlg-actions">
+        <a class="dlg-btn primary" href="upgrade.html?state=latest">完成</a>
+      </div>
+    </footer>
+  </section>
+</div>
+</body>
+</html>

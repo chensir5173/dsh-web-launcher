@@ -8,6 +8,14 @@ use std::path::{Path, PathBuf};
 /// Windows CREATE_NO_WINDOW 进程创建标志。
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// Windows CREATE_NEW_PROCESS_GROUP 进程创建标志：dsh 使用独立控制台组。
+pub const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+
+#[cfg(unix)]
+unsafe extern "C" {
+    fn setsid() -> i32;
+}
+
 /// GET /api/command-preview 的返回结构。
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -247,6 +255,37 @@ pub fn apply_std_launch(cmd: &mut std::process::Command, spec: &LaunchSpec) {
     cmd.args(&spec.args);
 }
 
+/// 仅给 dsh 主进程及其子任务树加运行隔离：POSIX 在 exec 前 `setsid`
+/// 建立独立会话/进程组；Windows 使用 `CREATE_NEW_PROCESS_GROUP`（与
+/// `CREATE_NO_WINDOW` 组合）。不要把本函数复用到 runner/插件的普通命令。
+/// `setsid` 失败会阻止 spawn，错误沿 `Command::spawn` 返回给调用方。
+pub fn apply_dsh_process_isolation(cmd: &mut std::process::Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: pre_exec 在 fork 后、exec 前运行；setsid 是 async-signal-safe 的
+        // 系统调用，闭包不分配内存，也不修改共享状态。
+        unsafe {
+            cmd.pre_exec(|| {
+                if setsid() == -1 {
+                    Err(std::io::Error::last_os_error())
+                } else {
+                    Ok(())
+                }
+            });
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
+    }
+    #[cfg(all(not(unix), not(windows)))]
+    {
+        let _ = cmd;
+    }
+}
+
 /// 当前配置对应的命令预览（不执行）。
 pub fn command_preview(cfg: &Config) -> CommandPreview {
     let program = resolve_dsh(cfg);
@@ -310,6 +349,7 @@ mod tests {
             open_window_on_launch: true,
             window_mode: "app".into(),
             log_buffer_size: 5000,
+            ..Default::default()
         }
     }
 

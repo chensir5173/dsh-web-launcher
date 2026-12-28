@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="dsh-design" content="desktop windows">
+<title>退出确认 · DSH Web Launcher</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="close.css">
+</head>
+<body class="dialog-page">
+  <iframe class="dialog-bg" src="_upgrade-bg.html" title="背景：版本与升级" aria-hidden="true" tabindex="-1"></iframe>
+  <div class="dialog-scrim">
+    <section class="dialog" role="dialog" aria-modal="true" aria-labelledby="guard-title" aria-describedby="guard-desc">
+      <div class="dlg-head">
+        <div class="dlg-mark warn" aria-hidden="true"><svg class="ic"><use href="icons.svg#ic-tabler-alert-triangle-outline"></use></svg></div>
+        <div class="dlg-heading">
+          <h2 id="guard-title">操作仍在进行，要退出吗？</h2>
+          <p id="guard-desc">检测到以下操作尚未完成，退出启动器前请再确认一次。</p>
+        </div>
+      </div>
+
+      <div class="guard-ops" role="group" aria-label="进行中的操作">
+        <div class="guard-ops-head">
+          <span class="guard-ops-title"><i class="live-dot" aria-hidden="true"></i>进行中的操作</span>
+          <span class="guard-ops-count">2 项</span>
+        </div>
+        <div class="op-row">
+          <span class="op-ic" aria-hidden="true"><svg class="ic"><use href="icons.svg#ic-tabler-upload-outline"></use></svg></span>
+          <div class="op-txt">
+            <div class="op-title">正在升级 dsh<span class="ver">0.2.2-rc.5 → 0.3.0-rc.2</span></div>
+            <div class="op-desc">正在安装 @deepseek-ai/dsh@0.3.0-rc.2</div>
+          </div>
+          <span class="op-state"><i class="spinner" aria-hidden="true"></i>升级中</span>
+        </div>
+        <div class="op-row">
+          <span class="op-ic calm" aria-hidden="true"><svg class="ic"><use href="icons.svg#ic-tabler-refresh-outline"></use></svg></span>
+          <div class="op-txt">
+            <div class="op-title">正在批量升级所选插件</div>
+            <div class="op-desc">5 个插件，含 dshmarket、dsh-ops 等</div>
+          </div>
+          <span class="op-state"><i class="spinner" aria-hidden="true"></i>进行中</span>
+        </div>
+      </div>
+
+      <!-- keepDshOnExit = true 时给 .exit-impact 加 .keep，图标保持 alert-triangle；主文案改为：已开启退出时保留 dsh，<b>以上操作会继续在后台运行</b>。副文案改为：当前设置：退出时保留 dsh。 -->
+      <div class="exit-impact" role="note" aria-label="退出对进行中操作的影响">
+        <svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-alert-triangle-outline"></use></svg>
+        <div class="exit-impact-copy">
+          <span class="exit-impact-main">退出后 <b>dsh 将被停止</b>，以上操作会被中断，之后需要重新发起。</span>
+          <span class="exit-impact-sub">当前设置：退出时停止 dsh · 可在「启动设置 → 窗口与退出」中修改</span>
+        </div>
+      </div>
+
+      <div class="dlg-foot">
+        <button type="button" class="dlg-btn danger-ghost" data-action="force-quit">仍要退出</button>
+        <button type="button" class="dlg-btn primary" data-action="cancel">取消 <kbd aria-hidden="true">Esc</kbd></button>
+      </div>
+    </section>
+  </div>
+</body>
+</html>

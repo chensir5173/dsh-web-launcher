@@ -1,0 +1,13 @@
+/* DSH Web Launcher · 设计变量（方向 A 专业科技 · 冷灰蓝浅色） */
+:root{
+  --bg:#F5F7FB; --surface:#FFFFFF; --surface-2:#F8FAFD;
+  --text:#0F172A; --muted:#55657D; --line:#E2E8F0; --line-strong:#CBD5E1; --line-soft:#EEF1F6;
+  --primary:#2457F5; --primary-ink:#FFFFFF; --primary-soft:#E8EEFE;
+  --teal:#0F8F8E; --teal-soft:#E1F4F3; --success:#0B6E6D;
+  --danger:#C0392B; --danger-border:#E7C4BE; --warn:#B45309;
+  --radius:8px; --radius-lg:10px;
+  --font:"Segoe UI Variable","Segoe UI","Microsoft YaHei UI","Microsoft YaHei",sans-serif;
+  --mono:"Cascadia Mono","Consolas","SF Mono",monospace;
+  --shadow:0 1px 2px rgba(15,23,42,.05),0 4px 12px rgba(15,23,42,.04);
+  --dur-fast:120ms; --dur:200ms; --ease:cubic-bezier(.22,1,.36,1);
+}

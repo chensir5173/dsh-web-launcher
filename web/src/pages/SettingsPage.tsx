@@ -1,13 +1,17 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react'
 import { useLauncher } from '../state/LauncherContext'
 import { getLocalIps } from '../lib/api'
-import type { Config, LocalIp, LocalIpsResponse, WindowMode } from '../lib/types'
+import type { CloseWindowAction, Config, LocalIp, LocalIpsResponse, WindowMode } from '../lib/types'
 import { DEFAULT_CONFIG } from '../lib/defaults'
 import { WINDOW_MODE_LABELS } from '../lib/format'
 import { buildPreviewCommand, quoteArg } from '../lib/commandPreview'
 import { copyText, errorMessage } from '../lib/utils'
 import { Icon } from '../components/Icon'
 import { Switch } from '../components/Switch'
+import {
+  autoCheckLauncherUpdatesDefault,
+  autoCheckLauncherUpdatesPatch,
+} from '../lib/launcherUpdateForm'
 
 interface SettingsForm {
   profile: string
@@ -23,6 +27,9 @@ interface SettingsForm {
   openWindowOnLaunch: boolean
   noOpen: boolean
   windowMode: WindowMode
+  closeWindowAction: CloseWindowAction
+  keepDshOnExit: boolean
+  autoCheckLauncherUpdates: boolean
   logBufferSize: string
 }
 
@@ -49,8 +56,26 @@ function toForm(cfg: Config): SettingsForm {
     openWindowOnLaunch: cfg.openWindowOnLaunch,
     noOpen: cfg.noOpen,
     windowMode: cfg.windowMode === 'browser' ? 'browser' : 'app',
+    closeWindowAction:
+      cfg.closeWindowAction === 'minimize' || cfg.closeWindowAction === 'quit'
+        ? cfg.closeWindowAction
+        : 'ask',
+    keepDshOnExit: cfg.keepDshOnExit === true,
+    autoCheckLauncherUpdates: cfg.autoCheckLauncherUpdates !== false,
     logBufferSize: String(cfg.logBufferSize),
   }
+}
+
+const CLOSE_WINDOW_ACTION_OPTIONS: { value: CloseWindowAction; label: string }[] = [
+  { value: 'ask', label: '每次询问' },
+  { value: 'minimize', label: '最小化到托盘' },
+  { value: 'quit', label: '直接退出' },
+]
+
+const CLOSE_WINDOW_ACTION_HINTS: Record<CloseWindowAction, string> = {
+  ask: '弹框选择最小化或退出，可勾选「不再询问」',
+  minimize: '关闭主窗口时隐藏到托盘，启动器与 dsh 继续在后台运行',
+  quit: '关闭主窗口时直接退出启动器；有进行中的操作会先确认',
 }
 
 function splitArgs(raw: string): string[] {
@@ -110,6 +135,9 @@ function toConfig(form: SettingsForm): Config {
     autoStart: form.autoStart,
     openWindowOnLaunch: form.openWindowOnLaunch,
     windowMode: form.windowMode,
+    closeWindowAction: form.closeWindowAction,
+    keepDshOnExit: form.keepDshOnExit,
+    autoCheckLauncherUpdates: form.autoCheckLauncherUpdates,
     logBufferSize: Number(bufRaw),
   }
 }
@@ -266,7 +294,7 @@ export function SettingsPage() {
 
   const handleReset = () => {
     setHostManual(false)
-    setDraft(toForm(DEFAULT_CONFIG))
+    setDraft({ ...toForm(DEFAULT_CONFIG), ...autoCheckLauncherUpdatesPatch(autoCheckLauncherUpdatesDefault()) })
     setTagDraft('')
     setSaveError(null)
     pushToast('info', '已恢复默认配置，点击「保存设置」后生效')
@@ -525,6 +553,69 @@ export function SettingsPage() {
                   {errors.tls}
                 </span>
               )}
+            </div>
+          </div>
+
+          <div className="divider"></div>
+
+          <div className="sec-title">
+            <Icon name="power" />
+            窗口与退出
+          </div>
+          <div className="pref-list">
+            <div className="pref-row">
+              <div className="pref-text">
+                <b>关闭主窗口时</b>
+                <span>{CLOSE_WINDOW_ACTION_HINTS[form.closeWindowAction]}</span>
+              </div>
+              <div className="segmented" role="group" aria-label="关闭主窗口时的行为">
+                {CLOSE_WINDOW_ACTION_OPTIONS.map((option) => (
+                  <button
+                    key={option.value}
+                    type="button"
+                    className={form.closeWindowAction === option.value ? 'on' : undefined}
+                    aria-pressed={form.closeWindowAction === option.value}
+                    onClick={() => patch({ closeWindowAction: option.value })}
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="pref-row">
+              <div className="pref-text">
+                <b>退出启动器时保留 dsh</b>
+                <span>
+                  关闭则随启动器一起停止；开启后正在运行的 dsh 会在启动器退出后继续在后台运行，下次启动自动接管
+                </span>
+              </div>
+              <Switch
+                checked={form.keepDshOnExit}
+                onChange={(next) => patch({ keepDshOnExit: next })}
+                label="退出启动器时保留 dsh"
+              />
+            </div>
+          </div>
+
+          <div className="divider"></div>
+
+          <div className="sec-title">
+            <Icon name="refresh" />
+            启动器更新
+          </div>
+          <div className="pref-list">
+            <div className="pref-row">
+              <div className="pref-text">
+                <b>自动检查启动器更新</b>
+                <span>
+                  启动后及每 24 小时从 GitHub Releases 检查一次最新正式版；关闭后仍可手动「检查更新」。保存后生效，不影响 DSH 升级设置
+                </span>
+              </div>
+              <Switch
+                checked={form.autoCheckLauncherUpdates}
+                onChange={(next) => patch(autoCheckLauncherUpdatesPatch(next))}
+                label="自动检查启动器更新"
+              />
             </div>
           </div>
 

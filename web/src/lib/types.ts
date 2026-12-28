@@ -6,6 +6,9 @@
 /** 窗口打开方式：app = 内嵌 WebView2 桌面窗口（无窗口模式回退 Edge/Chrome --app），browser = 默认浏览器 */
 export type WindowMode = 'app' | 'browser'
 
+/** 主窗口收到普通关闭请求时的行为：ask = 每次询问，minimize = 隐藏到托盘，quit = 退出启动器 */
+export type CloseWindowAction = 'ask' | 'minimize' | 'quit'
+
 /** POST /api/open 显式指定的打开方式：browser = 系统默认浏览器，webview = 内嵌 WebView2 桌面窗口 */
 export type OpenMode = 'browser' | 'webview'
 
@@ -36,6 +39,12 @@ export interface Config {
   /** 启动时打开窗口 */
   openWindowOnLaunch: boolean
   windowMode: WindowMode
+  /** 主窗口收到普通关闭请求时的行为（默认 ask） */
+  closeWindowAction: CloseWindowAction
+  /** 退出启动器时是否保留运行中的 dsh（默认 false） */
+  keepDshOnExit: boolean
+  /** 启动器是否自动检查自身更新（默认 true；关闭后仍可手动检查） */
+  autoCheckLauncherUpdates: boolean
   /** 日志环形缓冲容量（默认 5000） */
   logBufferSize: number
 }
@@ -71,6 +80,67 @@ export interface Status {
   upgrading: boolean
   upgrade: UpgradeStatus
   apiPort: number
+}
+
+/** 主窗口可见性；hiddenToTray = 隐藏到托盘，unavailable = 主窗口当前不可用 */
+export type WindowVisibility = 'visible' | 'hiddenToTray' | 'unavailable'
+
+/** 受保护操作类别（与后端 OperationKind 的 serde 值一致） */
+export type GuardOperationKind = 'upgrade' | 'plugin-write'
+
+/** 进行中的受保护操作状态；终态即从登记表移除，所以活动条目只有 running */
+export type GuardOperationStatus = 'running'
+
+/** 退出守卫里的一项活动操作 */
+export interface GuardOperation {
+  id: string
+  kind: GuardOperationKind
+  title: string
+  detail: string
+  /** 只有可计量的升级等操作才有进度；否则缺省不返回 */
+  completed?: number
+  total?: number
+  status: GuardOperationStatus
+}
+
+/** 守卫无法呈现确认时的诊断原因（随 exitGuard 返回） */
+export interface ExitBlockReason {
+  code: 'blockedNoUi'
+  message: string
+}
+
+/** GET /api/window/state 与 SSE window-state 中的退出守卫（无则 null） */
+export interface ExitGuard {
+  id: string
+  /** 守卫进入时快照到的活动操作实时视图（正按 id 更新/移除） */
+  operations: GuardOperation[]
+  blockedReason?: ExitBlockReason
+}
+
+/** GET /api/window/state 与 SSE window-state 中的待处理关闭询问（无则 null） */
+export interface ClosePrompt {
+  id: string
+}
+
+/** 窗口快照里与 dsh 去留有关的实况 */
+export interface WindowDshState {
+  state: ProcessState
+  /** dsh 已就绪 URL；null = 未运行或尚未取得 URL，此时不能保留 */
+  url: string | null
+}
+
+/**
+ * GET /api/window/state 与 SSE `window-state` 事件的完整载荷。
+ * 只有注入宿主凭据的主页面会请求它；字段按 camelCase 与后端对齐。
+ */
+export interface WindowState {
+  visibility: WindowVisibility
+  closePrompt: ClosePrompt | null
+  exitGuard: ExitGuard | null
+  /** 当前生效配置（用于只读的去留提示） */
+  effectiveConfig: Config
+  /** dsh 实际去留实况（不能仅凭 keepDshOnExit 推断） */
+  dsh: WindowDshState
 }
 
 /** 日志流来源 */
@@ -326,11 +396,95 @@ export interface PluginBatchUpgradeResponse {
   plugins: PluginInfo[]
 }
 
-/** SSE 事件名到载荷类型的映射 */
+// ---------- 启动器自更新（GET /api/launcher-update 全量快照） ----------
+
+/** 更新清单中的一个平台包；file 与 sha256 都来自已确认的正式 Release。 */
+export interface LauncherUpdatePackage {
+  file: string
+  size: number
+  sha256: string
+}
+
+/** 最近一次检查结果；字段名与后端的 camelCase 序列化一致。 */
+export type LauncherUpdateCheckOutcome =
+  | { kind: 'up-to-date'; latestVersion: string | null }
+  | { kind: 'available'; version: string }
+  | { kind: 'failed'; message: string }
+  | { kind: 'uncomparable'; message: string }
+
+export type LauncherUpdateCheckTrigger = 'automatic' | 'manual'
+
+export interface LauncherUpdateCheckView {
+  inProgress: boolean
+  trigger: LauncherUpdateCheckTrigger | null
+  lastCheckedAt: string | null
+  outcome: LauncherUpdateCheckOutcome | null
+  /** 仅本次进程内手动检查失败时出现；自动检查失败只进 outcome。 */
+  manualFailure: string | null
+}
+
+export interface LauncherUpdateCandidateView {
+  version: string
+  tag: string
+  publishedAt: string
+  notes: string
+  package: LauncherUpdatePackage | null
+  releasePageUrl: string | null
+  missingPlatformReason: string | null
+  ignored: boolean
+  canStart: boolean
+}
+
+/** 统一状态阻止更新的原因；kind 是稳定机器标识（如 blocked-op、blocked-dsh）。 */
+export interface LauncherUpdateBlockedReason {
+  kind: string
+  message: string
+}
+
+/** 进行中的更新事务进度；phase 由后端事务定义，前端只展示不推演。 */
+export interface LauncherUpdateProgressView {
+  transactionId: string
+  version: string
+  phase: string
+  detail: string
+  completed: number | null
+  total: number | null
+  cancellable: boolean
+}
+
+export type LauncherUpdateInstallOutcome = 'success' | 'failed' | 'cancelled'
+
+export interface LauncherUpdateResultView {
+  transactionId: string
+  version: string
+  outcome: LauncherUpdateInstallOutcome
+  phase: string
+  message: string
+  at: string
+}
+
+/** GET /api/launcher-update 与动作端点返回的权威全量快照。 */
+export interface LauncherUpdateSnapshot {
+  schemaVersion: number
+  instanceId: string
+  currentVersion: string
+  platform: string
+  autoCheckEnabled: boolean
+  check: LauncherUpdateCheckView
+  candidate: LauncherUpdateCandidateView | null
+  blockedReason: LauncherUpdateBlockedReason | null
+  progress: LauncherUpdateProgressView | null
+  result: LauncherUpdateResultView | null
+  warning: string | null
+}
+
+/** SSE 事件名到载荷类型的映射；launcher-update 只携带空对象提醒，须重新 GET。 */
 export interface SseEventMap {
   status: Status
   log: LogLine
   upgrade: UpgradeStatus
+  'window-state': WindowState
+  'launcher-update': Record<string, never>
 }
 
 export type SseEventName = keyof SseEventMap

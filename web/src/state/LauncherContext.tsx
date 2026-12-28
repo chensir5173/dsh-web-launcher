@@ -9,6 +9,12 @@ import {
 } from 'react'
 import * as api from '../lib/api'
 import type {
+  CloseResponseAction,
+  CloseResponseResult,
+  ExitResponseResult,
+  ShowWindowResponse,
+} from '../lib/api'
+import type {
   Config,
   HealthResponse,
   LogLine,
@@ -18,8 +24,17 @@ import type {
   Status,
   UpgradeStatus,
   VersionsResponse,
+  WindowState,
 } from '../lib/types'
 import { errorMessage } from '../lib/utils'
+import {
+  acceptWindowSnapshot,
+  hasHostBridge,
+  initialWindowBridgeState,
+  settleClosePrompt,
+  settleExitGuard,
+  type WindowBridgeState,
+} from '../lib/windowBridge'
 
 export type ToastKind = 'success' | 'error' | 'info'
 
@@ -35,12 +50,22 @@ export interface LauncherContextValue {
   status: Status | null
   config: Config | null
   health: HealthResponse | null
+  /** 页面是否注入了宿主凭据；无凭据的普通浏览器不请求 window/state，也不展示原生弹框 */
+  hostBridgeAvailable: boolean
+  /** 经 id 去重采纳的宿主窗口快照；无凭据或首次对账完成前为 null */
+  windowState: WindowState | null
+  /** 仅在首次展示一个新 closePrompt id 时递增 */
+  closePromptEpoch: number
+  /** 仅在首次展示一个新 exitGuard id 时递增 */
+  exitGuardEpoch: number
   versions: VersionsResponse | null
   versionsLoading: boolean
   versionsError: string | null
   upgrade: UpgradeStatus
   connected: boolean
   connectionLost: boolean
+  /** 仅递增的信号：加载/SSE launcher-update/重连/配置保存后让更新快照对账。 */
+  launcherUpdateSignal: number
   initialLoading: boolean
   initialError: string | null
   logs: LogLine[]
@@ -51,6 +76,7 @@ export interface LauncherContextValue {
   logScrollSignal: number
   toasts: ToastItem[]
   refreshAll: () => Promise<void>
+  refreshWindowState: () => Promise<void>
   refreshStatus: () => Promise<void>
   refreshUpgradeStatus: () => Promise<void>
   refreshVersions: (force?: boolean) => Promise<void>
@@ -58,7 +84,10 @@ export interface LauncherContextValue {
   stopService: () => Promise<boolean>
   restartService: () => Promise<boolean>
   openWebUi: (mode?: OpenMode) => Promise<OpenUrlResponse | null>
+  showWindow: () => Promise<ShowWindowResponse>
   saveConfig: (next: Config) => Promise<Config>
+  respondClosePrompt: (action: CloseResponseAction, remember?: boolean) => Promise<CloseResponseResult>
+  respondExitGuard: (confirm: boolean) => Promise<ExitResponseResult>
   startUpgrade: (version: string, restart: boolean) => Promise<boolean>
   clearLogs: () => Promise<void>
   pushToast: (kind: ToastKind, message: string) => void
@@ -83,6 +112,10 @@ const IDLE_UPGRADE: UpgradeStatus = {
   finishedAt: null,
 }
 
+function sameConfig(a: Config | null, b: Config): boolean {
+  return a !== null && JSON.stringify(a) === JSON.stringify(b)
+}
+
 const LauncherContext = createContext<LauncherContextValue | null>(null)
 
 function readDrawerOpen(): boolean {
@@ -94,6 +127,7 @@ function readDrawerOpen(): boolean {
 }
 
 export function LauncherProvider({ children }: { children: ReactNode }) {
+  const [hostBridgeAvailable] = useState<boolean>(() => hasHostBridge())
   const [status, setStatus] = useState<Status | null>(null)
   const [config, setConfig] = useState<Config | null>(null)
   const [health, setHealth] = useState<HealthResponse | null>(null)
@@ -103,6 +137,7 @@ export function LauncherProvider({ children }: { children: ReactNode }) {
   const [upgrade, setUpgrade] = useState<UpgradeStatus>(IDLE_UPGRADE)
   const [connected, setConnected] = useState(false)
   const [connectionLost, setConnectionLost] = useState(false)
+  const [launcherUpdateSignal, setLauncherUpdateSignal] = useState(0)
   const [initialLoading, setInitialLoading] = useState(true)
   const [initialError, setInitialError] = useState<string | null>(null)
   const [logs, setLogs] = useState<LogLine[]>([])
@@ -112,6 +147,7 @@ export function LauncherProvider({ children }: { children: ReactNode }) {
   const [logAutoScroll, setLogAutoScroll] = useState(true)
   const [logScrollSignal, setLogScrollSignal] = useState(0)
   const [toasts, setToasts] = useState<ToastItem[]>([])
+  const [windowBridge, setWindowBridge] = useState<WindowBridgeState>(() => initialWindowBridgeState())
 
   // ---- refs（用于稳定回调与高频日志缓冲） ----
   const statusRef = useRef<Status | null>(null)
@@ -128,6 +164,10 @@ export function LauncherProvider({ children }: { children: ReactNode }) {
   const toastIdRef = useRef(0)
   const applyUpgradeRef = useRef<(next: UpgradeStatus, announce: boolean) => void>(() => {})
   const adoptStatusRef = useRef<(st: Status, announce?: boolean) => void>(() => {})
+  const windowBridgeRef = useRef<WindowBridgeState>(windowBridge)
+  const windowRevisionRef = useRef(0)
+  const reconcileInFlightRef = useRef<Promise<void> | null>(null)
+  const reconcileQueuedRef = useRef(false)
 
   // ---- toast ----
   const dismissToast = useCallback((id: number) => {
@@ -200,23 +240,147 @@ export function LauncherProvider({ children }: { children: ReactNode }) {
     applyUpgradeRef.current = applyUpgrade
   }, [applyUpgrade])
 
+  // ---- 有效配置采纳（status 与 window-state 共用，保持 config / status.config 同源） ----
+  const adoptEffectiveConfig = useCallback((next: Config) => {
+    if (!sameConfig(configRef.current, next)) {
+      configRef.current = next
+      setConfig(next)
+    }
+    const prevStatus = statusRef.current
+    if (prevStatus !== null && !sameConfig(prevStatus.config, next)) {
+      const updated: Status = { ...prevStatus, config: next }
+      statusRef.current = updated
+      setStatus(updated)
+    }
+  }, [])
+
   // ---- status 采纳 ----
   const adoptStatus = useCallback((st: Status, announce = true) => {
     statusRef.current = st
     setStatus(st)
-    if (st.config) {
-      const prevCfg = configRef.current
-      if (prevCfg === null || JSON.stringify(prevCfg) !== JSON.stringify(st.config)) {
-        configRef.current = st.config
-        setConfig(st.config)
-      }
-    }
+    if (st.config) adoptEffectiveConfig(st.config)
     if (st.upgrade) applyUpgradeRef.current(st.upgrade, announce)
-  }, [])
+  }, [adoptEffectiveConfig])
 
   useEffect(() => {
     adoptStatusRef.current = adoptStatus
   }, [adoptStatus])
+
+  // ---- 宿主窗口桥：按 id 去重、线性化回应与 GET 对账 ----
+  const acceptWindowState = useCallback(
+    (incoming: WindowState) => {
+      if (!hostBridgeAvailable) return
+      const prev = windowBridgeRef.current
+      const next = acceptWindowSnapshot(prev, incoming)
+      // 带已退役旧 id 的迟到快照：整份忽略，也不采纳其中的有效配置/实况。
+      if (next === prev) return
+      windowRevisionRef.current += 1
+      windowBridgeRef.current = next
+      setWindowBridge(next)
+      if (next.snapshot !== null) adoptEffectiveConfig(next.snapshot.effectiveConfig)
+    },
+    [adoptEffectiveConfig, hostBridgeAvailable],
+  )
+
+  const retireClosePrompt = useCallback((promptId: string) => {
+    const prev = windowBridgeRef.current
+    const next = settleClosePrompt(prev, promptId)
+    if (next === prev) return
+    windowRevisionRef.current += 1
+    windowBridgeRef.current = next
+    setWindowBridge(next)
+  }, [])
+
+  const retireExitGuard = useCallback((guardId: string) => {
+    const prev = windowBridgeRef.current
+    const next = settleExitGuard(prev, guardId)
+    if (next === prev) return
+    windowRevisionRef.current += 1
+    windowBridgeRef.current = next
+    setWindowBridge(next)
+  }, [])
+
+  /**
+   * 串行化 GET /api/window/state：并发触发合并为一次追加对账，避免乱序响应互相覆盖。
+   * 任一新快照/成功结算都会推进 revision；早于它的在途 GET 响应直接丢弃，不能把旧状态写回。
+   */
+  const reconcileWindowState = useCallback(async (): Promise<void> => {
+    if (!hostBridgeAvailable) return
+    const inFlight = reconcileInFlightRef.current
+    if (inFlight !== null) {
+      reconcileQueuedRef.current = true
+      await inFlight
+      return
+    }
+    const run = (async () => {
+      try {
+        do {
+          reconcileQueuedRef.current = false
+          if (!hostBridgeAvailable) break
+          const revision = windowRevisionRef.current
+          try {
+            const incoming = await api.windowState()
+            if (windowRevisionRef.current === revision) acceptWindowState(incoming)
+          } catch {
+            // 对账失败保留最近一次快照；下次重连、页面可见或操作后重试。
+          }
+        } while (reconcileQueuedRef.current && hostBridgeAvailable)
+      } finally {
+        reconcileInFlightRef.current = null
+      }
+    })()
+    reconcileInFlightRef.current = run
+    await run
+  }, [acceptWindowState, hostBridgeAvailable])
+
+  const respondClosePrompt = useCallback(
+    async (action: CloseResponseAction, remember = false): Promise<CloseResponseResult> => {
+      if (!hostBridgeAvailable) {
+        throw new api.ApiError(401, '无法回应关闭提示：当前页面没有宿主凭据')
+      }
+      const promptId = windowBridgeRef.current.snapshot?.closePrompt?.id
+      if (!promptId) throw new api.ApiError(409, '当前没有待回应的关闭提示')
+      try {
+        const result = await api.closeResponse(promptId, action, remember)
+        retireClosePrompt(promptId)
+        void reconcileWindowState()
+        return result
+      } catch (err) {
+        // 409 仅表示这个 id 已过期/被消费：立即退役并重新对账，绝不能再用它重放。
+        if (err instanceof api.ApiError && err.status === 409) {
+          retireClosePrompt(promptId)
+          void reconcileWindowState()
+        }
+        throw err
+      }
+    },
+    [hostBridgeAvailable, reconcileWindowState, retireClosePrompt],
+  )
+
+  const respondExitGuard = useCallback(
+    async (confirm: boolean): Promise<ExitResponseResult> => {
+      if (!hostBridgeAvailable) {
+        throw new api.ApiError(401, '无法回应退出守卫：当前页面没有宿主凭据')
+      }
+      const guardId = windowBridgeRef.current.snapshot?.exitGuard?.id
+      if (!guardId) throw new api.ApiError(409, '当前没有待确认的退出守卫')
+      try {
+        const result = await api.exitResponse(guardId, confirm)
+        retireExitGuard(guardId)
+        void reconcileWindowState()
+        return result
+      } catch (err) {
+        if (err instanceof api.ApiError && err.status === 409) {
+          retireExitGuard(guardId)
+          void reconcileWindowState()
+        }
+        throw err
+      }
+    },
+    [hostBridgeAvailable, reconcileWindowState, retireExitGuard],
+  )
+
+  const showWindow = useCallback((): Promise<ShowWindowResponse> => api.showWindow(), [])
 
   // ---- 日志容量随配置变化 ----
   useEffect(() => {
@@ -452,6 +616,8 @@ export function LauncherProvider({ children }: { children: ReactNode }) {
       statusRef.current = updated
       setStatus(updated)
     }
+    // autoCheckLauncherUpdates 等配置保存成功后，让更新快照重新对账；不碰 DSH 升级状态。
+    setLauncherUpdateSignal((value) => value + 1)
     return saved
   }, [])
 
@@ -518,6 +684,17 @@ export function LauncherProvider({ children }: { children: ReactNode }) {
     if (logDrawerOpen) setLogScrollSignal((n) => n + 1)
   }, [logDrawerOpen])
 
+  // ---- 宿主桥初始加载与页面恢复可见时对账（无凭据绝不发请求） ----
+  useEffect(() => {
+    if (!hostBridgeAvailable) return
+    void reconcileWindowState()
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') void reconcileWindowState()
+    }
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+    return () => document.removeEventListener('visibilitychange', handleVisibilityChange)
+  }, [hostBridgeAvailable, reconcileWindowState])
+
   // ---- 启动引导 + SSE 订阅 ----
   useEffect(() => {
     let cancelled = false
@@ -532,9 +709,16 @@ export function LauncherProvider({ children }: { children: ReactNode }) {
           appendLogs([line])
         },
         onUpgrade: (u) => applyUpgradeRef.current(u, true),
+        // launcher-update 只是变化提醒，不携带可应用的状态；只递增信号触发 GET。
+        onLauncherUpdate: () => setLauncherUpdateSignal((value) => value + 1),
+        // window-state 只是提醒；真正的初始/重连恢复都走 GET /api/window/state 对账。
+        onWindowState: hostBridgeAvailable ? acceptWindowState : undefined,
         onOpen: () => {
           setConnected(true)
           setConnectionLost(false)
+          // 重连/首次 SSE 建立后同取最新启动器更新快照（不会触发检查或安装）。
+          setLauncherUpdateSignal((value) => value + 1)
+          void reconcileWindowState()
           void (async () => {
             try {
               const st = await api.getStatus()
@@ -561,18 +745,23 @@ export function LauncherProvider({ children }: { children: ReactNode }) {
       cancelled = true
       if (conn) conn.unsubscribe()
     }
-  }, [loadInitial, appendLogs, syncLogsAfter])
+  }, [hostBridgeAvailable, acceptWindowState, loadInitial, appendLogs, reconcileWindowState, syncLogsAfter])
 
   const value: LauncherContextValue = {
     status,
     config,
     health,
+    hostBridgeAvailable,
+    windowState: windowBridge.snapshot,
+    closePromptEpoch: windowBridge.promptEpoch,
+    exitGuardEpoch: windowBridge.guardEpoch,
     versions,
     versionsLoading,
     versionsError,
     upgrade,
     connected,
     connectionLost,
+    launcherUpdateSignal,
     initialLoading,
     initialError,
     logs,
@@ -583,6 +772,7 @@ export function LauncherProvider({ children }: { children: ReactNode }) {
     logScrollSignal,
     toasts,
     refreshAll: loadInitial,
+    refreshWindowState: reconcileWindowState,
     refreshStatus,
     refreshUpgradeStatus,
     refreshVersions,
@@ -590,7 +780,10 @@ export function LauncherProvider({ children }: { children: ReactNode }) {
     stopService,
     restartService,
     openWebUi,
+    showWindow,
     saveConfig,
+    respondClosePrompt,
+    respondExitGuard,
     startUpgrade: startUpgradeFlow,
     clearLogs,
     pushToast,

@@ -1,19 +1,26 @@
 import { useLauncher } from '../state/LauncherContext'
+import { useLauncherUpdate } from '../state/LauncherUpdateContext'
 import { latestVersion, isNewerVersion } from '../lib/versions'
 import { DEFAULT_API_PORT } from '../lib/defaults'
 import type { PageKey } from '../lib/navigation'
+import { resolveLauncherUpdateSidebarView } from '../lib/launcherUpdateView'
 import { Icon } from './Icon'
 
 interface SidebarProps {
   page: PageKey
   onNavigate: (page: PageKey) => void
+  /** 打开启动器更新详情；未传入时标记仍展示但不响应点击。 */
+  onOpenLauncherUpdateDetail?: () => void
 }
 
-export function Sidebar({ page, onNavigate }: SidebarProps) {
+export function Sidebar({ page, onNavigate, onOpenLauncherUpdateDetail }: SidebarProps) {
   const { status, versions } = useLauncher()
+  const { snapshot, postponedVersion } = useLauncherUpdate()
   const installed = status?.version ?? versions?.current ?? null
   const latest = latestVersion(versions)
   const canUpgrade = latest !== null && installed !== null && isNewerVersion(latest, installed)
+  // 「稍后」只隐藏横幅，不隐藏这里；有未忽略且可执行的候选就保留标记。
+  const launcherUpdate = resolveLauncherUpdateSidebarView(snapshot, postponedVersion)
 
   return (
     <aside className="side">
@@ -66,6 +73,32 @@ export function Sidebar({ page, onNavigate }: SidebarProps) {
             <Icon name="upload" />
             可升级至 {latest}
           </button>
+        )}
+        {launcherUpdate && (
+          <div className="launch-foot">
+            <div className="lbl">启动器</div>
+            <div className="ver">
+              <span>{launcherUpdate.currentVersionText}</span>
+            </div>
+            {launcherUpdate.markerVisible && launcherUpdate.markerLabel && (
+              onOpenLauncherUpdateDetail ? (
+                <button
+                  type="button"
+                  className="lt"
+                  title={launcherUpdate.markerLabel}
+                  onClick={() => onOpenLauncherUpdateDetail()}
+                >
+                  <Icon name="download" />
+                  {launcherUpdate.markerLabel}
+                </button>
+              ) : (
+                <span className="lt" title={launcherUpdate.markerLabel}>
+                  <Icon name="download" />
+                  {launcherUpdate.markerLabel}
+                </span>
+              )
+            )}
+          </div>
         )}
       </div>
     </aside>

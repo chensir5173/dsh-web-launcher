@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="zh-CN" data-state="ready">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="dsh-states" content="ready:可立即更新, no-dsh:当前没有运行中的 dsh, blocked-op:升级或插件写入进行中, blocked-dsh:dsh 启动或停止中, missing-pkg:当前平台缺少安装包">
+  <meta name="dsh-design" content="desktop">
+  <title>更新详情 · DSH Web Launcher</title>
+  <link rel="stylesheet" href="tokens.css">
+  <link rel="stylesheet" href="app.css">
+  <link rel="stylesheet" href="update.css">
+</head>
+<body class="dialog-page">
+<iframe class="dialog-bg" src="upgrade.html?state=available" title="" tabindex="-1" aria-hidden="true"></iframe>
+<div class="dialog-scrim">
+  <section class="dialog update-detail" role="dialog" aria-modal="true" aria-labelledby="upd-title">
+    <header class="dlg-head">
+      <span class="dlg-mark app"><img src="brand-icon.png" alt=""></span>
+      <div class="dlg-heading">
+        <h2 id="upd-title">发现启动器新版本</h2>
+        <p>DSH Web Launcher v0.4.0 · 正式版</p>
+      </div>
+    </header>
+
+    <div class="ver-strip">
+      <span class="ver-from"><span class="k">当前</span>v0.3.1</span>
+      <svg class="ic ver-arrow" aria-hidden="true"><use href="icons.svg#ic-tabler-chevron-down-outline"></use></svg>
+      <span class="ver-to"><span class="k">最新正式版</span><b>v0.4.0</b><span class="new">NEW</span></span>
+    </div>
+    <div class="release-facts">
+      <span class="rf"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-clock-outline"></use></svg>2026-12-24 发布</span>
+      <span class="rf"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-download-outline"></use></svg>你的平台 <b>macOS（Apple 芯片）</b> · 安装包 18.6 MB</span>
+    </div>
+
+    <div class="notes-label"><span>更新内容</span><span class="notes-source">来自 GitHub Release 已发布正文</span></div>
+    <ul class="release-notes">
+      <li>新增启动器自更新：在「版本与升级」中发现并安装新版本，一键完成下载、校验、替换与重启，保留全部配置。</li>
+      <li>退出守卫增强：升级与插件写入操作进行中尝试退出时，逐项列出任务并等待确认，不静默中断。</li>
+      <li>优化托盘菜单与失败重试提示，补充网络不可达、安装位置不可写时的原因说明。</li>
+    </ul>
+
+    <div class="flow-alert only-blocked-op">
+      <svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-alert-triangle-outline"></use></svg>
+      <div class="flow-copy">
+        <b>现在不能更新：升级或插件写入操作正在进行</b>
+        <p>启动器更新不会打断这次操作，也不会自动排队；请在它完成后再回来点「立即更新」。<code>@deepseek-ai/dsh</code> 的升级与插件启用、禁用、移除、批量升级等写入操作均适用此规则。</p>
+        <span class="op-inline"><span class="spin"></span>正在升级 @deepseek-ai/dsh 至 0.3.0-rc.2</span>
+      </div>
+    </div>
+    <div class="flow-alert only-blocked-dsh">
+      <svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-alert-triangle-outline"></use></svg>
+      <div class="flow-copy">
+        <b>现在不能更新：dsh 正在启动或停止</b>
+        <p>请等待 dsh 进入「运行中」或「已停止」状态后再试。更新不会打断这次状态切换，也不会自动等待并排队。</p>
+        <span class="op-inline"><span class="spin"></span>dsh 正在启动 · 等待 Web 入口就绪</span>
+      </div>
+    </div>
+    <div class="flow-alert only-missing-pkg">
+      <svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-alert-triangle-outline"></use></svg>
+      <div class="flow-copy">
+        <b>此版本暂未提供当前平台的安装包</b>
+        <p>当前平台为 <code>macOS（Apple 芯片 / arm64）</code>，GitHub Release 的 v0.4.0 中没有匹配当前平台的更新包。自动更新已停用；你仍可前往发布页选择其他安装包。</p>
+      </div>
+    </div>
+
+    <div class="handoff-note only-ready">
+      <svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-server-outline"></use></svg>
+      <div class="handoff-copy">
+        <b>更新期间 dsh 保持运行</b>
+        <p>下载、校验到替换期间不会停止 dsh，完成后由新版启动器接管。这是更新流程的保护，不改变你「退出时停止 dsh」的日常设置；若无法准备好交接，将中止更新且不会停止 dsh。</p>
+      </div>
+    </div>
+    <div class="handoff-note neutral only-no-dsh">
+      <svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-info-circle-outline"></use></svg>
+      <div class="handoff-copy">
+        <b>当前没有运行中的 dsh</b>
+        <p>本次更新只替换启动器本体，不会自动启动、停止或升级 dsh；你已经保存的启动与关闭设置保持不变。</p>
+      </div>
+    </div>
+
+    <footer class="dlg-foot only-ready">
+      <button type="button" class="dlg-btn ghost">忽略此版本</button>
+      <div class="dlg-actions">
+        <a class="dlg-btn" href="upgrade.html?state=available">稍后</a>
+        <a class="dlg-btn primary" href="update-progress.html?state=downloading">立即更新</a>
+      </div>
+    </footer>
+    <footer class="dlg-foot only-no-dsh">
+      <button type="button" class="dlg-btn ghost">忽略此版本</button>
+      <div class="dlg-actions">
+        <a class="dlg-btn" href="upgrade.html?state=available">稍后</a>
+        <a class="dlg-btn primary" href="update-progress.html?state=downloading">立即更新</a>
+      </div>
+    </footer>
+    <footer class="dlg-foot only-blocked-op">
+      <div class="dlg-actions">
+        <a class="dlg-btn" href="upgrade.html?state=available">稍后</a>
+        <button type="button" class="dlg-btn primary" disabled>立即更新</button>
+      </div>
+    </footer>
+    <footer class="dlg-foot only-blocked-dsh">
+      <div class="dlg-actions">
+        <a class="dlg-btn" href="upgrade.html?state=available">稍后</a>
+        <button type="button" class="dlg-btn primary" disabled>立即更新</button>
+      </div>
+    </footer>
+    <footer class="dlg-foot only-missing-pkg">
+      <button type="button" class="dlg-btn ghost">忽略此版本</button>
+      <div class="dlg-actions">
+        <a class="dlg-btn" href="upgrade.html?state=available">稍后</a>
+        <a class="dlg-btn primary" href="https://github.com/chensir5173/dsh-web-launcher/releases/tag/v0.4.0" target="_blank" rel="noopener">打开发布页</a>
+      </div>
+    </footer>
+  </section>
+</div>
+</body>
+</html>

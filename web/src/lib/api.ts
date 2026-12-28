@@ -5,6 +5,7 @@ import type {
   LocalIpsResponse,
   LogLine,
   LogsResponse,
+  LauncherUpdateSnapshot,
   OpenMode,
   OpenUrlResponse,
   PluginExportDocument,
@@ -22,7 +23,10 @@ import type {
   UpgradeAcceptedResponse,
   UpgradeStatus,
   VersionsResponse,
+  WindowState,
 } from './types'
+import { hostTokenHeaders } from './windowBridge.ts'
+import { normalizeSafeExternalUrl } from './releaseNotes.ts'
 
 /** 默认 API 基础路径（同源；开发环境由 Vite 代理 /api → http://127.0.0.1:17800） */
 export const API_BASE = '/api'
@@ -88,6 +92,18 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   return JSON.parse(text) as T
 }
 
+/**
+ * 宿主桥控制端点（窗口状态、关闭回应、退出守卫）的请求头。
+ * 普通浏览器/DSH WebUI 没有注入凭据：调用方直接收到 401 ApiError，绝不发出网络请求。
+ */
+function requireHostHeaders(action: string): Record<string, string> {
+  const headers = hostTokenHeaders()
+  if (Object.keys(headers).length === 0) {
+    throw new ApiError(401, `无法${action}：当前页面没有宿主凭据`)
+  }
+  return headers
+}
+
 // ---------- 健康 / 进程控制 ----------
 
 export function getHealth(): Promise<HealthResponse> {
@@ -121,6 +137,64 @@ export function getConfig(): Promise<Config> {
 /** 保存完整配置并写盘；运行中修改需重启才生效 */
 export function putConfig(config: Config): Promise<Config> {
   return request<Config>('/config', { method: 'PUT', body: JSON.stringify(config) })
+}
+
+// ---------- 宿主窗口桥（仅注入凭据的主 WebView 可用） ----------
+
+/** 关闭提示的回应动作；与后端 CloseAction 对齐（JSON 小写）。 */
+export type CloseResponseAction = 'cancel' | 'minimize' | 'quit'
+
+export type CloseResponseResult =
+  | { ok: true; outcome: 'cancelled' }
+  | { ok: true; outcome: 'minimized'; remembered: boolean }
+  | { ok: true; outcome: 'finalizing' }
+  | { ok: true; outcome: 'guardPending'; guardId: string }
+
+export interface ExitResponseResult {
+  ok: true
+  outcome: 'cancelled' | 'finalizing'
+}
+
+export interface ShowWindowResponse {
+  ok: true
+}
+
+/**
+ * GET /api/window/state：权威窗口快照（可见性、待回应提示/守卫、有效配置与 dsh 实况）。
+ * 只在存在宿主凭据时请求；无凭据不回落到匿名请求。
+ */
+export async function windowState(): Promise<WindowState> {
+  const headers = requireHostHeaders('读取窗口状态')
+  return request<WindowState>('/window/state', { headers, cache: 'no-store' })
+}
+
+/** POST /api/window/close-response：回应当前关闭提示；陈旧/重放 id 由后端以 409 拒绝。 */
+export async function closeResponse(
+  promptId: string,
+  action: CloseResponseAction,
+  remember = false,
+): Promise<CloseResponseResult> {
+  const headers = requireHostHeaders('回应关闭提示')
+  return request<CloseResponseResult>('/window/close-response', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ promptId, action, remember }),
+  })
+}
+
+/** POST /api/window/exit-response：确认或取消退出守卫；陈旧/重放 id 由后端以 409 拒绝。 */
+export async function exitResponse(guardId: string, confirm: boolean): Promise<ExitResponseResult> {
+  const headers = requireHostHeaders('回应退出守卫')
+  return request<ExitResponseResult>('/window/exit-response', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ guardId, confirm }),
+  })
+}
+
+/** POST /api/window/show：唤醒并前置已有主窗口；按契约无需宿主凭据，也不得携带凭据。 */
+export async function showWindow(): Promise<ShowWindowResponse> {
+  return request<ShowWindowResponse>('/window/show', { method: 'POST' })
 }
 
 /** 按当前配置生成 dsh 命令行预览（不执行） */
@@ -175,6 +249,52 @@ export function getUpgradeStatus(): Promise<UpgradeStatus> {
   return request<UpgradeStatus>('/upgrade/status')
 }
 
+// ---------- 启动器自更新（只影响启动器本体，与上面的 DSH 升级无关） ----------
+
+/**
+ * GET /api/launcher-update：唯一权威更新快照（公开只读）。
+ * SSE 的 launcher-update 事件只是提醒，收到后必须重新取这份全量快照；
+ * 本调用不会发起检查、下载或安装，也不在客户端推演进度。
+ */
+export function getLauncherUpdate(): Promise<LauncherUpdateSnapshot> {
+  return request<LauncherUpdateSnapshot>('/launcher-update', { cache: 'no-store' })
+}
+
+/** 手动检查启动器更新；与自动检查开关无关。无宿主凭据时在发请求前拒绝。 */
+export async function checkLauncherUpdate(): Promise<LauncherUpdateSnapshot> {
+  const headers = requireHostHeaders('检查启动器更新')
+  return request<LauncherUpdateSnapshot>('/launcher-update/check', {
+    method: 'POST',
+    headers,
+    body: '{}',
+  })
+}
+
+/** 忽略一个精确版本（跨重启生效）；手动重新检查到同版本时由服务端解除。 */
+export async function ignoreLauncherUpdate(version: string): Promise<LauncherUpdateSnapshot> {
+  const headers = requireHostHeaders('忽略启动器更新')
+  return request<LauncherUpdateSnapshot>('/launcher-update/ignore', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ version }),
+  })
+}
+
+/** 开始下载安装；version 与可选的 transactionId 由服务端做最新性校验与幂等。 */
+export async function startLauncherUpdate(
+  version: string,
+  transactionId?: string,
+): Promise<LauncherUpdateSnapshot> {
+  const headers = requireHostHeaders('更新启动器')
+  const payload: { version: string; transactionId?: string } = { version }
+  if (transactionId !== undefined) payload.transactionId = transactionId
+  return request<LauncherUpdateSnapshot>('/launcher-update/start', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+  })
+}
+
 // ---------- 打开 URL ----------
 
 /** 让后端打开当前 DSH Web URL；不传 mode 沿用配置，传 mode 则显式指定浏览器/桌面 WebView；无 URL 时返回 409 ApiError */
@@ -182,6 +302,28 @@ export function openUrl(mode?: OpenMode): Promise<OpenUrlResponse> {
   const init: RequestInit = { method: 'POST' }
   if (mode !== undefined) init.body = JSON.stringify({ mode })
   return request<OpenUrlResponse>('/open', init)
+}
+
+export interface OpenExternalResponse {
+  ok: true
+}
+
+/**
+ * 仅由用户点击发布说明里的链接后调用：前端先校验成公网 HTTP(S) 地址，
+ * 再带宿主凭据把该地址交给后端，由系统浏览器打开。无宿主凭据时在发起请求前失败；
+ * 这里不接受说明文本指定的其他动作、主机或校验选项。
+ */
+export async function openExternalLink(url: string): Promise<OpenExternalResponse> {
+  const normalized = normalizeSafeExternalUrl(url)
+  if (normalized === null) {
+    throw new ApiError(400, '外部链接不是可打开的公网 HTTP(S) 地址')
+  }
+  const headers = requireHostHeaders('打开外部链接')
+  return request<OpenExternalResponse>('/open-external', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ url: normalized }),
+  })
 }
 
 // ---------- 第三方插件管理 ----------
@@ -268,6 +410,10 @@ export interface EventHandlers {
   onLog?: (line: LogLine) => void
   /** 事件 upgrade：升级状态变化 */
   onUpgrade?: (status: UpgradeStatus) => void
+  /** 事件 window-state：仅作提醒，收到后仍应以 GET /api/window/state 快照对账 */
+  onWindowState?: (state: WindowState) => void
+  /** 事件 launcher-update：仅作变化提醒，收到后重新 GET /api/launcher-update */
+  onLauncherUpdate?: () => void
   /** SSE 连接建立 / 重连成功 */
   onOpen?: () => void
   /** SSE 连接断开或出错（自动重连时也会触发） */
@@ -339,12 +485,23 @@ export function connectEvents(
     if (data !== null) handlers.onUpgrade?.(data)
   }
 
+  const handleWindowState = (event: Event) => {
+    const data = parseEventData<WindowState>(event as MessageEvent)
+    if (data !== null) handlers.onWindowState?.(data)
+  }
+
+  const handleLauncherUpdate = () => {
+    handlers.onLauncherUpdate?.()
+  }
+
   const closeSource = () => {
     if (source === null) return
     source.removeEventListener('open', handleOpen)
     source.removeEventListener('status', handleStatus)
     source.removeEventListener('log', handleLog)
     source.removeEventListener('upgrade', handleUpgrade)
+    source.removeEventListener('window-state', handleWindowState)
+    source.removeEventListener('launcher-update', handleLauncherUpdate)
     source.removeEventListener('error', handleError)
     source.close()
     source = null
@@ -380,6 +537,8 @@ export function connectEvents(
     es.addEventListener('status', handleStatus)
     es.addEventListener('log', handleLog)
     es.addEventListener('upgrade', handleUpgrade)
+    es.addEventListener('window-state', handleWindowState)
+    es.addEventListener('launcher-update', handleLauncherUpdate)
     es.addEventListener('error', handleError)
   }
 

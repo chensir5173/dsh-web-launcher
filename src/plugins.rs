@@ -1,6 +1,7 @@
 //! 第三方插件管理：清单解析、来源分类、启停原子写、删除与升级。
 
-use crate::process::{Inner, RunState};
+use crate::operations::NewOperation;
+use crate::process::{ActiveOperation, Inner, RunState};
 use crate::runner::{self, CmdOutput};
 use crate::upgrade;
 use axum::Json;
@@ -14,7 +15,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 const OFFICIAL_SCOPE: &str = "@deepseek-ai/";
@@ -32,27 +33,37 @@ const MAX_SPEC_LEN: usize = 2048;
 /// 所有插件写操作共用的全局串行锁。
 static PLUGIN_OP_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// 是否有插件写操作正在进行（供 DSH 升级启动前检查，与 PLUGIN_OP_LOCK 配合实现双向互斥）。
-static PLUGIN_WRITE_ACTIVE: AtomicBool = AtomicBool::new(false);
-
-/// DSH 升级启动前调用：有插件写操作进行中时返回 true。
-pub fn is_write_active() -> bool {
-    PLUGIN_WRITE_ACTIVE.load(Ordering::SeqCst)
+/// 是否有插件写操作正在进行；状态来自协调器的活动操作登记表，不再另设全局布尔。
+/// 供 DSH 升级启动前（`upgrade::start_upgrade`）检查，与 PLUGIN_OP_LOCK 配合实现双向互斥。
+pub fn is_write_active(inner: &Arc<Inner>) -> bool {
+    inner.lifecycle.registry().is_plugin_write_active()
 }
 
-/// 持有期间标记插件写操作进行中；必须在持有 PLUGIN_OP_LOCK 后创建，Drop 时清除。
-struct PluginWriteMarker;
-
-impl PluginWriteMarker {
-    fn acquire() -> Self {
-        PLUGIN_WRITE_ACTIVE.store(true, Ordering::SeqCst);
-        PluginWriteMarker
-    }
+/// 已拿到 `PLUGIN_OP_LOCK` 后，在停止 dsh 或修改文件前向协调器登记插件写操作。
+/// 守卫待确认/收尾阶段拒绝登记时返回 409 响应；调用方必须直接返回，不得产生写副作用。
+/// 返回的 `ActiveOperation` 是 RAII 句柄，成功、失败与提前返回都会移除自己的登记项。
+fn begin_plugin_write_operation(
+    inner: &Arc<Inner>,
+    spec: NewOperation,
+) -> Result<ActiveOperation, Response> {
+    inner
+        .begin_operation(spec)
+        .map_err(|err| json_error(StatusCode::CONFLICT, err.message()))
 }
 
-impl Drop for PluginWriteMarker {
-    fn drop(&mut self) {
-        PLUGIN_WRITE_ACTIVE.store(false, Ordering::SeqCst);
+/// 活动操作 detail 中列出的受影响插件；列表过长时只展示前 8 个，避免弹框被长名单淹没。
+fn detail_names(names: &[String]) -> String {
+    const MAX_LISTED: usize = 8;
+    let listed = names
+        .iter()
+        .take(MAX_LISTED)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join("、");
+    if names.len() > MAX_LISTED {
+        format!("{} 等 {} 个插件", listed, names.len())
+    } else {
+        listed
     }
 }
 
@@ -984,7 +995,11 @@ async fn query_latest_targets(profile_dir: &Path, names: &[String]) -> Vec<Resul
 }
 
 /// 经 cmd.exe 启动时沿用 launch_spec 的参数引用；参数始终以数组传递。
-async fn run_dsh_plugin(inner: &Arc<Inner>, args: &[String]) -> Result<CmdOutput, String> {
+async fn run_dsh_plugin(
+    operation: &ActiveOperation,
+    inner: &Arc<Inner>,
+    args: &[String],
+) -> Result<CmdOutput, String> {
     let program = crate::args::resolve_dsh(&inner.current_config());
     let spec = crate::args::launch_spec(&program, args);
     let mut cmd = tokio::process::Command::new(&spec.program);
@@ -993,27 +1008,14 @@ async fn run_dsh_plugin(inner: &Arc<Inner>, args: &[String]) -> Result<CmdOutput
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
     cmd.env("DSH_HOME", dsh_home());
-    cmd.kill_on_drop(true);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.as_std_mut()
             .creation_flags(crate::args::CREATE_NO_WINDOW);
     }
-    let fut = cmd.output();
-    match tokio::time::timeout(PLUGIN_CMD_TIMEOUT, fut).await {
-        Ok(Ok(out)) => Ok(CmdOutput {
-            success: out.status.success(),
-            exit_code: out.status.code(),
-            stdout: String::from_utf8_lossy(&out.stdout).to_string(),
-            stderr: String::from_utf8_lossy(&out.stderr).to_string(),
-        }),
-        Ok(Err(e)) => Err(format!("无法执行 dsh 命令（{}）：{}", program, e)),
-        Err(_) => Err(format!(
-            "dsh plugin 命令执行超时（{} 秒）",
-            PLUGIN_CMD_TIMEOUT.as_secs()
-        )),
-    }
+    // 通过操作取消域登记子进程：超时或退出收尾时终止整棵操作进程树。
+    runner::run_capture_command_in_scope(operation.scope(), &mut cmd, PLUGIN_CMD_TIMEOUT).await
 }
 
 #[derive(Debug, Deserialize)]
@@ -1674,7 +1676,18 @@ pub async fn handle_upgrade_batch(
         Err(e) => return json_error(StatusCode::BAD_REQUEST, e),
     };
     let _guard = PLUGIN_OP_LOCK.lock().await;
-    let _write_marker = PluginWriteMarker::acquire();
+    // 先登记写操作，再读取升级状态；与 upgrade::start_upgrade 的检查构成双向互斥。
+    let operation = match begin_plugin_write_operation(
+        &inner,
+        NewOperation::plugin_write(
+            "批量升级插件",
+            format!("正在检查 {} 个插件的更新", names.len()),
+        )
+        .with_progress(0, names.len() as u64),
+    ) {
+        Ok(op) => op,
+        Err(resp) => return resp,
+    };
     if upgrade::is_upgrading(&inner) {
         return json_error(StatusCode::CONFLICT, UPGRADING_MSG);
     }
@@ -1780,14 +1793,35 @@ pub async fn handle_upgrade_batch(
         })
         .into_response();
     }
+    let pending_names: Vec<String> = pending.iter().map(|(_, name, _, _)| name.clone()).collect();
+    let pending_total = pending.len() as u64;
+    operation.update(
+        format!(
+            "正在升级 {} 个插件：{}",
+            pending_total,
+            detail_names(&pending_names)
+        ),
+        0,
+        pending_total,
+    );
     let was_active = dsh_active(&inner);
     if was_active {
         inner.stop_process().await;
     }
     let mut upgraded_count = 0usize;
-    for (index, name, from, target) in pending {
+    for (position, (index, name, from, target)) in pending.into_iter().enumerate() {
+        operation.update(
+            format!(
+                "正在升级 {}（第 {} 项，共 {} 项）",
+                name,
+                position + 1,
+                pending_total
+            ),
+            position as u64,
+            pending_total,
+        );
         let args = build_add_args(&profile, &name, &target);
-        match run_dsh_plugin(&inner, &args).await {
+        match run_dsh_plugin(&operation, &inner, &args).await {
             Ok(out) if out.success => {
                 upgraded_count += 1;
                 inner.add_log(
@@ -1831,6 +1865,11 @@ pub async fn handle_upgrade_batch(
                 });
             }
         }
+        operation.set_progress((position + 1) as u64, pending_total);
+    }
+    operation.set_progress(pending_total, pending_total);
+    if was_active {
+        operation.update_detail("正在恢复 dsh");
     }
     let outcome = restart_dsh_if_needed(&inner, was_active).await;
     let completion = if upgraded_count == 0 {
@@ -1870,8 +1909,18 @@ pub async fn handle_install_batch(
         Err(e) => return json_error(StatusCode::BAD_REQUEST, e),
     };
     let _guard = PLUGIN_OP_LOCK.lock().await;
-    // 先占写标记再检查 DSH 升级状态：与 upgrade::start_upgrade 的检查构成双向互斥。
-    let _write_marker = PluginWriteMarker::acquire();
+    // 先登记写操作，再读取升级状态；与 upgrade::start_upgrade 的检查构成双向互斥。
+    let operation = match begin_plugin_write_operation(
+        &inner,
+        NewOperation::plugin_write(
+            "批量安装插件",
+            format!("正在检查 {} 个安装项", items.len()),
+        )
+        .with_progress(0, items.len() as u64),
+    ) {
+        Ok(op) => op,
+        Err(resp) => return resp,
+    };
     if upgrade::is_upgrading(&inner) {
         return json_error(StatusCode::CONFLICT, UPGRADING_MSG);
     }
@@ -1951,18 +2000,40 @@ pub async fn handle_install_batch(
         })
         .into_response();
     }
+    let pending_names: Vec<String> = pending.iter().map(|entry| entry.name.clone()).collect();
+    let pending_total = pending.len() as u64;
+    operation.update(
+        format!(
+            "正在安装或更新 {} 个插件：{}",
+            pending_total,
+            detail_names(&pending_names)
+        ),
+        0,
+        pending_total,
+    );
     let was_active = dsh_active(&inner);
     if was_active {
         inner.stop_process().await;
     }
     let mut installed_count = 0usize;
     let mut updated_count = 0usize;
-    for entry in pending {
+    for (position, entry) in pending.into_iter().enumerate() {
         let verb = match entry.action {
             InstallPlanAction::Install => "安装",
             InstallPlanAction::Update => "更新",
         };
-        let op_result = run_dsh_plugin(&inner, &entry.args).await;
+        operation.update(
+            format!(
+                "正在{}插件 {}（第 {} 项，共 {} 项）",
+                verb,
+                entry.name,
+                position + 1,
+                pending_total
+            ),
+            position as u64,
+            pending_total,
+        );
+        let op_result = run_dsh_plugin(&operation, &inner, &entry.args).await;
         match op_result {
             Ok(out) if out.success => {
                 let final_version = if entry.registry {
@@ -2058,6 +2129,11 @@ pub async fn handle_install_batch(
                 });
             }
         }
+        operation.set_progress((position + 1) as u64, pending_total);
+    }
+    operation.set_progress(pending_total, pending_total);
+    if was_active {
+        operation.update_detail("正在恢复 dsh");
     }
     let outcome = restart_dsh_if_needed(&inner, was_active).await;
     let completion = if installed_count + updated_count == 0 {
@@ -2116,8 +2192,17 @@ async fn set_enabled_handler(
         Err(e) => return json_error(StatusCode::BAD_REQUEST, e),
     };
     let _guard = PLUGIN_OP_LOCK.lock().await;
-    // 先占写标记再检查 DSH 升级状态：与 upgrade::start_upgrade 的检查构成双向互斥。
-    let _write_marker = PluginWriteMarker::acquire();
+    // 先登记写操作，再读取升级状态；与 upgrade::start_upgrade 的检查构成双向互斥。
+    let _operation = match begin_plugin_write_operation(
+        &inner,
+        NewOperation::plugin_write(
+            format!("{}插件", action),
+            format!("正在{}插件：{}", action, detail_names(&names)),
+        ),
+    ) {
+        Ok(op) => op,
+        Err(resp) => return resp,
+    };
     if upgrade::is_upgrading(&inner) {
         return json_error(StatusCode::CONFLICT, UPGRADING_MSG);
     }
@@ -2200,8 +2285,17 @@ pub async fn handle_remove(
         Err(e) => return json_error(StatusCode::BAD_REQUEST, e),
     };
     let _guard = PLUGIN_OP_LOCK.lock().await;
-    // 先占写标记再检查 DSH 升级状态：与 upgrade::start_upgrade 的检查构成双向互斥。
-    let _write_marker = PluginWriteMarker::acquire();
+    // 先登记写操作，再读取升级状态；与 upgrade::start_upgrade 的检查构成双向互斥。
+    let _operation = match begin_plugin_write_operation(
+        &inner,
+        NewOperation::plugin_write(
+            "删除插件",
+            format!("正在删除插件：{}", detail_names(&names)),
+        ),
+    ) {
+        Ok(op) => op,
+        Err(resp) => return resp,
+    };
     if upgrade::is_upgrading(&inner) {
         return json_error(StatusCode::CONFLICT, UPGRADING_MSG);
     }
@@ -2238,7 +2332,7 @@ pub async fn handle_remove(
         inner.stop_process().await;
     }
     let args = build_remove_args(&profile, &names);
-    let op_result = run_dsh_plugin(&inner, &args).await;
+    let op_result = run_dsh_plugin(&_operation, &inner, &args).await;
     let outcome = restart_dsh_if_needed(&inner, was_active).await;
     match op_result {
         Ok(out) if out.success => {
@@ -2292,8 +2386,14 @@ pub async fn handle_upgrade(
         Err(e) => return json_error(StatusCode::BAD_REQUEST, e),
     };
     let _guard = PLUGIN_OP_LOCK.lock().await;
-    // 先占写标记再检查 DSH 升级状态：与 upgrade::start_upgrade 的检查构成双向互斥。
-    let _write_marker = PluginWriteMarker::acquire();
+    // 先登记写操作，再读取升级状态；与 upgrade::start_upgrade 的检查构成双向互斥。
+    let operation = match begin_plugin_write_operation(
+        &inner,
+        NewOperation::plugin_write("升级插件", format!("正在升级插件：{}", name)),
+    ) {
+        Ok(op) => op,
+        Err(resp) => return resp,
+    };
     if upgrade::is_upgrading(&inner) {
         return json_error(StatusCode::CONFLICT, UPGRADING_MSG);
     }
@@ -2359,12 +2459,13 @@ pub async fn handle_upgrade(
             );
         }
     };
+    operation.update_detail(format!("正在升级插件：{} → {}", name, target));
     let was_active = dsh_active(&inner);
     if was_active {
         inner.stop_process().await;
     }
     let args = build_add_args(&profile, &name, &target);
-    let op_result = run_dsh_plugin(&inner, &args).await;
+    let op_result = run_dsh_plugin(&operation, &inner, &args).await;
     let outcome = restart_dsh_if_needed(&inner, was_active).await;
     match op_result {
         Ok(out) if out.success => {
@@ -3085,7 +3186,10 @@ mod tests {
             0,
             None,
         );
-        inner.upgrade.lock().unwrap().running = true;
+        // 唯一活动来源是登记表；不再用单独的 running 布尔伪装升级任务。
+        let _upgrade_operation = inner
+            .begin_operation(NewOperation::upgrade("测试升级", "升级任务进行中"))
+            .unwrap();
         let names_body = Bytes::from_static(br#"{"names":["dsh-pet"]}"#);
         let upgrade_body = Bytes::from_static(br#"{"name":"dsh-pet"}"#);
         let responses = vec![
@@ -3139,24 +3243,32 @@ mod tests {
             0,
             None,
         );
-        // 持有 PLUGIN_OP_LOCK 防止并行测试的其它写 handler 同时置位全局写标记
-        let _guard = PLUGIN_OP_LOCK.lock().await;
         {
-            let _marker = PluginWriteMarker::acquire();
-            assert!(is_write_active());
+            let operation = inner
+                .begin_operation(NewOperation::plugin_write("测试写操作", "进行中"))
+                .unwrap();
+            assert!(is_write_active(&inner));
             let err = upgrade::start_upgrade(&inner, "0.2.0".to_string(), false).unwrap_err();
             assert_eq!(err.code, 409);
             assert_eq!(err.message, "插件管理操作正在进行中，请等待完成");
             assert!(!inner.upgrade.lock().unwrap().running);
+            drop(operation);
         }
-        assert!(!is_write_active());
+        assert!(!is_write_active(&inner));
 
-        // 写标记释放后，升级启动不再被插件互斥拦截（仍会命中已有升级任务）
-        inner.upgrade.lock().unwrap().running = true;
+        // 写操作释放后，已有升级登记（即使旧 running 字段仍为 false）会拒绝第二次升级。
+        let upgrade_operation = inner
+            .begin_operation(NewOperation::upgrade("测试升级", "进行中"))
+            .unwrap();
+        assert!(!inner.upgrade.lock().unwrap().running);
+        let before = inner.lifecycle.registry().snapshot();
         let err = upgrade::start_upgrade(&inner, "0.2.0".to_string(), false).unwrap_err();
         assert_eq!(err.code, 409);
         assert_eq!(err.message, "已有升级任务正在进行中，请等待完成");
-        inner.upgrade.lock().unwrap().running = false;
+        assert_eq!(inner.lifecycle.registry().snapshot(), before);
+        assert!(!inner.upgrade.lock().unwrap().running);
+        drop(upgrade_operation);
+        assert!(!inner.lifecycle.registry().is_upgrading());
     }
 
     #[test]
@@ -4042,6 +4154,402 @@ process.stdout.write('fake dsh added ' + name + '@' + version + '\n');
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
         assert!(err["error"].as_str().unwrap().contains("安装插件失败"));
 
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    struct TestEnvRestore(Vec<(&'static str, Option<std::ffi::OsString>)>);
+
+    #[cfg(unix)]
+    impl TestEnvRestore {
+        fn set(pairs: &[(&'static str, &Path)]) -> Self {
+            let previous = pairs
+                .iter()
+                .map(|(key, _)| (*key, std::env::var_os(key)))
+                .collect();
+            for (key, value) in pairs {
+                unsafe {
+                    std::env::set_var(key, value);
+                }
+            }
+            Self(previous)
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for TestEnvRestore {
+        fn drop(&mut self) {
+            for (key, value) in &self.0 {
+                unsafe {
+                    match value {
+                        Some(value) => std::env::set_var(key, value),
+                        None => std::env::remove_var(key),
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn write_plugin_home(home: &Path, manifest: &Value, packages: &[(&str, &str)]) -> PathBuf {
+        let dir = profile_dir_for(home, "web").unwrap();
+        write_text(
+            &dir.join("package.json"),
+            &(serde_json::to_string_pretty(manifest).unwrap() + "\n"),
+        );
+        for (name, version) in packages {
+            write_text(
+                &dir.join("node_modules").join(name).join("package.json"),
+                &(serde_json::to_string(&json!({"name": name, "version": version})).unwrap()
+                    + "\n"),
+            );
+        }
+        dir
+    }
+
+    /// 可阻塞的假 dsh：每次调用记录参数、递增 count、写出 started-N，等待 release-N。
+    /// 设置 dsh-fail.flag 后本次调用退出 1，用于覆盖外部命令失败的登记清理。
+    #[cfg(unix)]
+    fn install_gate_dsh(base: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(base.join("started")).unwrap();
+        std::fs::create_dir_all(base.join("release")).unwrap();
+        let script = base.join("gate-dsh.sh");
+        let source = format!(
+            concat!(
+                "#!/bin/sh\n",
+                "printf '%s\\n' \"$*\" >> '{}'\n",
+                "count=$(cat '{}' 2>/dev/null || echo 0)\n",
+                "count=$((count + 1))\n",
+                "printf '%s' \"$count\" > '{}'\n",
+                "touch \"{}/started-$count\"\n",
+                "while [ ! -f \"{}/release-$count\" ]; do sleep 0.02; done\n",
+                "if [ -f '{}' ]; then\n",
+                "  echo 'fake dsh plugin failed: simulated error' >&2\n",
+                "  exit 1\n",
+                "fi\n",
+                "exit 0\n"
+            ),
+            base.join("dsh-calls.log").display(),
+            base.join("dsh-count").display(),
+            base.join("dsh-count").display(),
+            base.join("started").display(),
+            base.join("release").display(),
+            base.join("dsh-fail.flag").display()
+        );
+        write_text(&script, &source);
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        script
+    }
+
+    #[cfg(unix)]
+    fn gate_calls(base: &Path) -> Vec<String> {
+        std::fs::read_to_string(base.join("dsh-calls.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| line.trim().to_string())
+            .filter(|line| !line.is_empty())
+            .collect()
+    }
+
+    #[cfg(unix)]
+    async fn wait_for_gate(path: &Path) {
+        for _ in 0..1000 {
+            if path.exists() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("等待假 dsh 门闩超时：{}", path.display());
+    }
+
+    #[cfg(unix)]
+    fn release_gate(base: &Path, index: u32) {
+        write_text(
+            &base.join("release").join(format!("release-{index}")),
+            "go",
+        );
+    }
+
+    #[cfg(unix)]
+    async fn all_plugin_write_responses(inner: &Arc<Inner>) -> Vec<Response> {
+        let names = || Bytes::from_static(br#"{"names":["dsh-pet"]}"#);
+        let upgrade = || Bytes::from_static(br#"{"name":"dsh-pet"}"#);
+        let install = || {
+            Bytes::from_static(
+                br#"{"items":[{"name":"dsh-pet","source":"registry","version":"1.4.0"}]}"#,
+            )
+        };
+        vec![
+            handle_enable(State(inner.clone()), HeaderMap::new(), names()).await,
+            handle_disable(State(inner.clone()), HeaderMap::new(), names()).await,
+            handle_remove(State(inner.clone()), HeaderMap::new(), names()).await,
+            handle_upgrade(State(inner.clone()), HeaderMap::new(), upgrade()).await,
+            handle_upgrade_batch(State(inner.clone()), HeaderMap::new(), names()).await,
+            handle_install_batch(State(inner.clone()), HeaderMap::new(), install()).await,
+        ]
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn plugin_write_registration_is_live_during_write_and_cleans_up_on_all_outcomes() {
+        let _env_guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let base = temp_home("plugin-write-inflight-unix");
+        let home = base.join("dsh-home");
+        let pdir = write_plugin_home(
+            &home,
+            &json!({
+                "name": "profile-web",
+                "dependencies": {"dsh-pet": "^1.0.0"},
+                "dsh": {"profile": {"bundles": ["dsh-pet"]}}
+            }),
+            &[("dsh-pet", "1.0.0")],
+        );
+        let dsh = install_gate_dsh(&base);
+        let _env = TestEnvRestore::set(&[("DSH_LAUNCHER_DSH_HOME", home.as_path())]);
+        let mut cfg = crate::config::Config::default();
+        cfg.dsh_path = Some(dsh.to_string_lossy().to_string());
+        let inner = Inner::new(PathBuf::from("unused.json"), cfg, 0, None);
+
+        // 只读列表不登记写操作。
+        let (status, listed) = resp_json(handle_list(State(inner.clone())).await).await;
+        assert_eq!(status, StatusCode::OK, "{listed}");
+        assert!(inner.lifecycle.registry().is_empty());
+        assert!(!is_write_active(&inner));
+
+        let body = Bytes::from_static(br#"{"names":["dsh-pet"]}"#);
+
+        // 成功：假 dsh 停在门闩时，登记表里只有一条 plugin-write；完成后 RAII 清空。
+        let task = tokio::spawn(handle_remove(
+            State(inner.clone()),
+            HeaderMap::new(),
+            body.clone(),
+        ));
+        wait_for_gate(&base.join("started").join("started-1")).await;
+        let snapshot = inner.lifecycle.registry().snapshot();
+        assert_eq!(snapshot.len(), 1, "{snapshot:?}");
+        assert_eq!(snapshot[0].kind, crate::operations::OperationKind::PluginWrite);
+        assert_eq!(snapshot[0].title, "删除插件");
+        assert!(snapshot[0].detail.contains("dsh-pet"), "{}", snapshot[0].detail);
+        assert!(is_write_active(&inner));
+        release_gate(&base, 1);
+        let (status, out) = resp_json(task.await.unwrap()).await;
+        assert_eq!(status, StatusCode::OK, "{out}");
+        assert!(inner.lifecycle.registry().is_empty());
+        assert!(!is_write_active(&inner));
+        assert_eq!(gate_calls(&base).len(), 1);
+
+        // 外部命令失败：登记仍在，失败响应后也清空（不残留阻塞退出）。
+        write_text(&base.join("dsh-fail.flag"), "fail");
+        let task = tokio::spawn(handle_remove(
+            State(inner.clone()),
+            HeaderMap::new(),
+            body.clone(),
+        ));
+        wait_for_gate(&base.join("started").join("started-2")).await;
+        let snapshot = inner.lifecycle.registry().snapshot();
+        assert_eq!(snapshot.len(), 1);
+        assert_eq!(snapshot[0].kind, crate::operations::OperationKind::PluginWrite);
+        assert!(is_write_active(&inner));
+        release_gate(&base, 2);
+        let (status, out) = resp_json(task.await.unwrap()).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{out}");
+        assert!(inner.lifecycle.registry().is_empty());
+        assert!(!is_write_active(&inner));
+        assert_eq!(gate_calls(&base).len(), 2);
+        std::fs::remove_file(base.join("dsh-fail.flag")).unwrap();
+
+        // 校验失败提前返回（不存在的插件名）：登记也必须被 RAII 清掉。
+        let resp = handle_remove(
+            State(inner.clone()),
+            HeaderMap::new(),
+            Bytes::from_static(br#"{"names":["dsh-missing"]}"#),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert!(inner.lifecycle.registry().is_empty());
+        assert!(!is_write_active(&inner));
+        assert_eq!(gate_calls(&base).len(), 2);
+        let manifest: Value = serde_json::from_str(
+            &std::fs::read_to_string(pdir.join("package.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(manifest["dependencies"]["dsh-pet"].is_string(), "{manifest}");
+
+        drop(_env);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn guard_pending_and_finalizing_reject_all_plugin_writes_without_side_effects() {
+        let _env_guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let base = temp_home("plugin-write-guard-unix");
+        let home = base.join("dsh-home");
+        let manifest = json!({
+            "name": "profile-web",
+            "dependencies": {"dsh-pet": "^1.0.0"},
+            "dsh": {"profile": {"bundles": []}}
+        });
+        let pdir = write_plugin_home(&home, &manifest, &[("dsh-pet", "1.0.0")]);
+        let manifest_path = pdir.join("package.json");
+        let initial_manifest = std::fs::read(&manifest_path).unwrap();
+        let dsh = install_gate_dsh(&base);
+        let _env = TestEnvRestore::set(&[("DSH_LAUNCHER_DSH_HOME", home.as_path())]);
+        let mut cfg = crate::config::Config::default();
+        cfg.dsh_path = Some(dsh.to_string_lossy().to_string());
+        let inner = Inner::new(PathBuf::from("unused.json"), cfg, 0, None);
+        inner.proc_info.lock().unwrap().state = RunState::Running;
+
+        // 用另一条 plugin-write 占住活动登记（upgrade 类型会走旧的 is_upgrading 409）。
+        let blocker = inner
+            .begin_operation(NewOperation::plugin_write("占位写操作", "进行中"))
+            .unwrap();
+        let admission = inner.try_admit_exit(crate::lifecycle::ExitSource::Tray);
+        let guard_id = admission
+            .guard_id()
+            .expect("有活动操作时应进入 GuardPending")
+            .to_string();
+        assert!(admission.created());
+        let baseline = inner.lifecycle.registry().snapshot();
+        assert_eq!(baseline.len(), 1);
+
+        for resp in all_plugin_write_responses(&inner).await {
+            let (status, body) = resp_json(resp).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{body}");
+            assert_eq!(
+                body["error"], "正在等待退出确认，暂时不能开始新操作",
+                "{body}"
+            );
+            assert_eq!(inner.lifecycle.registry().snapshot(), baseline);
+        }
+        assert!(
+            matches!(inner.status().state, RunState::Running),
+            "被拒绝的写请求不得先停 dsh"
+        );
+        assert_eq!(std::fs::read(&manifest_path).unwrap(), initial_manifest);
+        assert!(gate_calls(&base).is_empty(), "被拒绝的写请求不得调用 dsh plugin");
+        assert!(!base.join("started").join("started-1").exists());
+        let same = inner.try_admit_exit(crate::lifecycle::ExitSource::Tray);
+        assert_eq!(same.guard_id(), Some(guard_id.as_str()));
+        assert!(!same.created());
+
+        // 取消守卫后释放占位写，恢复正常准入；启用插件确实可以落盘。
+        inner.cancel_guard(&guard_id).unwrap();
+        drop(blocker);
+        assert!(inner.lifecycle.registry().is_empty());
+        inner.proc_info.lock().unwrap().state = RunState::Stopped;
+        let (status, body) = resp_json(
+            handle_enable(
+                State(inner.clone()),
+                HeaderMap::new(),
+                Bytes::from_static(br#"{"names":["dsh-pet"]}"#),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(inner.lifecycle.registry().is_empty());
+        let enabled: Value = serde_json::from_str(
+            &std::fs::read_to_string(&manifest_path).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(enabled["dsh"]["profile"]["bundles"], json!(["dsh-pet"]));
+
+        // 空登记表上的显式退出进入 Finalizing；六个写入口仍须 409 且无副作用。
+        let exit = inner.try_admit_exit(crate::lifecycle::ExitSource::Tray);
+        assert!(
+            matches!(exit, crate::lifecycle::ExitAdmission::Finalizing),
+            "{exit:?}"
+        );
+        let before_finalizing = std::fs::read(&manifest_path).unwrap();
+        for resp in all_plugin_write_responses(&inner).await {
+            let (status, body) = resp_json(resp).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{body}");
+            assert_eq!(body["error"], "启动器正在退出，不能开始新操作", "{body}");
+            assert!(inner.lifecycle.registry().is_empty());
+        }
+        assert!(matches!(inner.status().state, RunState::Stopped));
+        assert_eq!(std::fs::read(&manifest_path).unwrap(), before_finalizing);
+        assert!(gate_calls(&base).is_empty());
+
+        inner.abort_finalizing().unwrap();
+        drop(_env);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn batch_upgrade_registers_one_plugin_write_and_reports_progress() {
+        use std::os::unix::fs::PermissionsExt;
+        let _env_guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let base = temp_home("plugin-write-batch-progress-unix");
+        let home = base.join("dsh-home");
+        write_plugin_home(
+            &home,
+            &json!({
+                "name": "profile-web",
+                "dependencies": {"dsh-pet": "^1.0.0", "dsh-latest": "^1.0.0"},
+                "dsh": {"profile": {"bundles": ["dsh-pet"]}}
+            }),
+            &[("dsh-pet", "1.0.0"), ("dsh-latest", "1.0.0")],
+        );
+        let pnpm = base.join("fake-pnpm.sh");
+        write_text(
+            &pnpm,
+            "#!/bin/sh\nprintf '%s\\n' '{\"versions\":[\"1.0.0\",\"1.4.0\"],\"dist-tags\":{\"latest\":\"1.4.0\"}}'\n",
+        );
+        std::fs::set_permissions(&pnpm, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let dsh = install_gate_dsh(&base);
+        let _env = TestEnvRestore::set(&[
+            ("DSH_LAUNCHER_DSH_HOME", home.as_path()),
+            ("DSH_LAUNCHER_PNPM", pnpm.as_path()),
+        ]);
+        let mut cfg = crate::config::Config::default();
+        cfg.dsh_path = Some(dsh.to_string_lossy().to_string());
+        let inner = Inner::new(PathBuf::from("unused.json"), cfg, 0, None);
+
+        let task = tokio::spawn(handle_upgrade_batch(
+            State(inner.clone()),
+            HeaderMap::new(),
+            Bytes::from_static(br#"{"names":["dsh-pet","dsh-latest"]}"#),
+        ));
+        wait_for_gate(&base.join("started").join("started-1")).await;
+        let first = inner.lifecycle.registry().snapshot();
+        assert_eq!(first.len(), 1, "批量升级只登记一条：{first:?}");
+        assert_eq!(first[0].kind, crate::operations::OperationKind::PluginWrite);
+        assert_eq!(first[0].title, "批量升级插件");
+        assert_eq!(first[0].completed, Some(0));
+        assert_eq!(first[0].total, Some(2));
+        assert!(
+            first[0].detail.contains("dsh-pet") && first[0].detail.contains("第 1 项"),
+            "{}",
+            first[0].detail
+        );
+
+        release_gate(&base, 1);
+        wait_for_gate(&base.join("started").join("started-2")).await;
+        let second = inner.lifecycle.registry().snapshot();
+        assert_eq!(second.len(), 1, "第二项期间仍只有同一条登记：{second:?}");
+        assert_eq!(second[0].completed, Some(1));
+        assert_eq!(second[0].total, Some(2));
+        assert!(
+            second[0].detail.contains("dsh-latest") && second[0].detail.contains("第 2 项"),
+            "{}",
+            second[0].detail
+        );
+
+        release_gate(&base, 2);
+        let (status, out) = resp_json(task.await.unwrap()).await;
+        assert_eq!(status, StatusCode::OK, "{out}");
+        let results = out["results"].as_array().unwrap();
+        assert_eq!(results.len(), 2, "{out}");
+        assert!(results.iter().all(|r| r["status"] == "upgraded"), "{out}");
+        assert!(inner.lifecycle.registry().is_empty(), "完成后不得残留登记");
+        assert!(!is_write_active(&inner));
+        assert_eq!(gate_calls(&base).len(), 2, "两项各执行一次插件升级命令");
+
+        drop(_env);
         let _ = std::fs::remove_dir_all(&base);
     }
 }

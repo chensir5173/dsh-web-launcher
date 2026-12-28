@@ -1,7 +1,55 @@
 //! 配置：结构、默认值、校验、路径解析与读写。
 
 use serde::{Deserialize, Serialize};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+
+/// 主窗口收到普通关闭请求时的行为（JSON/CLI 值为 `ask` / `minimize` / `quit`）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CloseWindowAction {
+    /// 每次询问（缺省）。
+    #[default]
+    Ask,
+    /// 最小化到托盘。
+    Minimize,
+    /// 直接退出启动器。
+    Quit,
+}
+
+impl CloseWindowAction {
+    /// 返回序列化与 CLI 使用的规范小写名称。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::Minimize => "minimize",
+            Self::Quit => "quit",
+        }
+    }
+}
+
+impl std::fmt::Display for CloseWindowAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for CloseWindowAction {
+    type Err = String;
+
+    /// 严格解析小写枚举值；`Ask`、`hide`、空串等非法值返回错误。
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        match raw {
+            "ask" => Ok(Self::Ask),
+            "minimize" => Ok(Self::Minimize),
+            "quit" => Ok(Self::Quit),
+            other => Err(format!(
+                "closeWindowAction 只能是 \"ask\"、\"minimize\" 或 \"quit\"（收到：{}）",
+                other
+            )),
+        }
+    }
+}
 
 /// 配置（JSON 使用 camelCase 字段名）。
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -21,6 +69,9 @@ pub struct Config {
     pub open_window_on_launch: bool,
     pub window_mode: String,
     pub log_buffer_size: usize,
+    pub close_window_action: CloseWindowAction,
+    pub keep_dsh_on_exit: bool,
+    pub auto_check_launcher_updates: bool,
 }
 
 impl Default for Config {
@@ -40,6 +91,9 @@ impl Default for Config {
             open_window_on_launch: true,
             window_mode: "app".to_string(),
             log_buffer_size: 5000,
+            close_window_action: CloseWindowAction::Ask,
+            keep_dsh_on_exit: false,
+            auto_check_launcher_updates: true,
         }
     }
 }
@@ -164,31 +218,76 @@ pub fn load_config(path: &Path) -> Result<Config, String> {
     Ok(normalize(cfg))
 }
 
-/// 保存配置（先规范化；写临时文件后重命名，尽量原子）。
+/// 保存配置（兼容旧调用方）：委托给唯一的原子保存入口 `save_config_atomic`。
 pub fn save_config(path: &Path, cfg: &Config) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("创建配置目录失败（{}）：{}", parent.display(), e))?;
-        }
-    }
+    save_config_atomic(path, cfg)
+}
+
+/// 保存配置的唯一原子入口：同目录 pid 临时文件 → write + sync_all → rename，
+/// 成功后 fsync 父目录；Unix 上为 0600。任何失败都不改动原文件并清理本次临时文件。
+pub fn save_config_atomic(path: &Path, cfg: &Config) -> Result<(), String> {
+    static SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
     let mut text =
         serde_json::to_string_pretty(cfg).map_err(|e| format!("序列化配置失败：{}", e))?;
     text.push('\n');
+
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+    if let Some(parent) = parent {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("创建配置目录失败（{}）：{}", parent.display(), e))?;
+    }
+    let parent_for_sync = parent.unwrap_or_else(|| Path::new("."));
+
     let file_name = path
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| "config.json".to_string());
-    let tmp = path.with_file_name(format!("{}.tmp", file_name));
-    std::fs::write(&tmp, text.as_bytes())
-        .map_err(|e| format!("写入配置文件失败（{}）：{}", tmp.display(), e))?;
-    match std::fs::rename(&tmp, path) {
-        Ok(()) => Ok(()),
-        Err(e) => {
-            let _ = std::fs::remove_file(&tmp);
-            Err(format!("保存配置文件失败（{}）：{}", path.display(), e))
+    let tmp = path.with_file_name(format!("{}.{}.tmp", file_name, std::process::id()));
+
+    let write_result = (|| -> std::io::Result<()> {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
         }
+        let mut file = options.open(&tmp)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        Ok(())
+    })();
+
+    if let Err(e) = write_result {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("写入配置文件失败（{}）：{}", tmp.display(), e));
     }
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("保存配置文件失败（{}）：{}", path.display(), e));
+    }
+    if let Err(e) = sync_parent_dir(parent_for_sync) {
+        return Err(format!("刷新配置目录失败（{}）：{}", parent_for_sync.display(), e));
+    }
+    Ok(())
+}
+
+/// fsync 已重命名的父目录（Unix）；其它平台没有可移植的目录句柄 fsync。
+#[cfg(unix)]
+fn sync_parent_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::File::open(dir)?.sync_all()
+}
+
+#[cfg(not(unix))]
+fn sync_parent_dir(_dir: &Path) -> std::io::Result<()> {
+    Ok(())
 }
 
 /// 把命令行 key 映射到规范 camelCase 字段名（同时接受 snake_case 别名）。
@@ -208,6 +307,9 @@ pub fn canonical_config_key(key: &str) -> Option<&'static str> {
         "openWindowOnLaunch" | "open_window_on_launch" => "openWindowOnLaunch",
         "windowMode" | "window_mode" => "windowMode",
         "logBufferSize" | "log_buffer_size" => "logBufferSize",
+        "closeWindowAction" | "close_window_action" => "closeWindowAction",
+        "keepDshOnExit" | "keep_dsh_on_exit" => "keepDshOnExit",
+        "autoCheckLauncherUpdates" | "auto_check_launcher_updates" => "autoCheckLauncherUpdates",
         _ => return None,
     })
 }
@@ -216,6 +318,15 @@ fn parse_bool_value(key: &str, raw: &str) -> Result<bool, String> {
     match raw.trim() {
         "true" | "1" => Ok(true),
         "false" | "0" => Ok(false),
+        other => Err(format!("{} 必须是 true 或 false（收到：{}）", key, other)),
+    }
+}
+
+/// 严格布尔解析：只接受 `true` / `false`，不接受 1/0/yes/null。
+fn parse_strict_bool(key: &str, raw: &str) -> Result<bool, String> {
+    match raw.trim() {
+        "true" => Ok(true),
+        "false" => Ok(false),
         other => Err(format!("{} 必须是 true 或 false（收到：{}）", key, other)),
     }
 }
@@ -285,6 +396,16 @@ pub fn apply_config_kv(cfg: &mut Config, key: &str, raw: &str) -> Result<(), Str
                 "windowMode 不能为 null，只能是 \"app\" 或 \"browser\"".to_string()
             })?;
         }
+        "closeWindowAction" => {
+            let value = parse_opt_string(raw).ok_or_else(|| {
+                "closeWindowAction 不能为 null，只能是 ask、minimize 或 quit".to_string()
+            })?;
+            cfg.close_window_action = value.parse()?;
+        }
+        "keepDshOnExit" => cfg.keep_dsh_on_exit = parse_strict_bool(canon, raw)?,
+        "autoCheckLauncherUpdates" => {
+            cfg.auto_check_launcher_updates = parse_strict_bool(canon, raw)?
+        }
         "logBufferSize" => {
             let t = raw.trim();
             cfg.log_buffer_size = t
@@ -318,6 +439,9 @@ mod tests {
         assert!(c.open_window_on_launch);
         assert_eq!(c.window_mode, "app");
         assert_eq!(c.log_buffer_size, 5000);
+        assert_eq!(c.close_window_action, CloseWindowAction::Ask);
+        assert!(!c.keep_dsh_on_exit);
+        assert!(c.auto_check_launcher_updates);
         assert!(validate(&c).is_ok());
     }
 
@@ -340,6 +464,9 @@ mod tests {
             "openWindowOnLaunch",
             "windowMode",
             "logBufferSize",
+            "closeWindowAction",
+            "keepDshOnExit",
+            "autoCheckLauncherUpdates",
         ] {
             assert!(v.get(k).is_some(), "missing key {k}");
         }
@@ -354,6 +481,9 @@ mod tests {
         assert_eq!(c.profile, "web");
         assert!(c.auto_start);
         assert_eq!(c.log_buffer_size, 5000);
+        assert_eq!(c.close_window_action, CloseWindowAction::Ask);
+        assert!(!c.keep_dsh_on_exit);
+        assert!(c.auto_check_launcher_updates);
     }
 
     #[test]
@@ -501,6 +631,292 @@ mod tests {
         std::fs::write(dir.join("bad.json"), "{ not json").unwrap();
         let err = load_config(&dir.join("bad.json")).unwrap_err();
         assert!(err.contains("解析配置文件失败"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn close_window_action_roundtrips_three_values() {
+        assert_eq!(CloseWindowAction::default(), CloseWindowAction::Ask);
+        for (action, text) in [
+            (CloseWindowAction::Ask, "ask"),
+            (CloseWindowAction::Minimize, "minimize"),
+            (CloseWindowAction::Quit, "quit"),
+        ] {
+            assert_eq!(action.as_str(), text);
+            assert_eq!(action.to_string(), text);
+            assert_eq!(text.parse::<CloseWindowAction>().unwrap(), action);
+            let json_value = serde_json::to_value(action).unwrap();
+            assert_eq!(json_value, json!(text));
+            assert_eq!(
+                serde_json::from_value::<CloseWindowAction>(json_value).unwrap(),
+                action
+            );
+
+            let c = Config {
+                close_window_action: action,
+                ..Default::default()
+            };
+            let serialized = serde_json::to_value(&c).unwrap();
+            assert_eq!(serialized["closeWindowAction"], json!(text));
+            let back: Config = serde_json::from_value(serialized).unwrap();
+            assert_eq!(back.close_window_action, action);
+        }
+    }
+
+    #[test]
+    fn invalid_close_window_action_is_rejected_without_mutating() {
+        let mut c = Config {
+            close_window_action: CloseWindowAction::Minimize,
+            ..Default::default()
+        };
+        for bad in ["hide", "", "Ask", "MINIMIZE", "null", "~"] {
+            let err = apply_config_kv(&mut c, "closeWindowAction", bad).unwrap_err();
+            assert!(err.contains("closeWindowAction"), "{bad:?}: {err}");
+            assert_eq!(c.close_window_action, CloseWindowAction::Minimize);
+        }
+        // JSON 里的枚举值同样严格；只有缺失该字段时才走缺省。
+        for bad in [
+            json!("hide"),
+            json!(""),
+            json!("Ask"),
+            json!("MINIMIZE"),
+            json!(1),
+            serde_json::Value::Null,
+        ] {
+            let parsed =
+                serde_json::from_value::<Config>(json!({"closeWindowAction": bad.clone()}));
+            assert!(parsed.is_err(), "bad JSON value {bad} should fail");
+        }
+        let missing: Config = serde_json::from_value(json!({"host": "0.0.0.0"})).unwrap();
+        assert_eq!(missing.close_window_action, CloseWindowAction::Ask);
+    }
+
+    #[test]
+    fn keep_dsh_on_exit_requires_strict_booleans() {
+        let mut c = Config::default();
+        assert!(!c.keep_dsh_on_exit);
+        apply_config_kv(&mut c, "keepDshOnExit", "true").unwrap();
+        assert!(c.keep_dsh_on_exit);
+        for bad in ["1", "0", "yes", "null", "TRUE", ""] {
+            let err = apply_config_kv(&mut c, "keepDshOnExit", bad).unwrap_err();
+            assert!(err.contains("keepDshOnExit"), "{bad:?}: {err}");
+            assert!(c.keep_dsh_on_exit, "must stay unchanged after {bad:?}");
+        }
+        apply_config_kv(&mut c, "keep_dsh_on_exit", "false").unwrap();
+        assert!(!c.keep_dsh_on_exit);
+        for bad in [
+            json!("yes"),
+            json!(1),
+            json!(0),
+            json!("true"),
+            serde_json::Value::Null,
+        ] {
+            let parsed = serde_json::from_value::<Config>(json!({"keepDshOnExit": bad.clone()}));
+            assert!(parsed.is_err(), "bad JSON value {bad} should fail");
+        }
+        let parsed: Config = serde_json::from_value(json!({"keepDshOnExit": true})).unwrap();
+        assert!(parsed.keep_dsh_on_exit);
+        let missing: Config = serde_json::from_value(json!({})).unwrap();
+        assert!(!missing.keep_dsh_on_exit);
+    }
+
+    #[test]
+    fn auto_check_launcher_updates_defaults_true_and_requires_strict_booleans() {
+        // 旧配置没有该字段时保持启用；显式 false 才能关闭自动检查。
+        let c: Config =
+            serde_json::from_value(json!({"profile": "web", "autoStart": true})).unwrap();
+        assert!(c.auto_check_launcher_updates);
+        let mut c2 = Config::default();
+        apply_config_kv(&mut c2, "autoCheckLauncherUpdates", "false").unwrap();
+        assert!(!c2.auto_check_launcher_updates);
+        apply_config_kv(&mut c2, "auto_check_launcher_updates", "true").unwrap();
+        assert!(c2.auto_check_launcher_updates);
+        assert_eq!(
+            canonical_config_key("auto_check_launcher_updates"),
+            Some("autoCheckLauncherUpdates")
+        );
+
+        // CLI 值严格为 true/false；失败不得改动内存。
+        let mut c = Config {
+            auto_check_launcher_updates: false,
+            ..Default::default()
+        };
+        for bad in ["1", "0", "yes", "no", "null", "TRUE", "False", ""] {
+            let err = apply_config_kv(&mut c, "autoCheckLauncherUpdates", bad).unwrap_err();
+            assert!(err.contains("autoCheckLauncherUpdates"), "{bad:?}: {err}");
+            assert!(!c.auto_check_launcher_updates, "must stay unchanged after {bad:?}");
+        }
+        apply_config_kv(&mut c, "autoCheckLauncherUpdates", "true").unwrap();
+        assert!(c.auto_check_launcher_updates);
+
+        // 配置文件/HTTP JSON 的布尔值也严格；非法值不改变原配置。
+        for bad in [
+            json!("yes"),
+            json!("true"),
+            json!(1),
+            json!(0),
+            serde_json::Value::Null,
+        ] {
+            let parsed = serde_json::from_value::<Config>(json!({
+                "autoCheckLauncherUpdates": bad.clone()
+            }));
+            assert!(parsed.is_err(), "bad JSON value {bad} should fail");
+        }
+        let parsed: Config =
+            serde_json::from_value(json!({"autoCheckLauncherUpdates": false})).unwrap();
+        assert!(!parsed.auto_check_launcher_updates);
+        let value = serde_json::to_value(&parsed).unwrap();
+        assert_eq!(value["autoCheckLauncherUpdates"], json!(false));
+    }
+
+    #[test]
+    fn new_config_keys_have_camel_and_snake_aliases() {
+        assert_eq!(
+            canonical_config_key("closeWindowAction"),
+            Some("closeWindowAction")
+        );
+        assert_eq!(
+            canonical_config_key("close_window_action"),
+            Some("closeWindowAction")
+        );
+        assert_eq!(canonical_config_key("keepDshOnExit"), Some("keepDshOnExit"));
+        assert_eq!(
+            canonical_config_key("keep_dsh_on_exit"),
+            Some("keepDshOnExit")
+        );
+
+        let mut c = Config::default();
+        apply_config_kv(&mut c, "closeWindowAction", "quit").unwrap();
+        assert_eq!(c.close_window_action, CloseWindowAction::Quit);
+        apply_config_kv(&mut c, "close_window_action", "minimize").unwrap();
+        assert_eq!(c.close_window_action, CloseWindowAction::Minimize);
+        apply_config_kv(&mut c, "closeWindowAction", "ask").unwrap();
+        assert_eq!(c.close_window_action, CloseWindowAction::Ask);
+        apply_config_kv(&mut c, "keepDshOnExit", "true").unwrap();
+        assert!(c.keep_dsh_on_exit);
+        apply_config_kv(&mut c, "keep_dsh_on_exit", "false").unwrap();
+        assert!(!c.keep_dsh_on_exit);
+    }
+
+    #[test]
+    fn load_config_rejects_stored_invalid_new_fields() {
+        let dir = unique_test_dir("invalid-load");
+        for (name, content) in [
+            ("bad-action.json", r#"{"closeWindowAction":"hide"}"#),
+            ("bad-keep.json", r#"{"keepDshOnExit":"yes"}"#),
+            (
+                "bad-auto-check.json",
+                r#"{"autoCheckLauncherUpdates":"yes"}"#,
+            ),
+        ] {
+            let path = dir.join(name);
+            std::fs::write(&path, content).unwrap();
+            let err = load_config(&path).unwrap_err();
+            assert!(err.contains("解析配置文件失败"), "{err}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn unique_test_dir(label: &str) -> PathBuf {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "dsh-web-launcher-cfg-test-{}-{}-{}",
+            std::process::id(),
+            label,
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn tmp_entries(dir: &Path) -> Vec<String> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
+            .filter(|name| name.ends_with(".tmp"))
+            .collect()
+    }
+
+    #[test]
+    fn save_config_atomic_writes_full_json_with_mode_0600() {
+        let dir = unique_test_dir("save-atomic");
+        let path = dir.join("config.json");
+        let c = Config {
+            host: Some("0.0.0.0".into()),
+            close_window_action: CloseWindowAction::Quit,
+            keep_dsh_on_exit: true,
+            ..Default::default()
+        };
+
+        save_config_atomic(&path, &c).unwrap();
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(raw.ends_with('\n'));
+        assert_eq!(serde_json::from_str::<Config>(&raw).unwrap(), c);
+        assert!(
+            tmp_entries(&dir).is_empty(),
+            "leftover: {:?}",
+            tmp_entries(&dir)
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        let replaced = Config {
+            close_window_action: CloseWindowAction::Minimize,
+            keep_dsh_on_exit: false,
+            ..c.clone()
+        };
+        save_config_atomic(&path, &replaced).unwrap();
+        assert_eq!(load_config(&path).unwrap(), replaced);
+        assert!(tmp_entries(&dir).is_empty());
+        // 旧入口仍是同一原子实现（0600 一致，且不残留临时文件）。
+        save_config(&path, &replaced).unwrap();
+        assert!(tmp_entries(&dir).is_empty());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_config_atomic_fails_when_parent_is_regular_file() {
+        let dir = unique_test_dir("fail-parent");
+        let blocker = dir.join("blocker");
+        std::fs::write(&blocker, b"not a directory").unwrap();
+        let err =
+            save_config_atomic(&blocker.join("config.json"), &Config::default()).unwrap_err();
+        assert!(err.contains("创建配置目录失败"), "{err}");
+        assert_eq!(std::fs::read(&blocker).unwrap(), b"not a directory");
+        assert!(std::fs::metadata(&blocker).unwrap().is_file());
+        assert!(tmp_entries(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_config_atomic_failure_keeps_original_and_cleans_up() {
+        let dir = unique_test_dir("fail-write");
+        let path = dir.join("config.json");
+        let original = b"original bytes that must survive".to_vec();
+        std::fs::write(&path, &original).unwrap();
+
+        // 占住本进程的临时文件路径，在 rename 之前制造一次确定的写失败。
+        let tmp = dir.join(format!("config.json.{}.tmp", std::process::id()));
+        std::fs::create_dir(&tmp).unwrap();
+        let err = save_config_atomic(&path, &Config::default()).unwrap_err();
+        assert!(err.contains("写入配置文件失败"), "{err}");
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        assert!(tmp.is_dir(), "pre-existing blocker must not be removed");
+
+        std::fs::remove_dir(&tmp).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

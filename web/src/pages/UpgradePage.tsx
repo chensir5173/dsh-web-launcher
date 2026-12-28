@@ -7,6 +7,7 @@ import { VERSION_PREVIEW_LIMIT, previewVersions } from '../lib/versionList'
 import { formatNumber } from '../lib/utils'
 import { Icon } from '../components/Icon'
 import { Switch } from '../components/Switch'
+import { LauncherUpdateCard } from '../components/LauncherUpdateCard'
 
 type VersionTab = 'all' | 'stable' | 'prerelease'
 
@@ -148,6 +149,8 @@ export function UpgradePage() {
           </button>
         </div>
       </div>
+
+      <LauncherUpdateCard />
 
       <section className="facts" aria-label="版本事实">
         <div className="fact">

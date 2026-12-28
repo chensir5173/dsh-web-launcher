@@ -1,4 +1,4 @@
-// tests/build-release-preflight.test.mjs — 构建脚本缺少 npm/cargo 等环境时的提示与退出行为（node:test，零依赖）。
+// tests/build-release-preflight.test.mjs — 构建脚本缺少 npm/cargo、打包脚本/契约文件时的提示与退出行为（node:test，零依赖）。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -10,6 +10,9 @@ import {
   requiredTools,
   findMissingTools,
   formatMissingEnvironment,
+  requiredRepoFiles,
+  findMissingRepoFiles,
+  formatMissingRepoFiles,
 } from '../scripts/build-release.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -81,6 +84,52 @@ test('--help 在受限环境仍可直接使用并退出 0', () => {
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('requiredRepoFiles: 覆盖 package-contract、平台打包脚本、README 与图标源', () => {
+  const darwinSkip = requiredRepoFiles('darwin', true);
+  for (const rel of ['Cargo.toml', 'README.md', 'scripts/release/package-contract.mjs', 'scripts/package-macos.sh', 'design/brand-icon.png', 'web/dist/index.html']) {
+    assert.ok(darwinSkip.includes(rel), rel);
+  }
+  const darwinFull = requiredRepoFiles('darwin', false);
+  assert.ok(!darwinFull.includes('web/dist/index.html'), '完整构建会重新生成 web/dist');
+  assert.ok(darwinFull.includes('scripts/package-macos.sh'));
+  const win = requiredRepoFiles('win32', true);
+  assert.ok(win.includes('scripts/release/package-contract.mjs'));
+  assert.ok(win.includes('scripts/package-release.ps1'));
+  assert.ok(win.includes('README.md'));
+  assert.ok(!win.includes('scripts/package-macos.sh'));
+});
+
+test('findMissingRepoFiles: 按存在性注入返回缺失的契约/打包脚本（顺序稳定）', () => {
+  const darwinMissing = findMissingRepoFiles('darwin', '/fixture-root', true, (p) => /Cargo\.toml$/.test(p));
+  assert.deepEqual(darwinMissing, [
+    'README.md',
+    'scripts/release/package-contract.mjs',
+    'scripts/package-macos.sh',
+    'design/brand-icon.png',
+    'web/dist/index.html',
+  ]);
+  const winMissing = findMissingRepoFiles('win32', '/fixture-root', false, () => false);
+  assert.deepEqual(winMissing, ['Cargo.toml', 'README.md', 'scripts/release/package-contract.mjs', 'scripts/package-release.ps1']);
+  assert.deepEqual(findMissingRepoFiles('darwin', '/fixture-root', true, () => true), []);
+});
+
+test('formatMissingRepoFiles: 中文提示列出缺失文件与 web/dist 构建指引，不含异常堆栈', () => {
+  const missing = ['scripts/release/package-contract.mjs', 'scripts/package-macos.sh', 'web/dist/index.html'];
+  const message = formatMissingRepoFiles(missing, true);
+  assert.ok(message.includes('[缺少打包脚本或文件]'));
+  for (const rel of missing) assert.ok(message.includes(rel), rel);
+  assert.ok(message.includes('npm ci && npm run build'));
+  assert.ok(message.includes('本次未执行任何'));
+  assert.ok(!message.includes('构建开始'));
+  assert.ok(!message.includes('spawnSync'));
+  assert.ok(!message.includes('ENOENT'));
+  assert.ok(!/\n\s+at /.test(message));
+  // 仅缺打包脚本时不必打印 web/dist 指引
+  const scriptOnly = formatMissingRepoFiles(['scripts/release/package-contract.mjs'], false);
+  assert.ok(scriptOnly.includes('[缺少打包脚本或文件]'));
+  assert.ok(!scriptOnly.includes('npm ci && npm run build'));
 });
 
 test('--skip-build 缺少打包工具时打印中文提示并以 1 退出，不进入打包、不抛堆栈', () => {

@@ -1,0 +1,30 @@
+//! 启动器自更新模块族：状态存储、Release 发现、检查调度、界面控制与安装事务。
+//!
+//! 所有子模块都在此一次声明，后续实现只改各自文件，避免并行修改 mod.rs。
+
+pub mod admission;
+pub mod archive;
+pub mod backup;
+pub mod boot;
+pub mod commit;
+pub mod delivery;
+pub mod download;
+pub mod guard;
+pub mod handoff;
+pub mod health;
+pub mod install_port;
+pub mod layout;
+pub mod model;
+pub mod platform;
+pub mod recovery;
+pub mod release;
+pub mod restart;
+pub mod routes;
+pub mod schedule;
+pub mod semver;
+pub mod service;
+pub mod store;
+pub mod supervisor;
+pub mod switch;
+pub mod transaction;
+pub mod transport;

@@ -1,7 +1,14 @@
 //! dsh-web-launcher 可执行入口。
 
 fn main() {
-    // .app 从 Finder 启动时不会读取 shell 的 PATH：在 Tokio 运行时创建线程之前补齐。
+    // 内部监督者角色：任何窗口/托盘/运行时/CLI 逻辑之前识别；不进入公开帮助。
+    if let Some(code) = dsh_web_launcher::update::supervisor::run_from_env() {
+        std::process::exit(code);
+    }
+    // macOS 正常用户启动：在创建 Tokio 线程之前读取一次交互式 zsh 的导出环境，再为 GUI 补齐 PATH。
+    // 内部监督者/受监看子进程由 startup_env 检测并跳过，不重复执行 zsh。
+    #[cfg(target_os = "macos")]
+    dsh_web_launcher::macos::load_zsh_environment_for_startup();
     #[cfg(target_os = "macos")]
     dsh_web_launcher::macos::augment_path_for_gui();
 

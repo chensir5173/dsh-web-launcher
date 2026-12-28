@@ -1,0 +1,204 @@
+/* DSH Web Launcher · 启动器更新横幅、侧栏标记与详情/进度弹框（CR-12）
+ * 参数取自 design/self-update/update.css / tokens.css；全部使用 .lud-* 局部类名，
+ * 避免与 close-behavior.css 的 .dialog/.dlg-* 或其它页面样式冲突。*/
+
+/* ---------- 全页横幅 ---------- */
+.lud-banner{display:flex;align-items:center;gap:10px;padding:8px 12px;margin-bottom:10px;border:1px solid #C9D8FB;border-radius:10px;background:linear-gradient(90deg,#F1F6FF 0%,#F8FAFF 100%);flex:none;min-width:0}
+.lud-ub-mark{width:30px;height:30px;border-radius:8px;display:grid;place-items:center;flex:none;background:var(--primary-soft);color:var(--primary)}
+.lud-ub-mark .ic{width:17px;height:17px}
+.lud-ub-copy{flex:1;min-width:0}
+.lud-ub-title{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:13px;font-weight:600;line-height:1.4;color:var(--text)}
+.lud-ub-title code{font-family:var(--mono);font-size:12px;font-weight:600;color:var(--primary);background:#E5EDFF;border-radius:4px;padding:1px 5px}
+.lud-ub-chip{display:inline-flex;align-items:center;height:18px;padding:0 6px;border-radius:999px;background:var(--teal-soft);color:var(--success);font-size:11px;font-weight:600}
+.lud-ub-sub{font-size:12px;line-height:1.45;color:var(--muted);margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lud-ub-actions{display:flex;align-items:center;gap:6px;flex:none}
+.lud-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:30px;padding:0 11px;border-radius:var(--radius);font-size:12px;font-weight:500;border:1px solid var(--line-strong);background:var(--surface);color:var(--text);white-space:nowrap;transition:background var(--dur) var(--ease),border-color var(--dur) var(--ease),transform var(--dur-fast) var(--ease)}
+.lud-btn:hover:not(:disabled){background:var(--surface-2);border-color:#B6C2D4}
+.lud-btn:active:not(:disabled){transform:scale(.97)}
+.lud-btn:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
+.lud-btn.primary{background:var(--primary);border-color:var(--primary);color:#fff;font-weight:600}
+.lud-btn.primary:hover:not(:disabled){background:#1F4BE2;border-color:#1F4BE2}
+.lud-btn:disabled{opacity:.55;cursor:not-allowed}
+.lud-btn .ic{width:14px;height:14px}
+
+/* ---------- 侧栏启动器版本标记 ---------- */
+.side-foot .launch-foot{margin-top:10px;padding-top:9px;border-top:1px solid var(--line-soft)}
+.side-foot .launch-foot .ver{color:var(--text);font-family:var(--mono);font-size:12px;display:flex;align-items:center;justify-content:space-between}
+.side-foot .launch-foot .lt{display:flex;align-items:center;gap:5px;margin-top:4px;font-size:12px;line-height:1.4;color:var(--primary);background:transparent;border:0;padding:0 0 0 0;min-height:24px;text-align:left;font-weight:500;border-radius:4px}
+.side-foot .launch-foot .lt .ic{width:13px;height:13px;flex:none}
+.side-foot .launch-foot .lt:hover{text-decoration:underline}
+.side-foot .launch-foot .lt:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
+.side-foot .launch-foot .lt:disabled{cursor:default;text-decoration:none}
+
+/* ---------- 弹框框架 ---------- */
+.lud-scrim{position:fixed;inset:0;z-index:210;display:flex;align-items:center;justify-content:center;padding:24px;background:rgba(15,23,42,.44);-webkit-backdrop-filter:blur(2px);backdrop-filter:blur(2px);animation:lud-scrim-in .18s var(--ease);overscroll-behavior:contain}
+.lud-dialog{position:relative;width:560px;max-width:calc(100vw - 48px);max-height:calc(100vh - 48px);overflow:auto;overscroll-behavior:contain;background:var(--surface);border:1px solid rgba(255,255,255,.7);border-radius:14px;padding:21px 24px 17px;box-shadow:0 28px 64px -16px rgba(2,6,23,.46),0 10px 24px rgba(2,6,23,.16);animation:lud-dialog-in .22s var(--ease)}
+.lud-dialog:focus{outline:none}
+.lud-dialog.lud-progress{width:532px}
+@keyframes lud-scrim-in{from{opacity:0}to{opacity:1}}
+@keyframes lud-dialog-in{from{opacity:0;transform:translateY(8px) scale(.985)}to{opacity:1;transform:translateY(0) scale(1)}}
+
+.lud-dlg-head{display:flex;align-items:flex-start;gap:13px;margin-bottom:14px}
+.lud-dlg-mark{display:grid;place-items:center;width:44px;height:44px;border-radius:12px;flex:none;overflow:hidden;background:var(--primary-soft);color:var(--primary);border:1px solid #D8E3FA}
+.lud-dlg-mark.lud-app{border-color:var(--line-soft);background:#fff;box-shadow:0 2px 6px rgba(15,23,42,.08)}
+.lud-dlg-mark.lud-app img{width:100%;height:100%;object-fit:cover;display:block}
+.lud-dlg-mark .ic{width:22px;height:22px}
+.lud-dlg-mark.is-ok{background:var(--teal-soft);border-color:#C4E4E1;color:var(--success)}
+.lud-dlg-mark.is-warn{background:#FFF3E0;border-color:#F3D6AE;color:var(--warn)}
+.lud-dlg-mark.is-err{background:#FDECEA;border-color:#F2CCC7;color:var(--danger)}
+.lud-dlg-heading{min-width:0;flex:1}
+.lud-dlg-heading h2{font-size:18px;line-height:1.35;font-weight:600;letter-spacing:-.01em;color:var(--text);overflow-wrap:anywhere}
+.lud-dlg-heading p{margin-top:4px;font-size:12.5px;line-height:1.6;color:var(--muted);overflow-wrap:anywhere}
+.lud-dlg-heading p code{font-family:var(--mono);font-size:12px;color:#455A75}
+
+/* ---------- 详情：版本条 / 事实 / Release 正文 ---------- */
+.lud-ver-strip{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px}
+.lud-ver-from{display:inline-flex;flex-direction:column;justify-content:center;height:34px;padding:0 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface-2);font-family:var(--mono);font-size:12.5px;color:var(--muted);line-height:1.2}
+.lud-ver-from .lud-k{font-family:var(--font);font-size:11px;color:var(--muted)}
+.lud-ver-arrow{width:15px;height:15px;flex:none;color:#94A3B8;transform:rotate(-90deg)}
+.lud-ver-to{display:inline-flex;align-items:baseline;gap:6px;height:38px;padding:0 11px;border-radius:9px;border:1px solid #C8D9FB;background:var(--primary-soft);color:var(--primary);line-height:1.2;flex-wrap:wrap;align-content:center;max-width:100%}
+.lud-ver-to .lud-k{font-size:11px;font-weight:600;color:#4165C4}
+.lud-ver-to b{font-family:var(--mono);font-size:14px;font-weight:600;overflow-wrap:anywhere}
+.lud-new{font-size:11px;font-weight:700;padding:0 5px;border-radius:4px;background:var(--primary);color:#fff;line-height:18px}
+.lud-release-facts{display:flex;align-items:center;gap:16px;flex-wrap:wrap;margin-bottom:13px;padding-left:2px;font-size:12px;color:var(--muted)}
+.lud-rf{display:inline-flex;align-items:center;gap:5px;white-space:nowrap;min-width:0}
+.lud-rf .ic{width:13px;height:13px;flex:none;color:#7D8DA3}
+.lud-rf b{font-weight:500;color:#425570}
+.lud-notes{margin-bottom:12px}
+.lud-notes .lud-notes-label{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;font-size:12px;font-weight:600;color:var(--text)}
+.lud-notes .lud-notes-source{font-weight:400;color:#64748B;font-size:11px}
+.lud-notes .release-notes-body{min-width:0}
+.lud-notes .release-notes-paragraph{margin:0 0 8px;font-size:12.5px;line-height:1.6;color:#3F5169;overflow-wrap:anywhere}
+.lud-notes .release-notes-paragraph:last-child{margin-bottom:0}
+.lud-notes .release-notes{margin:0 0 10px;padding:0;list-style:none;display:flex;flex-direction:column;gap:3px}
+.lud-notes .release-notes:last-child{margin-bottom:0}
+.lud-notes .release-notes li{position:relative;padding-left:12px;font-size:12.5px;line-height:1.6;color:#3F5169;overflow-wrap:anywhere}
+.lud-notes .release-notes li::before{content:'';position:absolute;left:2px;top:8px;width:4px;height:4px;border-radius:50%;background:#A5B4C8}
+.lud-notes .release-notes code,.lud-notes .release-notes-paragraph code{font-family:var(--mono);font-size:11.5px;color:#3B5070;background:var(--surface-2);padding:0 3px;border-radius:3px}
+.lud-notes .release-notes a{color:var(--primary);text-decoration:underline;overflow-wrap:anywhere}
+.lud-notes .release-notes a:focus-visible,.lud-notes .release-notes-paragraph a:focus-visible{outline:2px solid var(--primary);outline-offset:2px;border-radius:2px}
+.lud-notes .release-notes-empty{font-size:12.5px;line-height:1.6;color:var(--muted)}
+.lud-notes .release-notes-error{margin-top:6px;font-size:12px;line-height:1.55;color:var(--danger);overflow-wrap:anywhere}
+
+/* ---------- 详情：阻止原因 / 交接说明 ---------- */
+.lud-flow-alert{display:flex;align-items:flex-start;gap:9px;margin-bottom:12px;padding:10px 12px;border:1px solid #F0D5AA;border-radius:9px;background:#FFF8EE;min-width:0}
+.lud-flow-alert .lud-flow-ico{width:16px;height:16px;flex:none;margin-top:2px;color:var(--warn)}
+.lud-flow-copy{min-width:0;flex:1}
+.lud-flow-copy b{display:block;font-size:12.5px;line-height:1.5;font-weight:600;color:#73450F;overflow-wrap:anywhere}
+.lud-flow-copy p{font-size:12px;line-height:1.6;color:#7E5A2E;margin-top:1px;overflow-wrap:anywhere}
+.lud-flow-copy p code{font-family:var(--mono);font-size:11.5px;color:#6B410D}
+.lud-flow-msg{display:block;margin-top:4px;padding:5px 8px;border-radius:6px;background:rgba(180,83,9,.08);font-size:11.5px;line-height:1.55;color:#6B410D;overflow-wrap:anywhere}
+.lud-handoff-note{display:flex;align-items:flex-start;gap:8px;padding:9px 11px;border:1px solid #C6E4E1;border-radius:9px;background:var(--teal-soft);min-width:0;margin-bottom:2px}
+.lud-handoff-note>.ic{width:15px;height:15px;flex:none;margin-top:2px;color:var(--success)}
+.lud-handoff-copy{min-width:0}
+.lud-handoff-copy b{display:block;font-size:12px;line-height:1.5;font-weight:600;color:#124C49}
+.lud-handoff-copy p{font-size:12px;line-height:1.55;color:#356260;overflow-wrap:anywhere}
+.lud-handoff-note.is-neutral{border-color:var(--line);background:var(--surface-2)}
+.lud-handoff-note.is-neutral>.ic{color:#627891}
+.lud-handoff-note.is-neutral .lud-handoff-copy b{color:#34475F}
+.lud-handoff-note.is-neutral .lud-handoff-copy p{color:var(--muted)}
+.lud-inline-error{margin-top:10px;padding:7px 10px;border:1px solid var(--danger-border);border-radius:8px;background:#FDF3F1;font-size:12px;line-height:1.55;color:#A93B2F;overflow-wrap:anywhere}
+
+/* ---------- 弹框底部按钮 ---------- */
+.lud-dlg-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:16px;flex-wrap:wrap}
+.lud-dlg-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-left:auto;flex-wrap:wrap}
+.lud-dlg-btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;height:34px;padding:0 14px;border-radius:var(--radius);font-size:12.5px;font-weight:500;border:1px solid var(--line-strong);background:var(--surface);color:var(--text);white-space:nowrap;transition:background var(--dur) var(--ease),border-color var(--dur) var(--ease),transform var(--dur-fast) var(--ease)}
+.lud-dlg-btn:hover:not(:disabled){background:var(--surface-2);border-color:#B6C2D4}
+.lud-dlg-btn:active:not(:disabled){transform:scale(.97)}
+.lud-dlg-btn:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
+.lud-dlg-btn.primary{background:var(--primary);border-color:var(--primary);color:#fff;font-weight:600;padding:0 15px}
+.lud-dlg-btn.primary:hover:not(:disabled){background:#1F4BE2;border-color:#1F4BE2}
+.lud-dlg-btn.ghost{border-color:transparent;background:transparent;color:var(--muted);padding:0 6px}
+.lud-dlg-btn.ghost:hover:not(:disabled){background:var(--surface-2);border-color:transparent;color:var(--text)}
+.lud-dlg-btn:disabled{opacity:1;background:#EDF2F8;border-color:#E0E7F0;color:#6B7C93;cursor:not-allowed;font-weight:600}
+.lud-dlg-btn.ghost:disabled{background:transparent;border-color:transparent;color:#8A97AA}
+.lud-dlg-btn .ic{width:15px;height:15px}
+.lud-footer-reason{font-size:12px;line-height:1.55;color:#7E5A2E;margin-top:10px;overflow-wrap:anywhere}
+.lud-result-note{font-size:12px;line-height:1.55;color:var(--muted);min-width:0;flex:1 1 auto}
+
+/* ---------- 进度视图 ---------- */
+.lud-progress-view{min-width:0}
+.lud-pg-lead{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:6px}
+.lud-pg-label{font-size:12.5px;font-weight:600;color:var(--text)}
+.lud-pg-percent{font-family:var(--mono);font-size:20px;line-height:1;font-weight:600;color:var(--primary);letter-spacing:-.02em;white-space:nowrap}
+.lud-pg-percent small{font-size:12px;font-weight:500;margin-left:1px}
+.lud-progress-track{height:6px;border-radius:999px;background:#E7EEF8;overflow:hidden;margin-bottom:6px}
+.lud-progress-track.is-indeterminate{background:linear-gradient(90deg,#DCE7F8 0%,#E7EEF8 50%,#DCE7F8 100%)}
+.lud-progress-fill{height:100%;border-radius:999px;background:linear-gradient(90deg,#2457F5,#4C7DF7);transition:width var(--dur) var(--ease)}
+.lud-progress-fill.p100{background:linear-gradient(90deg,#369794,#0F8F8E)}
+.lud-pg-meta{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:13px;font-size:12px;line-height:1.5;color:var(--muted)}
+.lud-pg-meta .lud-mono{font-family:var(--mono);font-size:11.5px;color:#536984}
+.lud-pg-meta .lud-eta{color:#5E6E85;overflow-wrap:anywhere}
+.lud-pg-steps{display:flex;flex-direction:column;gap:5px;padding:9px 11px;border:1px solid var(--line-soft);border-radius:9px;background:var(--surface-2);margin-bottom:11px}
+.lud-pg-step{display:flex;align-items:center;gap:8px;min-width:0;min-height:24px}
+.lud-pg-ico{display:grid;place-items:center;width:18px;height:18px;border-radius:50%;flex:none;background:#E5ECF6;color:#536781;font-size:11px;font-family:var(--mono);font-weight:600}
+.lud-pg-ico .ic{width:12px;height:12px}
+.lud-pg-step.is-active .lud-pg-ico{background:var(--primary-soft);color:var(--primary)}
+.lud-pg-step.is-done .lud-pg-ico{background:var(--teal-soft);color:var(--success)}
+.lud-pg-step .lud-step-t{font-size:12px;font-weight:500;color:#586A82;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.lud-pg-step.is-active .lud-step-t{color:var(--text);font-weight:600}
+.lud-pg-step.is-done .lud-step-t{color:#42606E}
+.lud-pg-sub{margin-left:auto;font-family:var(--mono);font-size:11px;color:#90A0B4;white-space:nowrap;flex:none}
+.lud-pg-step.is-active .lud-pg-sub{color:var(--primary);font-weight:500;font-family:var(--font)}
+.lud-pg-step.is-done .lud-pg-sub{color:var(--success);font-family:var(--font)}
+.lud-progress .lud-handoff-note{margin-bottom:0}
+
+/* ---------- 结果视图 ---------- */
+.lud-result-view{min-width:0}
+.lud-result-body{display:flex;flex-direction:column;gap:10px;min-width:0}
+.lud-result-copy{font-size:12.5px;line-height:1.65;color:#405269;overflow-wrap:anywhere}
+.lud-result-copy b{font-weight:600;color:var(--text)}
+.lud-result-copy code{font-family:var(--mono);font-size:12px;color:#334B6C;background:var(--surface-2);border-radius:4px;padding:0 4px}
+.lud-result-detail{margin:0;font-size:12.5px;line-height:1.6;color:#405269;overflow-wrap:anywhere}
+.lud-result-box{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 11px;border:1px solid var(--line);border-radius:9px;background:var(--surface-2);min-width:0}
+.lud-rb-left{display:flex;align-items:flex-start;gap:8px;min-width:0;flex:1}
+.lud-rb-ic{width:16px;height:16px;flex:none;color:#7B8CA2}
+.lud-rb-copy{min-width:0}
+.lud-rb-k{font-size:11px;color:var(--muted);line-height:1.45}
+.lud-rb-v{font-family:var(--mono);font-size:12px;font-weight:500;color:var(--text);line-height:1.5;overflow-wrap:anywhere;word-break:break-word}
+.lud-rb-tag{display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 7px;border-radius:5px;background:var(--teal-soft);color:var(--success);font-size:11px;font-weight:600;flex:none;white-space:nowrap}
+.lud-rb-tag .ic{width:12px;height:12px}
+.lud-result-list{display:flex;flex-direction:column;border:1px solid var(--line);border-radius:9px;overflow:hidden;background:var(--surface)}
+.lud-result-row{display:flex;align-items:center;gap:8px;min-height:32px;padding:5px 10px;font-size:12px;color:#425570;min-width:0}
+.lud-result-row+.lud-result-row{border-top:1px solid var(--line-soft)}
+.lud-rr-ic{width:14px;height:14px;flex:none}
+.lud-result-row.is-ok .lud-rr-ic{color:var(--success)}
+.lud-result-row.is-warn .lud-rr-ic{color:var(--warn)}
+.lud-rr-val{margin-left:auto;font-family:var(--mono);font-size:11.5px;color:var(--muted);text-align:right;overflow-wrap:anywhere}
+.lud-rr-val.is-txt{font-family:var(--font);font-size:12px}
+.lud-result-row.is-warn .lud-rr-val{font-weight:500;color:#9A5A14;font-family:var(--font)}
+.lud-result-note{font-size:12px;line-height:1.55;color:var(--muted);overflow-wrap:anywhere}
+
+/* ---------- 加载小圈（与 app.css .spin 动画兼容，补齐确认稿的 9px 点） ---------- */
+.lud-dialog .spin,.lud-banner .spin,.lud-btn .spin,.lud-dlg-btn .spin{display:inline-block;width:9px;height:9px;border-radius:50%;border:1.5px solid currentColor;border-top-color:transparent;animation:dsh-spin 1s linear infinite;flex:none}
+.lud-pg-ico .spin{width:9px;height:9px}
+
+/* ---------- 窄宽 / 触达区 / 减少动态 ---------- */
+@media (max-width:720px){
+  .lud-banner{flex-wrap:wrap;align-items:flex-start}
+  .lud-ub-copy{flex-basis:calc(100% - 42px)}
+  .lud-ub-sub{white-space:normal}
+  .lud-ub-actions{width:100%;justify-content:flex-end}
+  .lud-dialog,.lud-dialog.lud-progress{width:100%;max-width:calc(100vw - 24px);max-height:calc(100vh - 24px);padding:18px 16px 14px}
+  .lud-scrim{padding:12px}
+  .lud-ver-strip{gap:8px}
+  .lud-release-facts{gap:8px 14px}
+  .lud-rf{white-space:normal}
+  .lud-dlg-foot{align-items:stretch}
+  .lud-dlg-actions{width:100%;margin-left:0}
+  .lud-dlg-actions .lud-dlg-btn{flex:1 1 auto;min-height:40px}
+  .lud-result-box{flex-wrap:wrap;align-items:flex-start}
+  .lud-pg-step{height:auto;min-height:24px}
+  .lud-pg-step .lud-step-t{white-space:normal}
+}
+@media (pointer:coarse){
+  .lud-dlg-btn{min-height:40px}
+  .lud-btn{min-height:36px}
+  .side-foot .launch-foot .lt{min-height:32px}
+}
+@media (prefers-reduced-motion:reduce){
+  .lud-scrim,.lud-dialog{animation:none}
+  .lud-dialog .spin,.lud-banner .spin,.lud-btn .spin,.lud-dlg-btn .spin,.lud-pg-ico .spin{animation:none}
+  .lud-progress-fill{transition:none}
+  .lud-btn,.lud-dlg-btn{transition:none}
+}

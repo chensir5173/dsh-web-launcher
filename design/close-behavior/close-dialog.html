@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="dsh-design" content="desktop windows">
+<title>关闭主窗口 · DSH Web Launcher</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="close.css">
+</head>
+<body class="dialog-page">
+  <iframe class="dialog-bg" src="settings.html" title="背景：启动设置" aria-hidden="true" tabindex="-1"></iframe>
+  <div class="dialog-scrim">
+    <section class="dialog" role="dialog" aria-modal="true" aria-labelledby="close-title" aria-describedby="close-desc">
+      <div class="dlg-head">
+        <div class="dlg-mark" aria-hidden="true"><img src="brand-icon.png" alt=""></div>
+        <div class="dlg-heading">
+          <h2 id="close-title">关闭 DSH Web Launcher？</h2>
+          <p id="close-desc">请选择主窗口接下来如何处理，以及是否记住这次选择。</p>
+        </div>
+      </div>
+
+      <div class="choice-list" role="group" aria-label="关闭主窗口后的动作">
+        <button type="button" class="choice primary" data-action="minimize">
+          <span class="choice-ic" aria-hidden="true"><svg class="ic"><use href="icons.svg#ic-tabler-download-outline"></use></svg></span>
+          <span class="choice-txt">
+            <span class="choice-title">最小化到托盘</span>
+            <span class="choice-desc">隐藏主窗口并保留托盘图标，后台服务与 dsh 继续运行。</span>
+          </span>
+          <svg class="ic go" aria-hidden="true"><use href="icons.svg#ic-tabler-chevron-down-outline"></use></svg>
+        </button>
+        <button type="button" class="choice quit" data-action="quit">
+          <span class="choice-ic" aria-hidden="true"><svg class="ic"><use href="icons.svg#ic-tabler-power-outline"></use></svg></span>
+          <span class="choice-txt">
+            <span class="choice-title">退出启动器</span>
+            <span class="choice-desc">结束启动器进程并关闭主窗口，托盘图标同时移除。</span>
+          </span>
+          <svg class="ic go" aria-hidden="true"><use href="icons.svg#ic-tabler-chevron-down-outline"></use></svg>
+        </button>
+      </div>
+
+      <!-- keepDshOnExit = true 时给 .exit-policy 加 .keep，图标换为 player-play，主文案改为：退出启动器时，<b>dsh 将继续在后台运行</b>。 -->
+      <div class="exit-policy" role="note" aria-label="退出时的 dsh 策略（只读，由设置决定）">
+        <svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-lock-outline"></use></svg>
+        <div class="exit-policy-copy">
+          <span class="exit-policy-main">退出启动器时，<b>dsh 将随启动器一起停止</b>。</span>
+          <span class="exit-policy-sub">当前设置 · 可在「启动设置 → 窗口与退出」中修改</span>
+        </div>
+      </div>
+
+      <div class="remember">
+        <label class="check">
+          <input type="checkbox" name="remember-close-action">
+          <span class="box" aria-hidden="true"><svg class="ic"><use href="icons.svg#ic-tabler-check-outline"></use></svg></span>
+          <span class="check-text"><b>不再询问</b><span>记住本次选择，之后点击关闭按钮直接执行</span></span>
+        </label>
+      </div>
+
+      <div class="dlg-foot">
+        <button type="button" class="dlg-btn" data-action="cancel">取消 <kbd aria-hidden="true">Esc</kbd></button>
+      </div>
+    </section>
+  </div>
+</body>
+</html>

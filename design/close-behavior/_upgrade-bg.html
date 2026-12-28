@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="dsh-design" content="desktop windows">
+<title>版本与升级 · DSH Web Launcher</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<style>
+/* 版本与升级页 */
+.up-grid{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(280px,1fr);gap:12px;min-height:0;overflow:hidden}
+.versions-card{display:flex;flex-direction:column;min-height:0;padding-bottom:12px}
+.vtoolbar{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+.vtoolbar .input{height:30px;flex:1}
+.vlist{border-top:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
+.vrow{display:flex;align-items:center;gap:10px;height:37px;border-bottom:1px solid var(--line-soft);padding:0 4px;background:transparent;border-left:0;border-right:0;border-top:0;text-align:left;width:100%}
+.vrow .radio{width:15px;height:15px;border-radius:50%;border:1.5px solid var(--line-strong);display:grid;place-items:center;flex:none}
+.vrow.sel{background:var(--primary-soft);border-radius:6px;border-bottom-color:transparent}
+.vrow.sel .radio{border-color:var(--primary)}
+.vrow.sel .radio::after{content:"";width:7px;height:7px;border-radius:50%;background:var(--primary)}
+.vrow .num{font-family:var(--mono);font-size:13px;font-weight:600}
+.vrow .date{font-size:11px;color:var(--muted);margin-left:2px}
+.vrow .tags{margin-left:auto;display:flex;gap:5px;align-items:center}
+.tagx{display:inline-flex;align-items:center;height:20px;padding:0 6px;border-radius:5px;font-size:11px;font-weight:600;white-space:nowrap}
+.tagx.latest{background:var(--primary);color:#fff}
+.tagx.alpha{background:var(--surface-2);color:var(--muted);border:1px solid var(--line)}
+.tagx.cur{background:var(--teal-soft);color:var(--success)}
+.vfoot{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:12px;padding-top:2px}
+.vfoot .selinfo{font-size:12px;color:var(--muted)}
+.vfoot .selinfo b{font-family:var(--mono);color:var(--text);font-weight:600}
+.up-side{display:flex;flex-direction:column;gap:12px;min-width:0}
+.steps{display:flex;flex-direction:column;gap:8px}
+.step{display:flex;gap:9px;font-size:12px;color:var(--muted);line-height:1.55}
+.step .n{width:18px;height:18px;flex:none;border-radius:50%;background:var(--primary-soft);color:var(--primary);font-family:var(--mono);font-size:11px;font-weight:700;display:grid;place-items:center;margin-top:1px}
+.step b{color:var(--text);font-weight:600}
+.up-log{font-family:var(--mono);font-size:11px;line-height:1.75;background:var(--surface-2);border:1px solid var(--line);border-radius:var(--radius);padding:8px 10px;color:var(--muted);white-space:nowrap;overflow:hidden}
+.up-log .ok{color:var(--success);font-weight:700}
+.up-body{overflow:hidden}
+.opt-row{display:flex;align-items:center;justify-content:space-between;height:32px;border-top:1px solid var(--line-soft)}
+.opt-row:first-child{border-top:0}
+.opt-row span{font-size:12px;color:var(--text)}
+.linkbtn{min-height:26px;height:26px;padding:0 2px}
+.vfoot .btn{height:34px}
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="titlebar">
+    <div class="brand"><img class="brand-mark" src="brand-icon.png" alt="">DSH Web Launcher</div>
+    <div class="crumb"><i></i><span>版本与升级</span></div>
+    <div class="winctl" aria-hidden="true"></div>
+  </header>
+  <div class="shell">
+    <aside class="side">
+      <div class="nav-label">工作台</div>
+      <nav class="nav">
+        <button type="button" class="" data-href="home.html"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-world-outline"></use></svg>服务概览</button>
+        <button type="button" class="" data-href="settings.html"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-settings-outline"></use></svg>启动设置</button>
+        <button type="button" class="active" data-href="upgrade.html"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-upload-outline"></use></svg>版本与升级</button>
+        <button type="button" data-href="home.html"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-terminal-outline"></use></svg>运行日志<span class="count">1,284</span></button>
+      </nav>
+      <div class="side-foot">
+        <div class="lbl">已安装 dsh</div>
+        <div class="ver"><span>0.2.2-rc.5</span></div>
+        <button type="button" class="upd" data-href="upgrade.html"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-upload-outline"></use></svg>可升级至 0.3.0-rc.2</button>
+      </div>
+    </aside>
+    <main class="main">
+      <div class="head">
+        <div>
+          <h1>版本与升级</h1>
+          <div class="sub">通过 npm 全局安装切换 @deepseek-ai/dsh 版本，升级输出实时写入日志窗口</div>
+        </div>
+        <div class="head-actions">
+          <button type="button" class="btn"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-refresh-outline"></use></svg>刷新版本列表</button>
+        </div>
+      </div>
+
+      <section class="facts">
+        <div class="fact"><div class="k">当前版本</div><div class="v">0.2.2-rc.5</div></div>
+        <div class="fact"><div class="k">最新稳定版（latest）</div><div class="v" style="color:var(--primary)">0.3.0-rc.2</div></div>
+        <div class="fact"><div class="k">安装方式</div><div class="v">npm -g @deepseek-ai/dsh</div></div>
+        <div class="fact"><div class="k">上次升级</div><div class="v">2026-12-10 21:04</div></div>
+      </section>
+
+      <div class="up-grid">
+        <section class="card versions-card">
+          <div class="card-head"><span class="card-title">选择版本</span><span class="badge neutral">共 5 个版本</span></div>
+          <div class="vtoolbar">
+            <input class="input" value="" placeholder="筛选版本号，例如 0.3 或 alpha">
+            <div class="segmented" role="group" aria-label="版本筛选">
+              <button type="button" class="on">全部</button>
+              <button type="button">稳定</button>
+              <button type="button">预发布</button>
+            </div>
+          </div>
+          <div class="vlist">
+            <button type="button" class="vrow sel"><span class="radio"></span><span class="num">0.3.0-rc.2</span><span class="date">2026-12-12</span><span class="tags"><span class="tagx latest">LATEST</span></span></button>
+            <button type="button" class="vrow"><span class="radio"></span><span class="num">0.3.0-alpha.1</span><span class="date">2026-12-08</span><span class="tags"><span class="tagx alpha">预发布</span></span></button>
+            <button type="button" class="vrow"><span class="radio"></span><span class="num">0.3.0-rc.1</span><span class="date">2026-12-05</span><span class="tags"></span></button>
+            <button type="button" class="vrow"><span class="radio"></span><span class="num">0.3.0-alpha.0</span><span class="date">2026-12-01</span><span class="tags"><span class="tagx alpha">预发布</span></span></button>
+            <button type="button" class="vrow"><span class="radio"></span><span class="num">0.2.2-rc.5</span><span class="date">2026-12-10</span><span class="tags"><span class="tagx cur">当前</span></span></button>
+          </div>
+          <div class="vfoot">
+            <span class="selinfo">已选目标版本 <b>0.3.0-rc.2</b> · 升级完成后自动重启运行中的服务</span>
+            <button type="button" class="btn primary"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-upload-outline"></use></svg>升级到 0.3.0-rc.2</button>
+          </div>
+        </section>
+
+        <aside class="up-side">
+          <section class="card up-body">
+            <div class="card-head"><span class="card-title">升级过程</span></div>
+            <div class="steps">
+              <div class="step"><span class="n">1</span><span><b>选择版本并确认</b>：调用 npm 安装 @deepseek-ai/dsh@0.3.0-rc.2，输出逐行写入日志。</span></div>
+              <div class="step"><span class="n">2</span><span><b>不中断当前服务</b>：安装期间 dsh 继续运行，日志窗口实时显示 npm 输出。</span></div>
+              <div class="step"><span class="n">3</span><span><b>自动重启并刷新入口</b>：安装成功后重启 dsh，识别新的 Web 入口 URL。</span></div>
+            </div>
+            <div class="divider"></div>
+            <div class="opt-row"><span>升级后自动重启服务</span><button type="button" class="switch on" role="switch" aria-checked="true" aria-label="升级后自动重启服务"></button></div>
+            <div class="opt-row"><span>安装失败时保留当前版本</span><button type="button" class="switch on" role="switch" aria-checked="true" aria-label="安装失败时保留当前版本"></button></div>
+          </section>
+          <section class="card">
+            <div class="card-head"><span class="card-title">升级输出</span><span class="badge neutral">日志窗口</span></div>
+            <div class="up-log">
+              $ npm install -g @deepseek-ai/dsh@0.3.0-rc.2<br>
+              added 42 packages in 18s<br>
+              <span class="ok">OK</span> @deepseek-ai/dsh 0.3.0-rc.2 installed<br>
+              <span class="ok">OK</span> 重启 dsh web · 新入口已就绪
+            </div>
+            <div style="margin-top:8px;display:flex;justify-content:flex-end"><button type="button" class="linkbtn">在日志窗口中查看</button></div>
+          </section>
+        </aside>
+      </div>
+
+      <section class="logbar" aria-label="运行日志（已收起）">
+        <svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-terminal-outline"></use></svg>
+        <span class="name">运行日志</span>
+        <span class="live"><span class="dot"></span>实时</span>
+        <span class="meta">1,284 行</span>
+        <span class="last">dsh web: http://127.0.0.1:3080/?token=dsh_web_7f3c…</span>
+        <button type="button" class="expand"><svg class="ic" aria-hidden="true"><use href="icons.svg#ic-tabler-chevron-up-outline"></use></svg>展开日志</button>
+      </section>
+      <div class="statusbar"><span>配置 · %APPDATA%\dsh-web-launcher\config.json</span><span>API 127.0.0.1:17800 · CLI 同源</span></div>
+    </main>
+  </div>
+</div>
+</body>
+</html>

@@ -1,13 +1,14 @@
 {
   "name": "web",
   "private": true,
-  "version": "0.1.7",
+  "version": "0.1.8",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "node --test --test-isolation=none --test-concurrency=1 ../tests/launcher-update-client.test.mjs ../tests/launcher-update-settings.test.mjs ../tests/launcher-update-view.test.mjs ../tests/release-notes.test.mjs"
   },
   "dependencies": {
     "react": "^19.3.1",

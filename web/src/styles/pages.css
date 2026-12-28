@@ -138,6 +138,24 @@
 .head-actions .btn{min-width:0}
 .head-actions .btn.primary{min-width:88px}
 
+/* ===== 窗口与退出（启动设置） ===== */
+.pref-list{display:flex;flex-direction:column;gap:4px;margin-top:1px}
+.pref-row{display:flex;align-items:center;justify-content:space-between;gap:4px 12px;min-height:30px}
+.pref-text{display:flex;align-items:baseline;gap:2px 10px;min-width:0;flex:1;flex-wrap:wrap}
+.pref-text b{font-size:12px;font-weight:600;color:var(--text);flex:none;line-height:1.4}
+.pref-text span{font-size:12px;color:var(--muted);line-height:1.45;min-width:0;flex:1 1 auto}
+.pref-row .segmented{flex:none;max-width:100%}
+.pref-row .segmented button{height:24px;padding:0 10px;font-size:12px;border-radius:6px;white-space:nowrap}
+.pref-row .segmented button:hover:not(.on){color:var(--text)}
+.pref-row .segmented button.on{color:var(--primary)}
+.pref-row .segmented button:focus-visible,.pref-row .switch:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
+.pref-row .switch{flex:none}
+.pref-row .switch:not(.on):hover{background:#B7C3D2}
+@media (max-width:1120px){
+  .pref-row{flex-wrap:wrap;align-items:flex-start;row-gap:6px;padding:2px 0}
+  .pref-text{flex:1 1 100%;flex-direction:column;align-items:flex-start;gap:2px}
+}
+
 /* ===== Upgrade runtime additions ===== */
 .page > .up-grid{flex:none}
 .up-grid > *{min-width:0}
