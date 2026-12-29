@@ -12,12 +12,13 @@ mod support;
 use dsh_web_launcher::retention::{
     ProcessIdentity, ProcessObserveError, ProcessObserver, SystemObserver, current_platform,
 };
-use dsh_web_launcher::update::transaction::{self as tx, AcquireLockOutcome, IdentityVerification,
-    LaunchContext, LockHolderVerification, RecoveryOutcome, SupervisorRecord, SupervisorState,
-    TransactionLockRole, TransactionOutcome, TransactionPath, TransactionPhase,
-    TransactionSpec, TransactionStartOutcome, TransactionState, TransactionStateSource,
-};
 use dsh_web_launcher::update::store;
+use dsh_web_launcher::update::transaction::{
+    self as tx, AcquireLockOutcome, IdentityVerification, LaunchContext, LockHolderVerification,
+    RecoveryOutcome, SupervisorRecord, SupervisorState, TransactionLockRole, TransactionOutcome,
+    TransactionPath, TransactionPhase, TransactionSpec, TransactionStartOutcome, TransactionState,
+    TransactionStateSource,
+};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -45,7 +46,10 @@ impl FakeObserver {
     }
 
     fn insert(&self, pid: u32, result: Result<ProcessIdentity, ProcessObserveError>) -> &Self {
-        self.entries.lock().expect("fake observer lock").insert(pid, result);
+        self.entries
+            .lock()
+            .expect("fake observer lock")
+            .insert(pid, result);
         self
     }
 
@@ -79,7 +83,8 @@ fn launch_context() -> LaunchContext {
     LaunchContext {
         executable: "/Applications/launcher.app/Contents/MacOS/launcher".to_string(),
         args: vec!["serve".to_string(), "--no-window".to_string()],
-        config_path: "/Users/test/Library/Application Support/dsh-web-launcher/config.json".to_string(),
+        config_path: "/Users/test/Library/Application Support/dsh-web-launcher/config.json"
+            .to_string(),
         platform: current_platform().to_string(),
         current_version: "0.1.7".to_string(),
         pid: std::process::id(),
@@ -134,8 +139,9 @@ fn begin(dir: &TestDir) -> (PathBuf, TransactionState) {
 
 fn start_with(observer: &dyn ProcessObserver, dir: &TestDir) -> (PathBuf, TransactionStartOutcome) {
     let config = config_path(dir);
-    let outcome = tx::start_transaction(&config, &spec(dir), TransactionLockRole::Launcher, observer)
-        .expect("start_transaction");
+    let outcome =
+        tx::start_transaction(&config, &spec(dir), TransactionLockRole::Launcher, observer)
+            .expect("start_transaction");
     let dir = tx::transaction_dir(&config, TX_ID).expect("事务目录");
     (dir, outcome)
 }
@@ -197,7 +203,10 @@ fn begin_transaction_creates_layout_and_records_all_required_fields() {
     assert_eq!(state.phase, TransactionPhase::Created);
     assert_eq!(state.revision, 1);
     assert!(state.supervisor.is_none());
-    assert_eq!(state.install_root, temp.join("install-root").to_string_lossy());
+    assert_eq!(
+        state.install_root,
+        temp.join("install-root").to_string_lossy()
+    );
     assert_eq!(state.managed_paths.len(), 2);
     assert_eq!(state.managed_paths[0].source, "unpacked/launcher");
     assert_eq!(state.managed_paths[0].backup, "backup/launcher");
@@ -269,12 +278,18 @@ fn persist_writes_changelog_before_state_and_revision_increases_by_one() {
     assert_eq!(view.source, TransactionStateSource::StateJson);
     assert_eq!(view.state, Some(unpacked.clone()));
     // revision 必须 +1，不能跳号
-    let mut skipped = next_state(view.state.as_ref().unwrap(), TransactionPhase::CommitPending);
+    let mut skipped = next_state(
+        view.state.as_ref().unwrap(),
+        TransactionPhase::CommitPending,
+    );
     skipped.revision = 5;
     let err = tx::persist_transaction_state(&dir, &skipped).unwrap_err();
     assert!(err.contains("revision"), "err={err}");
     // 不允许修改不可变字段
-    let mut mutated = next_state(view.state.as_ref().unwrap(), TransactionPhase::CommitPending);
+    let mut mutated = next_state(
+        view.state.as_ref().unwrap(),
+        TransactionPhase::CommitPending,
+    );
     mutated.version = "9.9.9".to_string();
     let err = tx::persist_transaction_state(&dir, &mutated).unwrap_err();
     assert!(err.contains("version"), "err={err}");
@@ -314,7 +329,11 @@ fn changelog_recovers_when_state_json_is_truncated() {
     let unpacked = next_state(&created, TransactionPhase::Unpacked);
     tx::persist_transaction_state(&dir, &unpacked).unwrap();
     // 模拟 state.json 写到一半被截断
-    fs::write(tx::state_path(&dir), "{\"schemaVersion\":1,\"transactionId\":".as_bytes()).unwrap();
+    fs::write(
+        tx::state_path(&dir),
+        "{\"schemaVersion\":1,\"transactionId\":".as_bytes(),
+    )
+    .unwrap();
     let view = tx::load_transaction(&dir).unwrap();
     assert_eq!(view.phase, TransactionPhase::Unpacked);
     assert_eq!(view.source, TransactionStateSource::ChangeLog);
@@ -363,7 +382,10 @@ fn truncation_between_log_and_state_replays_last_complete_entry_only() {
     pending.phase = TransactionPhase::Switching;
     pending.revision += 1;
     tx::persist_transaction_state(&dir, &pending).unwrap();
-    assert_eq!(tx::load_transaction(&dir).unwrap().phase, TransactionPhase::Switching);
+    assert_eq!(
+        tx::load_transaction(&dir).unwrap().phase,
+        TransactionPhase::Switching
+    );
     let _ = &mut pending;
 }
 
@@ -389,7 +411,11 @@ fn changelog_with_truncated_tail_recovers_previous_complete_state() {
     assert!(view.log_problem.is_none());
     assert_eq!(view.phase, TransactionPhase::Unpacked);
     match tx::recover_transaction_state(&dir).unwrap() {
-        RecoveryOutcome::Recovered { state, truncated_log_tail, .. } => {
+        RecoveryOutcome::Recovered {
+            state,
+            truncated_log_tail,
+            ..
+        } => {
             assert_eq!(state, unpacked);
             assert!(truncated_log_tail);
         }
@@ -457,20 +483,35 @@ fn state_ahead_of_changelog_is_log_problem_and_refuses_to_continue() {
     assert!(view.log_problem.is_some(), "应记录日志缺口");
     assert_eq!(view.last_log_seq, 2);
     // 保留可读的最后状态供诊断，但不允许据此推进
-    assert_eq!(view.state.as_ref().map(|s| s.phase), Some(TransactionPhase::CommitPending));
+    assert_eq!(
+        view.state.as_ref().map(|s| s.phase),
+        Some(TransactionPhase::CommitPending)
+    );
     match tx::recover_transaction_state(&dir).unwrap() {
         RecoveryOutcome::Unknown(v) => assert!(v.is_unknown()),
         other => panic!("日志缺口不应恢复为 Intact，实际 {other:?}"),
     }
     // 恢复路径不改写任何文件
-    assert_eq!(fs::read_to_string(tx::changes_log_path(&dir)).unwrap(), trimmed);
+    assert_eq!(
+        fs::read_to_string(tx::changes_log_path(&dir)).unwrap(),
+        trimmed
+    );
     let mut next = next_state(&pending, TransactionPhase::Switching);
     let err = tx::persist_transaction_state(&dir, &next).unwrap_err();
-    assert!(err.contains("变化日志") || err.contains("Unknown"), "err={err}");
+    assert!(
+        err.contains("变化日志") || err.contains("Unknown"),
+        "err={err}"
+    );
     let err = tx::advance_transaction_phase(&dir, TransactionPhase::Switching, None, None, None)
         .unwrap_err();
-    assert!(err.contains("变化日志") || err.contains("Unknown"), "err={err}");
-    assert_eq!(fs::read_to_string(tx::changes_log_path(&dir)).unwrap(), trimmed);
+    assert!(
+        err.contains("变化日志") || err.contains("Unknown"),
+        "err={err}"
+    );
+    assert_eq!(
+        fs::read_to_string(tx::changes_log_path(&dir)).unwrap(),
+        trimmed
+    );
     // 修复日志（simulate operator restoring the missing entry）后仍可继续
     fs::write(tx::changes_log_path(&dir), &log_text).unwrap();
     let view = tx::load_transaction(&dir).unwrap();
@@ -511,11 +552,11 @@ fn advance_phase_follows_allowed_edges_and_enforces_result_consistency() {
         .unwrap();
     assert_eq!(s1.phase, TransactionPhase::Downloading);
     assert_eq!(s1.revision, 2);
-    let s2 = tx::advance_transaction_phase(&dir, TransactionPhase::Verifying, None, None, None)
-        .unwrap();
+    let s2 =
+        tx::advance_transaction_phase(&dir, TransactionPhase::Verifying, None, None, None).unwrap();
     assert_eq!(s2.phase, TransactionPhase::Verifying);
-    let s3 = tx::advance_transaction_phase(&dir, TransactionPhase::Unpacked, None, None, None)
-        .unwrap();
+    let s3 =
+        tx::advance_transaction_phase(&dir, TransactionPhase::Unpacked, None, None, None).unwrap();
     assert_eq!(s3.phase, TransactionPhase::Unpacked);
     let s4 =
         tx::advance_transaction_phase(&dir, TransactionPhase::HandoffPrepared, None, None, None)
@@ -524,11 +565,11 @@ fn advance_phase_follows_allowed_edges_and_enforces_result_consistency() {
     let s5 = tx::advance_transaction_phase(&dir, TransactionPhase::CommitPending, None, None, None)
         .unwrap();
     assert_eq!(s5.phase, TransactionPhase::CommitPending);
-    let s6 = tx::advance_transaction_phase(&dir, TransactionPhase::Switching, None, None, None)
-        .unwrap();
+    let s6 =
+        tx::advance_transaction_phase(&dir, TransactionPhase::Switching, None, None, None).unwrap();
     assert_eq!(s6.phase, TransactionPhase::Switching);
-    let s7 = tx::advance_transaction_phase(&dir, TransactionPhase::Switched, None, None, None)
-        .unwrap();
+    let s7 =
+        tx::advance_transaction_phase(&dir, TransactionPhase::Switched, None, None, None).unwrap();
     assert_eq!(s7.phase, TransactionPhase::Switched);
     // 不合法跳阶段：Switched -> Committed（必须先 HealthChecking）；带合法结果使校验通过后
     // 由阶段迁移规则拒绝，且拒绝后不写日志/状态。
@@ -542,17 +583,24 @@ fn advance_phase_follows_allowed_edges_and_enforces_result_consistency() {
     )
     .unwrap_err();
     assert!(err.contains("非法事务阶段迁移"), "err={err}");
-    assert_eq!(tx::load_transaction(&dir).unwrap().state.unwrap(), before_jump);
+    assert_eq!(
+        tx::load_transaction(&dir).unwrap().state.unwrap(),
+        before_jump
+    );
     // Switched -> HealthChecking 合法（非终态，不带 result）
-    let s8 = tx::advance_transaction_phase(&dir, TransactionPhase::HealthChecking, None, None, None)
-        .unwrap();
+    let s8 =
+        tx::advance_transaction_phase(&dir, TransactionPhase::HealthChecking, None, None, None)
+            .unwrap();
     assert_eq!(s8.phase, TransactionPhase::HealthChecking);
     assert_eq!(s8.revision, before_jump.revision + 1);
     // 终态必须带匹配结果：HealthChecking -> Committed 不带 result 被状态校验拒绝
     let err = tx::advance_transaction_phase(&dir, TransactionPhase::Committed, None, None, None)
         .unwrap_err();
     assert!(err.contains("缺少结果"), "err={err}");
-    assert_eq!(tx::load_transaction(&dir).unwrap().phase, TransactionPhase::HealthChecking);
+    assert_eq!(
+        tx::load_transaction(&dir).unwrap().phase,
+        TransactionPhase::HealthChecking
+    );
     // 结果与终态不匹配也被拒绝（Aborted 结果不能用于 committed）
     let err = tx::advance_transaction_phase(
         &dir,
@@ -574,7 +622,10 @@ fn advance_phase_follows_allowed_edges_and_enforces_result_consistency() {
     .unwrap();
     assert_eq!(committed.phase, TransactionPhase::Committed);
     assert!(committed.phase.is_terminal());
-    assert_eq!(committed.result.as_ref().map(|r| r.outcome), Some(TransactionOutcome::Success));
+    assert_eq!(
+        committed.result.as_ref().map(|r| r.outcome),
+        Some(TransactionOutcome::Success)
+    );
     let view = tx::load_transaction(&dir).unwrap();
     assert_eq!(view.phase, TransactionPhase::Committed);
     assert_eq!(view.state, Some(committed.clone()));
@@ -593,7 +644,10 @@ fn advance_phase_follows_allowed_edges_and_enforces_result_consistency() {
     let after_terminal = next_state(&committed, TransactionPhase::Committed);
     let err = tx::persist_transaction_state(&dir, &after_terminal).unwrap_err();
     assert!(err.contains("终态"), "err={err}");
-    assert_eq!(fs::read(tx::changes_log_path(&dir)).unwrap().len(), log_len_before);
+    assert_eq!(
+        fs::read(tx::changes_log_path(&dir)).unwrap().len(),
+        log_len_before
+    );
     assert_eq!(fs::read(tx::state_path(&dir)).unwrap(), state_before);
 }
 
@@ -672,7 +726,10 @@ fn supervisor_state_and_log_roundtrip_and_validate_identity() {
         transaction_id: TX_ID.to_string(),
         pid: std::process::id(),
         identity,
-        executable: std::env::current_exe().unwrap().to_string_lossy().into_owned(),
+        executable: std::env::current_exe()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned(),
         started_at: "2026-12-26T01:05:02Z".to_string(),
     };
     let mut running = SupervisorState::initial(TX_ID, "2026-12-26T01:05:03Z");
@@ -692,7 +749,11 @@ fn supervisor_state_and_log_roundtrip_and_validate_identity() {
     use std::io::Write;
     writeln!(file, "raw line").unwrap();
     drop(file);
-    assert!(fs::read_to_string(tx::supervisor_log_path(&dir)).unwrap().ends_with("raw line\n"));
+    assert!(
+        fs::read_to_string(tx::supervisor_log_path(&dir))
+            .unwrap()
+            .ends_with("raw line\n")
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -746,7 +807,10 @@ fn lock_acquire_records_identity_and_blocks_second_holder() {
     assert!(status.record_error.is_none());
     // 被拒尝试零副作用：锁记录/状态/日志字节不变
     assert_eq!(fs::read_to_string(tx::lock_path(&dir)).unwrap(), raw);
-    assert_eq!(fs::read(tx::state_path(&dir)).unwrap(), fs::read(tx::state_path(&dir)).unwrap());
+    assert_eq!(
+        fs::read(tx::state_path(&dir)).unwrap(),
+        fs::read(tx::state_path(&dir)).unwrap()
+    );
     // 对外检查锁状态：held，核验 Verified
     let inspected = tx::inspect_transaction_lock(&dir, &observer).unwrap();
     assert!(inspected.held);
@@ -801,7 +865,11 @@ fn stale_lock_record_is_not_treated_as_free_while_os_lock_is_held() {
     // 原地改写锁文件内容（保持同一 inode，真实锁仍在）。release 不能先调用（会解锁），
     // 所以用持有锁的句柄之外的方式：落盘内容后重建句柄不改变 OS 锁；为不破坏锁，
     // 独立打开锁文件覆盖写入记录后，再验证仍被拒绝。
-    fs::write(tx::lock_path(&dir), serde_json::to_string_pretty(&stale_record).unwrap()).unwrap();
+    fs::write(
+        tx::lock_path(&dir),
+        serde_json::to_string_pretty(&stale_record).unwrap(),
+    )
+    .unwrap();
     // 用假观察器判定“PID 已退出”，但 OS 锁被占用 => 仍拒绝，绝不当无锁
     let observer = FakeObserver::new();
     observer.insert(999_999, Err(ProcessObserveError::NotFound));
@@ -818,7 +886,10 @@ fn stale_lock_record_is_not_treated_as_free_while_os_lock_is_held() {
     };
     assert!(status.held);
     assert_eq!(status.verification, LockHolderVerification::Exited);
-    assert_eq!(fs::read_to_string(tx::lock_path(&dir)).unwrap(), serde_json::to_string_pretty(&stale_record).unwrap());
+    assert_eq!(
+        fs::read_to_string(tx::lock_path(&dir)).unwrap(),
+        serde_json::to_string_pretty(&stale_record).unwrap()
+    );
     // 真实系统观察器也核验为 Exited，仍拒绝
     let status = match tx::try_acquire_transaction_lock_with_observer(
         &dir,
@@ -851,7 +922,11 @@ fn stale_lock_record_is_not_treated_as_free_while_os_lock_is_held() {
     // 只是锁文件存在但无 OS 持锁（例如手工放置的旧记录）不能被当成持锁
     let temp2 = TestDir::new("tx-lock-file-only");
     let (dir2, _) = begin(&temp2);
-    fs::write(tx::lock_path(&dir2), serde_json::to_string_pretty(&stale_record).unwrap()).unwrap();
+    fs::write(
+        tx::lock_path(&dir2),
+        serde_json::to_string_pretty(&stale_record).unwrap(),
+    )
+    .unwrap();
     let inspected = tx::inspect_transaction_lock(&dir2, &observer).unwrap();
     assert!(!inspected.held, "仅锁文件存在不代表持锁");
     assert_eq!(inspected.verification, LockHolderVerification::Exited);
@@ -908,7 +983,14 @@ fn verify_process_identity_distinguishes_verified_mismatch_exited_and_unverifiab
         other => panic!("应 Mismatch，实际 {other:?}"),
     }
     // 可执行文件不同 => Mismatch
-    observer.insert(4242, Ok(FakeObserver::identity(4242, "1700000000.000123", "/opt/other")));
+    observer.insert(
+        4242,
+        Ok(FakeObserver::identity(
+            4242,
+            "1700000000.000123",
+            "/opt/other",
+        )),
+    );
     assert!(matches!(
         tx::verify_process_identity(4242, &expected, &observer),
         IdentityVerification::Mismatch(_)
@@ -928,7 +1010,10 @@ fn verify_process_identity_distinguishes_verified_mismatch_exited_and_unverifiab
         IdentityVerification::Exited
     );
     // 权限受限无法确认 => Unverifiable（不得当作匹配或已退出）
-    observer.insert(4242, Err(ProcessObserveError::Inaccessible("权限不足".to_string())));
+    observer.insert(
+        4242,
+        Err(ProcessObserveError::Inaccessible("权限不足".to_string())),
+    );
     assert!(matches!(
         tx::verify_process_identity(4242, &expected, &observer),
         IdentityVerification::Unverifiable(_)
@@ -963,7 +1048,8 @@ fn lock_held_by_supervisor_records_supervisor_id_and_verifies() {
     let observer = FakeObserver::new();
     // 监督者进程（伪 PID）持有锁；用 fake 观察器模拟该进程身份
     let sup_pid = 5151u32;
-    let sup_identity = FakeObserver::identity(sup_pid, "1900000000.000789", "/opt/updater/supervisor");
+    let sup_identity =
+        FakeObserver::identity(sup_pid, "1900000000.000789", "/opt/updater/supervisor");
     observer.insert(sup_pid, Ok(sup_identity.clone()));
     // 先在状态里登记监督者身份（唯一 supervisorId 不可替换）
     let record = SupervisorRecord {
@@ -1005,19 +1091,32 @@ fn lock_held_by_supervisor_records_supervisor_id_and_verifies() {
         other => panic!("应获取锁：{other:?}"),
     };
     assert_eq!(lock.record().role, TransactionLockRole::Supervisor);
-    assert_eq!(lock.record().supervisor_id.as_deref(), Some(record.supervisor_id.as_str()));
-    let inspected = tx::inspect_transaction_lock(&dir, &observer).unwrap();
-    assert!(inspected.held);
-    assert_eq!(inspected.verification, LockHolderVerification::Verified);
-    assert_eq!(tx::verify_supervisor_record(&record, &observer), IdentityVerification::Verified);
-    // 用 fake 观察器模拟“持有者身份已变”（PID 复用）=> Mismatch
-    observer.insert(
-        own_pid,
-        Ok(FakeObserver::identity(own_pid, "2100000000.000999", "/opt/replaced")),
+    assert_eq!(
+        lock.record().supervisor_id.as_deref(),
+        Some(record.supervisor_id.as_str())
     );
     let inspected = tx::inspect_transaction_lock(&dir, &observer).unwrap();
     assert!(inspected.held);
-    assert!(matches!(inspected.verification, LockHolderVerification::Mismatch(_)));
+    assert_eq!(inspected.verification, LockHolderVerification::Verified);
+    assert_eq!(
+        tx::verify_supervisor_record(&record, &observer),
+        IdentityVerification::Verified
+    );
+    // 用 fake 观察器模拟“持有者身份已变”（PID 复用）=> Mismatch
+    observer.insert(
+        own_pid,
+        Ok(FakeObserver::identity(
+            own_pid,
+            "2100000000.000999",
+            "/opt/replaced",
+        )),
+    );
+    let inspected = tx::inspect_transaction_lock(&dir, &observer).unwrap();
+    assert!(inspected.held);
+    assert!(matches!(
+        inspected.verification,
+        LockHolderVerification::Mismatch(_)
+    ));
     // 持有者 PID 已死但锁仍被占用 => Exited，依然拒绝接管
     observer.insert(own_pid, Err(ProcessObserveError::NotFound));
     let status = match tx::try_acquire_transaction_lock_with_observer(
@@ -1138,7 +1237,11 @@ fn cr18_child_helper() {
         let go = PathBuf::from(go);
         let deadline = Instant::now() + Duration::from_secs(10);
         while !go.exists() {
-            assert!(Instant::now() < deadline, "等待起跑文件超时：{}", go.display());
+            assert!(
+                Instant::now() < deadline,
+                "等待起跑文件超时：{}",
+                go.display()
+            );
             thread::sleep(Duration::from_millis(5));
         }
     }
@@ -1210,13 +1313,25 @@ fn two_processes_share_os_lock_and_second_start_reads_current_state_only() {
     let dir = tx_dir(&temp);
     let release = temp.join("release-a");
     // 子进程首次 start_transaction 并持有真实 OS 锁。
-    let mut holder = ChildGuard::spawn(child_command("hold_launcher", &temp, &release, None), "tx-holder");
+    let mut holder = ChildGuard::spawn(
+        child_command("hold_launcher", &temp, &release, None),
+        "tx-holder",
+    );
     let started = holder
         .wait_for_stdout("CHILD_RESULT=started", CHILD_WAIT)
-        .unwrap_or_else(|| panic!("子进程未持锁：{}\nstderr: {}", holder.stdout().text(), holder.stderr().text()));
+        .unwrap_or_else(|| {
+            panic!(
+                "子进程未持锁：{}\nstderr: {}",
+                holder.stdout().text(),
+                holder.stderr().text()
+            )
+        });
     assert!(started.contains("CHILD_RESULT=started"));
     let child_pid = holder.pid();
-    let state = tx::load_transaction(&dir).unwrap().state.expect("子进程已写入初始状态");
+    let state = tx::load_transaction(&dir)
+        .unwrap()
+        .state
+        .expect("子进程已写入初始状态");
     assert_eq!(state.revision, 1);
     // 父进程只读检查：锁由子进程持有，记录 PID 与真实身份核验为 Verified。
     let inspected = tx::inspect_transaction_lock(&dir, &SystemObserver).unwrap();
@@ -1252,11 +1367,19 @@ fn two_processes_share_os_lock_and_second_start_reads_current_state_only() {
         }
         other => panic!("第二启动应返回 Existing：{other:?}"),
     }
-    assert_eq!(tree_snapshot(&dir), before, "跨进程被拒尝试不得修改任何文件");
+    assert_eq!(
+        tree_snapshot(&dir),
+        before,
+        "跨进程被拒尝试不得修改任何文件"
+    );
     // 通知子进程释放锁并正常退出。
     fs::write(&release, b"release").unwrap();
     let status = holder.wait_timeout(CHILD_WAIT).expect("子进程应退出");
-    assert!(status.success(), "子进程退出状态：{status:?}\nstderr: {}", holder.stderr().text());
+    assert!(
+        status.success(),
+        "子进程退出状态：{status:?}\nstderr: {}",
+        holder.stderr().text()
+    );
     assert!(holder.stdout().contains("CHILD_RELEASED"));
     // 释放后锁文件仍存在（存在不等于持锁），记录已清空，无持锁。
     assert!(tx::lock_path(&dir).exists());
@@ -1265,7 +1388,9 @@ fn two_processes_share_os_lock_and_second_start_reads_current_state_only() {
     assert_eq!(inspected.record, None);
     assert_eq!(inspected.verification, LockHolderVerification::NoRecord);
     // 父进程此时可以取得锁并写入自己的记录。
-    let lock = match tx::try_acquire_transaction_lock(&dir, TransactionLockRole::Recoverer, None).unwrap() {
+    let lock = match tx::try_acquire_transaction_lock(&dir, TransactionLockRole::Recoverer, None)
+        .unwrap()
+    {
         AcquireLockOutcome::Acquired(lock) => lock,
         other => panic!("释放后应可获取：{other:?}"),
     };
@@ -1279,10 +1404,19 @@ fn killed_holder_releases_os_lock_but_stale_record_is_never_treated_as_free() {
     let config = config_path(&temp);
     let dir = tx_dir(&temp);
     let release = temp.join("release-killed");
-    let mut holder = ChildGuard::spawn(child_command("hold_supervisor", &temp, &release, None), "tx-killed-holder");
+    let mut holder = ChildGuard::spawn(
+        child_command("hold_supervisor", &temp, &release, None),
+        "tx-killed-holder",
+    );
     let started = holder
         .wait_for_stdout("CHILD_RESULT=started", CHILD_WAIT)
-        .unwrap_or_else(|| panic!("子进程未持锁：{}\nstderr: {}", holder.stdout().text(), holder.stderr().text()));
+        .unwrap_or_else(|| {
+            panic!(
+                "子进程未持锁：{}\nstderr: {}",
+                holder.stdout().text(),
+                holder.stderr().text()
+            )
+        });
     assert!(started.contains("CHILD_RESULT=started"));
     let child_pid = holder.pid();
     let record = tx::inspect_transaction_lock(&dir, &SystemObserver)
@@ -1293,7 +1427,9 @@ fn killed_holder_releases_os_lock_but_stale_record_is_never_treated_as_free() {
     assert_eq!(record.role, TransactionLockRole::Supervisor);
     // 强杀持锁子进程：验证子进程走不到 release（没有 CHILD_RELEASED）。
     holder.kill();
-    let _ = holder.wait_timeout(CHILD_WAIT).expect("强杀后子进程应被回收");
+    let _ = holder
+        .wait_timeout(CHILD_WAIT)
+        .expect("强杀后子进程应被回收");
     assert!(!holder.stdout().contains("CHILD_RELEASED"));
     // OS 在进程死亡时释放 flock：held=false，但锁文件仍残留已死亡 PID 的记录。
     let inspected = tx::inspect_transaction_lock(&dir, &SystemObserver).unwrap();
@@ -1304,7 +1440,13 @@ fn killed_holder_releases_os_lock_but_stale_record_is_never_treated_as_free() {
     // 过期锁记录 + 无 OS 持锁：start_transaction 仍只返回 Existing 且零副作用；
     // 只有显式 try_acquire 才能接管并覆盖记录。
     let before = tree_snapshot(&dir);
-    let existing = tx::start_transaction(&config, &spec(&temp), TransactionLockRole::Recoverer, &SystemObserver).unwrap();
+    let existing = tx::start_transaction(
+        &config,
+        &spec(&temp),
+        TransactionLockRole::Recoverer,
+        &SystemObserver,
+    )
+    .unwrap();
     match existing {
         TransactionStartOutcome::Existing { view, lock_status } => {
             assert_eq!(view.state.as_ref().unwrap().revision, 1);
@@ -1314,7 +1456,9 @@ fn killed_holder_releases_os_lock_but_stale_record_is_never_treated_as_free() {
         other => panic!("应返回 Existing：{other:?}"),
     }
     assert_eq!(tree_snapshot(&dir), before);
-    let lock = match tx::try_acquire_transaction_lock(&dir, TransactionLockRole::Recoverer, None).unwrap() {
+    let lock = match tx::try_acquire_transaction_lock(&dir, TransactionLockRole::Recoverer, None)
+        .unwrap()
+    {
         AcquireLockOutcome::Acquired(lock) => lock,
         other => panic!("残留记录不应阻止接管真实可用的锁：{other:?}"),
     };
@@ -1336,7 +1480,11 @@ fn concurrent_first_starts_yield_exactly_one_started_and_readonly_existing() {
     for index in 0..4 {
         let release = temp.join(&format!("release-{index}"));
         let command = child_command(
-            if index % 2 == 0 { "once_launcher" } else { "once_supervisor" },
+            if index % 2 == 0 {
+                "once_launcher"
+            } else {
+                "once_supervisor"
+            },
             &temp,
             &release,
             Some(&go),
@@ -1351,17 +1499,31 @@ fn concurrent_first_starts_yield_exactly_one_started_and_readonly_existing() {
     for child in children.iter_mut() {
         let done = child
             .wait_for_stdout("CHILD_DONE", CHILD_WAIT)
-            .unwrap_or_else(|| panic!("子进程未完成：{}\nstderr: {}", child.stdout().text(), child.stderr().text()));
+            .unwrap_or_else(|| {
+                panic!(
+                    "子进程未完成：{}\nstderr: {}",
+                    child.stdout().text(),
+                    child.stderr().text()
+                )
+            });
         assert!(done.contains("CHILD_DONE"));
         let status = child.wait_timeout(CHILD_WAIT).expect("子进程应退出");
-        assert!(status.success(), "子进程退出状态：{status:?}\nstderr: {}", child.stderr().text());
+        assert!(
+            status.success(),
+            "子进程退出状态：{status:?}\nstderr: {}",
+            child.stderr().text()
+        );
         if child_marker_line(child, "CHILD_RESULT=started").is_some() {
             started += 1;
         }
         if child_marker_line(child, "CHILD_RESULT=existing").is_some() {
             existing += 1;
             let state_present = child_marker_line(child, "CHILD_STATE_PRESENT=true").is_some();
-            assert!(state_present, "Existing 必须返回已落稳的状态：{}", child.stdout().text());
+            assert!(
+                state_present,
+                "Existing 必须返回已落稳的状态：{}",
+                child.stdout().text()
+            );
         }
     }
     assert_eq!(started, 1, "并发首发只能有一个 Started");
@@ -1380,7 +1542,11 @@ fn concurrent_first_starts_yield_exactly_one_started_and_readonly_existing() {
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
         .collect();
-    assert_eq!(entries, vec![std::ffi::OsString::from(TX_ID)], "只能有一个事务目录");
+    assert_eq!(
+        entries,
+        vec![std::ffi::OsString::from(TX_ID)],
+        "只能有一个事务目录"
+    );
 }
 
 #[test]
@@ -1388,10 +1554,19 @@ fn concurrent_supervisor_is_rejected_with_zero_side_effects_while_supervisor_hol
     let temp = TestDir::new("tx-supervisor-race");
     let dir = tx_dir(&temp);
     let release = temp.join("release-holder");
-    let mut holder = ChildGuard::spawn(child_command("hold_supervisor", &temp, &release, None), "tx-sup-holder");
+    let mut holder = ChildGuard::spawn(
+        child_command("hold_supervisor", &temp, &release, None),
+        "tx-sup-holder",
+    );
     holder
         .wait_for_stdout("CHILD_RESULT=started", CHILD_WAIT)
-        .unwrap_or_else(|| panic!("监督者子进程未持锁：{}\nstderr: {}", holder.stdout().text(), holder.stderr().text()));
+        .unwrap_or_else(|| {
+            panic!(
+                "监督者子进程未持锁：{}\nstderr: {}",
+                holder.stdout().text(),
+                holder.stderr().text()
+            )
+        });
     let holder_pid = holder.pid();
     let holder_record = tx::inspect_transaction_lock(&dir, &SystemObserver)
         .unwrap()
@@ -1402,21 +1577,40 @@ fn concurrent_supervisor_is_rejected_with_zero_side_effects_while_supervisor_hol
     let before = tree_snapshot(&dir);
     // 第二个监督者进程尝试 start_transaction：被拒，仅返回 Existing 与持有者现状。
     let second_release = temp.join("release-second");
-    let second = ChildGuard::spawn(child_command("once_supervisor", &temp, &second_release, None), "tx-sup-second");
+    let second = ChildGuard::spawn(
+        child_command("once_supervisor", &temp, &second_release, None),
+        "tx-sup-second",
+    );
     let mut second = second;
     let done = second
         .wait_for_stdout("CHILD_DONE", CHILD_WAIT)
-        .unwrap_or_else(|| panic!("第二监督者未完成：{}\nstderr: {}", second.stdout().text(), second.stderr().text()));
+        .unwrap_or_else(|| {
+            panic!(
+                "第二监督者未完成：{}\nstderr: {}",
+                second.stdout().text(),
+                second.stderr().text()
+            )
+        });
     assert!(done.contains("CHILD_DONE"));
     let status = second.wait_timeout(CHILD_WAIT).expect("第二监督者应退出");
-    assert!(status.success(), "第二监督者退出状态：{status:?}\nstderr: {}", second.stderr().text());
+    assert!(
+        status.success(),
+        "第二监督者退出状态：{status:?}\nstderr: {}",
+        second.stderr().text()
+    );
     assert!(child_marker_line(&second, "CHILD_RESULT=existing").is_some());
     assert!(child_marker_line(&second, "CHILD_LOCK_HELD=true").is_some());
     assert!(child_marker_line(&second, "CHILD_STATE_PRESENT=true").is_some());
     assert!(second.stdout().text().contains("CHILD_PHASE=created"));
     assert_eq!(tree_snapshot(&dir), before, "被拒的并发监督者必须零副作用");
     // 父进程直接抢监督者锁同样被拒，记录仍指向持锁子进程且身份 Verified。
-    match tx::try_acquire_transaction_lock(&dir, TransactionLockRole::Supervisor, Some("sup-parent")).unwrap() {
+    match tx::try_acquire_transaction_lock(
+        &dir,
+        TransactionLockRole::Supervisor,
+        Some("sup-parent"),
+    )
+    .unwrap()
+    {
         AcquireLockOutcome::Acquired(_) => panic!("监督者持锁时不得被抢"),
         AcquireLockOutcome::Held(lock_status) => {
             assert!(lock_status.held);
@@ -1427,7 +1621,11 @@ fn concurrent_supervisor_is_rejected_with_zero_side_effects_while_supervisor_hol
     assert_eq!(tree_snapshot(&dir), before);
     fs::write(&release, b"release").unwrap();
     let status = holder.wait_timeout(CHILD_WAIT).expect("持锁监督者应退出");
-    assert!(status.success(), "持锁监督者退出状态：{status:?}\nstderr: {}", holder.stderr().text());
+    assert!(
+        status.success(),
+        "持锁监督者退出状态：{status:?}\nstderr: {}",
+        holder.stderr().text()
+    );
     assert!(holder.stdout().contains("CHILD_RELEASED"));
     let inspected = tx::inspect_transaction_lock(&dir, &SystemObserver).unwrap();
     assert!(!inspected.held);

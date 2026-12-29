@@ -214,11 +214,7 @@ pub async fn run_capture_command_in_scope(
     cmd: &mut tokio::process::Command,
     timeout: Duration,
 ) -> Result<CmdOutput, String> {
-    let label = cmd
-        .as_std()
-        .get_program()
-        .to_string_lossy()
-        .to_string();
+    let label = cmd.as_std().get_program().to_string_lossy().to_string();
     run_streaming_command_in_scope(scope, cmd, timeout, |_, _| {}, &label).await
 }
 
@@ -340,11 +336,7 @@ where
                 None => "操作已取消".to_string(),
             });
         }
-        let base = format!(
-            "命令执行超时（{} 秒）：{}",
-            timeout.as_secs(),
-            label
-        );
+        let base = format!("命令执行超时（{} 秒）：{}", timeout.as_secs(), label);
         return Err(match terminate_error {
             Some(error) => format!("{base}（终止子进程树失败：{error}）"),
             None => base,

@@ -24,7 +24,10 @@ pub struct HttpRequest {
 
 impl HttpRequest {
     pub fn get(url: impl Into<String>) -> Self {
-        Self { url: url.into(), if_none_match: None }
+        Self {
+            url: url.into(),
+            if_none_match: None,
+        }
     }
 
     pub fn conditional(url: impl Into<String>, etag: Option<&str>) -> Self {
@@ -46,8 +49,7 @@ pub struct HttpReply {
     pub body: Vec<u8>,
 }
 
-pub type HttpFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<HttpReply, String>> + Send + 'a>>;
+pub type HttpFuture<'a> = Pin<Box<dyn Future<Output = Result<HttpReply, String>> + Send + 'a>>;
 
 /// 公网 GET 的注入边界。实现必须不跟随未知域名、不返回不受限的响应体。
 pub trait HttpTransport: Send + Sync {
@@ -97,9 +99,8 @@ pub trait DownloadBody: Send {
 /// 一次打开下载响应（含响应头与响应体）的结果。
 pub type DownloadOpenFuture<'a> = Pin<
     Box<
-        dyn Future<
-                Output = Result<(DownloadHead, Box<dyn DownloadBody>), DownloadTransportError>,
-            > + Send
+        dyn Future<Output = Result<(DownloadHead, Box<dyn DownloadBody>), DownloadTransportError>>
+            + Send
             + 'a,
     >,
 >;
@@ -195,7 +196,11 @@ impl DownloadTransport for ReqwestDownloadTransport {
                 .and_then(|value| value.to_str().ok())
                 .and_then(|value| value.trim().parse::<u64>().ok());
             Ok((
-                DownloadHead { status, location, content_length },
+                DownloadHead {
+                    status,
+                    location,
+                    content_length,
+                },
                 Box::new(ReqwestDownloadBody { response }) as Box<dyn DownloadBody>,
             ))
         })
@@ -243,8 +248,8 @@ impl HttpTransport for ReqwestTransport {
                     .and_then(|value| value.to_str().ok())
                     .map(str::to_string)
             };
-            let declared_length = header_string("content-length")
-                .and_then(|value| value.trim().parse::<u64>().ok());
+            let declared_length =
+                header_string("content-length").and_then(|value| value.trim().parse::<u64>().ok());
             if declared_length.is_some_and(|length| length > MAX_RESPONSE_BYTES as u64) {
                 return Err(format!(
                     "公网响应体过大（Content-Length {declared_length:?} 字节，上限 {MAX_RESPONSE_BYTES} 字节）"

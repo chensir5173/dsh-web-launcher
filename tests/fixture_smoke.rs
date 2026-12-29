@@ -57,7 +57,11 @@ fn temp_dir_is_isolated_and_cleaned_up() {
     assert!(path.is_dir(), "TestDir 应创建目录");
     assert!(is_allowed_test_tmp_location(&path));
     assert_ne!(path, root, "临时目录不能是仓库根");
-    assert_ne!(path.parent(), Some(root.as_path()), "临时目录不能直接放在仓库根");
+    assert_ne!(
+        path.parent(),
+        Some(root.as_path()),
+        "临时目录不能直接放在仓库根"
+    );
 
     dir.write("nested/a.txt", "hello");
     assert_eq!(dir.read("nested/a.txt"), "hello");
@@ -109,7 +113,13 @@ fn fake_dsh_prints_pid_and_url_and_serves_http() {
     let (mut dsh, log) = start_fake(
         "fake-dsh-serves",
         &dir,
-        &["--profile", "web", "--port", port_text.as_str(), "--no-open"],
+        &[
+            "--profile",
+            "web",
+            "--port",
+            port_text.as_str(),
+            "--no-open",
+        ],
         &[("FAKE_DSH_PID_FILE", pid_file_text.as_str())],
     );
 
@@ -117,7 +127,10 @@ fn fake_dsh_prints_pid_and_url_and_serves_http() {
         .wait_for_stdout("dsh web: http://", WAIT)
         .expect("应打印 dsh web URL");
     let url = url_from_line(&url_line);
-    assert_eq!(url, format!("http://127.0.0.1:{port}/?token=test_token_123"));
+    assert_eq!(
+        url,
+        format!("http://127.0.0.1:{port}/?token=test_token_123")
+    );
 
     let pid_line = wait_for(WAIT, || {
         dsh.stdout()
@@ -178,7 +191,10 @@ fn fake_dsh_child_process_is_observable_and_dies_with_parent() {
             child_pid_file.to_string_lossy().into_owned(),
         ),
         ("FAKE_DSH_CHILD_PORT", child_port.to_string()),
-        ("FAKE_DSH_CHILD_LOG", child_log.to_string_lossy().into_owned()),
+        (
+            "FAKE_DSH_CHILD_LOG",
+            child_log.to_string_lossy().into_owned(),
+        ),
         ("FAKE_DSH_CHILD_HEARTBEAT_MS", "50".to_string()),
         ("FAKE_DSH_READY_DELAY_MS", "30".to_string()),
     ];
@@ -223,7 +239,10 @@ fn fake_dsh_child_process_is_observable_and_dies_with_parent() {
     assert!(child_log_text.contains(&format!("pid={child_pid}")));
 
     dsh.terminate();
-    assert!(dsh.wait_timeout(WAIT).is_some(), "SIGTERM 后 fake dsh 应退出");
+    assert!(
+        dsh.wait_timeout(WAIT).is_some(),
+        "SIGTERM 后 fake dsh 应退出"
+    );
     assert!(
         wait_until(WAIT, || !pid_alive(child_pid)),
         "父进程退出后子进程应随之退出"
@@ -272,7 +291,10 @@ fn heartbeat_append_log_and_after_exit_writer_are_observable() {
 
     let appended = fs::read_to_string(&append_log).expect("FAKE_DSH_APPEND_LOG 应存在");
     assert!(appended.contains("dsh web: http://"), "持久日志应含 URL 行");
-    assert!(appended.contains("fake-dsh: heartbeat"), "持久日志应含心跳行");
+    assert!(
+        appended.contains("fake-dsh: heartbeat"),
+        "持久日志应含心跳行"
+    );
 
     dsh.terminate();
     assert!(dsh.wait_timeout(WAIT).is_some(), "SIGTERM 后应退出");
@@ -294,9 +316,11 @@ fn heartbeat_append_log_and_after_exit_writer_are_observable() {
     assert!(after.contains(&format!("pid={}", dsh.pid())));
 
     let after_ev = wait_for_event(&log, "after-exit", WAIT).expect("after-exit 事件");
-    assert!(after_ev["payload"]
-        .as_str()
-        .is_some_and(|p| p.contains(&format!("pid={}", dsh.pid()))));
+    assert!(
+        after_ev["payload"]
+            .as_str()
+            .is_some_and(|p| p.contains(&format!("pid={}", dsh.pid())))
+    );
 }
 
 #[test]
@@ -311,7 +335,8 @@ fn failure_mode_fail_start_exits_with_fail_code_and_no_url() {
     let status = dsh.wait_timeout(WAIT).expect("FAIL_START 应快速退出");
     assert_eq!(status.code(), Some(9));
     assert!(
-        dsh.wait_for_stderr("simulated startup failure", WAIT).is_some(),
+        dsh.wait_for_stderr("simulated startup failure", WAIT)
+            .is_some(),
         "stderr 应说明启动失败"
     );
     assert!(
@@ -361,7 +386,10 @@ fn failure_mode_no_url_stays_alive_without_printing_url() {
         .expect("/health 应可访问（虽然没打印 URL）");
     assert_eq!(health.status, 200);
     thread::sleep(Duration::from_millis(150));
-    assert!(dsh.try_wait().is_none(), "NO_URL 时应继续运行（一直 Starting）");
+    assert!(
+        dsh.try_wait().is_none(),
+        "NO_URL 时应继续运行（一直 Starting）"
+    );
     assert!(
         !dsh.stdout().text().contains("dsh web: http"),
         "不应打印 URL 行"
@@ -376,8 +404,12 @@ fn failure_mode_port_in_use_reports_listen_error() {
     let port = holder.local_addr().expect("local_addr").port();
     let port_text = port.to_string();
     let dir = TestDir::new("fake-dsh-port-in-use");
-    let (mut dsh, log) =
-        start_fake("fake-dsh-port-in-use", &dir, &["--port", port_text.as_str()], &[]);
+    let (mut dsh, log) = start_fake(
+        "fake-dsh-port-in-use",
+        &dir,
+        &["--port", port_text.as_str()],
+        &[],
+    );
     let status = dsh.wait_timeout(WAIT).expect("端口被占时应退出");
     assert!(!status.success());
     assert_eq!(status.code(), Some(7));
@@ -407,7 +439,8 @@ fn failure_mode_ignore_signals_needs_force_kill() {
             ("FAKE_DSH_READY_DELAY_MS", "10"),
         ],
     );
-    dsh.wait_for_stdout("dsh web: http://", WAIT).expect("应就绪");
+    dsh.wait_for_stdout("dsh web: http://", WAIT)
+        .expect("应就绪");
 
     dsh.terminate();
     let ignored = wait_for_event(&log, "signal-ignored", WAIT).expect("应记录 signal-ignored 事件");

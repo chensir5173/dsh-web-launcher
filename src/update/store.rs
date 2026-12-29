@@ -7,9 +7,7 @@
 //! 进程内“稍后”状态，也不在保存检查结果时自动清除忽略；只有显式 unignore_version
 //! （由更新服务在手动检查后调用）才会解除。
 
-use crate::update::model::{
-    CandidateSnapshot, CheckRecord, UPDATE_STATE_SCHEMA_VERSION,
-};
+use crate::update::model::{CandidateSnapshot, CheckRecord, UPDATE_STATE_SCHEMA_VERSION};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -130,9 +128,7 @@ fn create_temp(destination: &Path) -> Result<(PathBuf, File), String> {
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::PermissionsExt;
-                    if let Err(err) =
-                        file.set_permissions(fs::Permissions::from_mode(0o600))
-                    {
+                    if let Err(err) = file.set_permissions(fs::Permissions::from_mode(0o600)) {
                         drop(file);
                         let _ = fs::remove_file(&tmp);
                         return Err(format!(
@@ -166,20 +162,26 @@ fn write_json_atomic<T: Serialize>(destination: &Path, value: &T) -> Result<(), 
         .ok_or_else(|| format!("更新状态路径没有父目录：{}", destination.display()))?;
     fs::create_dir_all(parent)
         .map_err(|err| format!("创建更新状态目录 {} 失败：{err}", parent.display()))?;
-    let mut text = serde_json::to_string_pretty(value)
-        .map_err(|err| format!("序列化更新状态失败：{err}"))?;
+    let mut text =
+        serde_json::to_string_pretty(value).map_err(|err| format!("序列化更新状态失败：{err}"))?;
     text.push('\n');
 
     let (tmp, mut file) = create_temp(destination)?;
     if let Err(err) = file.write_all(text.as_bytes()) {
         drop(file);
         let _ = fs::remove_file(&tmp);
-        return Err(format!("写入更新状态临时文件 {} 失败：{err}", tmp.display()));
+        return Err(format!(
+            "写入更新状态临时文件 {} 失败：{err}",
+            tmp.display()
+        ));
     }
     if let Err(err) = file.sync_all() {
         drop(file);
         let _ = fs::remove_file(&tmp);
-        return Err(format!("同步更新状态临时文件 {} 失败：{err}", tmp.display()));
+        return Err(format!(
+            "同步更新状态临时文件 {} 失败：{err}",
+            tmp.display()
+        ));
     }
     drop(file);
     if let Err(err) = fs::rename(&tmp, destination) {

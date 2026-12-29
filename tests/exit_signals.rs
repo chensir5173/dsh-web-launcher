@@ -3,10 +3,11 @@
 //! 验证信号进入协调器、收尾结果、保持 dsh 与否、无界面退出守卫以及重复信号不确认。
 //! Windows 的 Ctrl+C 使用同一协调器路径，但原生信号投递需在 Windows 验收。
 
+#[allow(dead_code)]
 #[path = "support/mod.rs"]
 mod support;
 
-use dsh_web_launcher::config::{save_config_atomic, Config};
+use dsh_web_launcher::config::{Config, save_config_atomic};
 use serde_json::Value;
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -52,14 +53,15 @@ fn force_kill_tree(pid: u32) {
 }
 
 fn base_config(dsh_port: u16, keep_dsh_on_exit: bool) -> Config {
-    let mut cfg = Config::default();
-    cfg.dsh_path = Some(fake_dsh_entry().to_string_lossy().into_owned());
-    cfg.port = Some(i64::from(dsh_port));
-    cfg.auto_start = true;
-    cfg.open_window_on_launch = false;
-    cfg.keep_dsh_on_exit = keep_dsh_on_exit;
-    cfg.log_buffer_size = 200;
-    cfg
+    Config {
+        dsh_path: Some(fake_dsh_entry().to_string_lossy().into_owned()),
+        port: Some(i64::from(dsh_port)),
+        auto_start: true,
+        open_window_on_launch: false,
+        keep_dsh_on_exit,
+        log_buffer_size: 200,
+        ..Default::default()
+    }
 }
 
 fn write_config(dir: &TestDir, cfg: &Config) -> PathBuf {
@@ -178,7 +180,10 @@ fn sigterm_keep_false_stops_dsh_and_exits_zero() {
     let ports = free_ports(2);
     let (api_port, dsh_port) = (ports[0], ports[1]);
     let config_path = write_config(&dir, &base_config(dsh_port, false));
-    let mut child = ChildGuard::spawn(base_command(&dir, &config_path, api_port), "exit-signals-term");
+    let mut child = ChildGuard::spawn(
+        base_command(&dir, &config_path, api_port),
+        "exit-signals-term",
+    );
 
     let (dsh_pid, _url) = wait_running(&child, api_port);
     let mut dsh_guard = KillOnDrop::new(dsh_pid);
@@ -207,8 +212,14 @@ fn sigterm_keep_false_stops_dsh_and_exits_zero() {
 
     let stdout = child.stdout().text();
     let stderr = child.stderr().text();
-    assert!(stdout.contains("已停止 dsh"), "退出报告应包含停止结果：{stdout}");
-    assert!(stderr.contains("收到退出信号（SIGTERM）"), "应记录收到 SIGTERM：{stderr}");
+    assert!(
+        stdout.contains("已停止 dsh"),
+        "退出报告应包含停止结果：{stdout}"
+    );
+    assert!(
+        stderr.contains("收到退出信号（SIGTERM）"),
+        "应记录收到 SIGTERM：{stderr}"
+    );
     assert!(
         !dir.join("retained-dsh.json").exists(),
         "keep=false 不得遗留保留记录"
@@ -247,12 +258,20 @@ fn sigint_keep_true_retains_running_dsh_and_log_keeps_growing() {
     );
     let stdout = child.stdout().text();
     let stderr = child.stderr().text();
-    assert!(stdout.contains("已保留 dsh 后台进程"), "退出报告应说明保留 dsh：{stdout}");
-    assert!(stderr.contains("收到退出信号（SIGINT）"), "应记录收到 SIGINT：{stderr}");
+    assert!(
+        stdout.contains("已保留 dsh 后台进程"),
+        "退出报告应说明保留 dsh：{stdout}"
+    );
+    assert!(
+        stderr.contains("收到退出信号（SIGINT）"),
+        "应记录收到 SIGINT：{stderr}"
+    );
 
     let record_path = dir.join("retained-dsh.json");
-    let record: Value = serde_json::from_str(&std::fs::read_to_string(&record_path).expect("保留记录必须已原子落盘"))
-        .expect("保留记录应为 JSON");
+    let record: Value = serde_json::from_str(
+        &std::fs::read_to_string(&record_path).expect("保留记录必须已原子落盘"),
+    )
+    .expect("保留记录应为 JSON");
     assert_eq!(record["state"], "retained");
     assert_eq!(record["pid"].as_u64(), Some(u64::from(dsh_pid)));
     let identity = &record["identity"];
@@ -261,20 +280,33 @@ fn sigint_keep_true_retains_running_dsh_and_log_keeps_growing() {
         "保留记录应带平台身份：{record}"
     );
     assert!(
-        identity["startToken"].as_str().is_some_and(|s| !s.is_empty()),
+        identity["startToken"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()),
         "保留记录应带 OS 启动标识：{record}"
     );
     assert!(
-        identity["executable"].as_str().is_some_and(|s| !s.is_empty()),
+        identity["executable"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()),
         "保留记录应带可执行文件绝对路径：{record}"
     );
     assert!(
-        record["url"].as_str().is_some_and(|url| url.starts_with("http://127.0.0.1:")),
+        record["url"]
+            .as_str()
+            .is_some_and(|url| url.starts_with("http://127.0.0.1:")),
         "保留记录应带 dsh URL：{record}"
     );
     let log_path = PathBuf::from(record["logPath"].as_str().expect("保留记录应带日志路径"));
-    assert!(log_path.is_file(), "保留日志文件应存在：{}", log_path.display());
-    assert!(pid_alive(dsh_pid), "keep=true 时 dsh 应在启动器退出后继续存活");
+    assert!(
+        log_path.is_file(),
+        "保留日志文件应存在：{}",
+        log_path.display()
+    );
+    assert!(
+        pid_alive(dsh_pid),
+        "keep=true 时 dsh 应在启动器退出后继续存活"
+    );
 
     let before = std::fs::metadata(&log_path).expect("读取日志元数据").len();
     assert!(
@@ -302,16 +334,23 @@ fn repeated_signals_respect_no_ui_guard_then_new_signal_after_operation_complete
     let (api_port, dsh_port) = (ports[0], ports[1]);
     let config_path = write_config(&dir, &base_config(dsh_port, false));
 
-    let npm_script = repo_root().join("tests").join("fake-npm").join("fake-npm.mjs");
+    let npm_script = repo_root()
+        .join("tests")
+        .join("fake-npm")
+        .join("fake-npm.mjs");
     let script_text = npm_script.to_string_lossy();
-    assert!(!script_text.contains('\''), "仓库路径不应包含单引号：{script_text}");
+    assert!(
+        !script_text.contains('\''),
+        "仓库路径不应包含单引号：{script_text}"
+    );
     let wrapper = dir.join("fake-npm-wrapper.sh");
     std::fs::write(
         &wrapper,
         format!("#!/bin/sh\nexec node '{script_text}' \"$@\"\n"),
     )
     .expect("写 fake npm wrapper");
-    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).expect("chmod wrapper");
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755))
+        .expect("chmod wrapper");
 
     let npm_log = dir.join("fake-npm.jsonl");
     let dsh_events = dir.join("fake-events.jsonl");
@@ -342,30 +381,50 @@ fn repeated_signals_respect_no_ui_guard_then_new_signal_after_operation_complete
         child.stderr().text()
     );
 
-    assert!(send_signal(child.pid(), SIGTERM), "升级中发送第一次 SIGTERM");
+    assert!(
+        send_signal(child.pid(), SIGTERM),
+        "升级中发送第一次 SIGTERM"
+    );
     assert!(
         wait_stderr_count(&child, "BlockedNoUi", 1, Duration::from_secs(3)),
         "无界面活动操作应进入带原因的退出守卫；stderr:\n{}",
         child.stderr().text()
     );
-    assert!(child.is_running(), "无界面退出守卫必须保持启动器运行，不得自行确认退出");
+    assert!(
+        child.is_running(),
+        "无界面退出守卫必须保持启动器运行，不得自行确认退出"
+    );
     assert!(
         pid_alive(dsh_pid),
         "活动升级操作未停止 dsh 时，退出守卫不得杀死仍在运行的 dsh（pid={dsh_pid}）"
     );
 
-    assert!(send_signal(child.pid(), SIGTERM), "升级中发送第二次 SIGTERM");
     assert!(
-        child.wait_for_stderr("仍是同一个退出守卫", Duration::from_secs(3)).is_some(),
+        send_signal(child.pid(), SIGTERM),
+        "升级中发送第二次 SIGTERM"
+    );
+    assert!(
+        child
+            .wait_for_stderr("仍是同一个退出守卫", Duration::from_secs(3))
+            .is_some(),
         "重复信号必须合并到同一个退出守卫；stderr:\n{}",
         child.stderr().text()
     );
     let duplicate_logs = stderr_occurrences(&child, "仍是同一个退出守卫");
-    assert!(duplicate_logs >= 1, "第二次信号应记录重复信号未确认：{duplicate_logs}");
+    assert!(
+        duplicate_logs >= 1,
+        "第二次信号应记录重复信号未确认：{duplicate_logs}"
+    );
     assert!(child.is_running(), "重复信号不得强行退出");
     let mid_status = get_status(api_port).expect("守卫期间状态 API 仍可用");
-    assert_eq!(mid_status["upgrading"], true, "第二次信号后升级应仍在进行：{mid_status}");
-    assert_eq!(mid_status["state"], "running", "dsh 应仍由升级操作保留运行：{mid_status}");
+    assert_eq!(
+        mid_status["upgrading"], true,
+        "第二次信号后升级应仍在进行：{mid_status}"
+    );
+    assert_eq!(
+        mid_status["state"], "running",
+        "dsh 应仍由升级操作保留运行：{mid_status}"
+    );
     assert!(pid_alive(dsh_pid), "重复信号不得杀死运行中的 dsh");
 
     assert!(

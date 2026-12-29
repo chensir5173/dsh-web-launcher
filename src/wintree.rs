@@ -10,13 +10,13 @@ use std::mem::size_of;
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, FILETIME, HANDLE,
+    CloseHandle, ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, FILETIME, GetLastError, HANDLE,
     INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::System::Threading::{
-    GetProcessTimes, OpenProcess, OpenThread, QueryFullProcessImageNameW, ResumeThread,
-    TerminateProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, THREAD_SUSPEND_RESUME,
+    GetProcessTimes, OpenProcess, OpenThread, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, QueryFullProcessImageNameW, ResumeThread,
+    THREAD_SUSPEND_RESUME, TerminateProcess, WaitForSingleObject,
 };
 
 const TH32CS_SNAPPROCESS: u32 = 2;
@@ -123,7 +123,10 @@ fn identity_from_handle(handle: HANDLE) -> Result<ProcessIdentity, String> {
     let mut len = path.len() as u32;
     let ok = unsafe { QueryFullProcessImageNameW(handle, 0, path.as_mut_ptr(), &mut len) };
     if ok == 0 {
-        return Err(format!("读取进程可执行路径失败：Win32 错误 {}", last_error()));
+        return Err(format!(
+            "读取进程可执行路径失败：Win32 错误 {}",
+            last_error()
+        ));
     }
     let len = usize::try_from(len).unwrap_or(0).min(path.len());
     if len == 0 {
@@ -219,7 +222,9 @@ pub fn resume_suspended_process(pid: u32) -> Result<(), String> {
             return Ok(());
         }
         if Instant::now() >= deadline {
-            return Err(format!("挂起进程（PID {pid}）未出现在线程快照中，无法恢复运行"));
+            return Err(format!(
+                "挂起进程（PID {pid}）未出现在线程快照中，无法恢复运行"
+            ));
         }
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -352,9 +357,9 @@ impl ProcessGuard {
                 root_entry.terminated = true;
             }
 
-            let all_signaled = tracked.values().all(|entry| {
-                (unsafe { WaitForSingleObject(entry.handle, 0) }) == WAIT_OBJECT_0
-            });
+            let all_signaled = tracked
+                .values()
+                .all(|entry| (unsafe { WaitForSingleObject(entry.handle, 0) }) == WAIT_OBJECT_0);
             if all_signaled && !added {
                 quiet_rounds += 1;
                 if quiet_rounds >= 2 {
@@ -408,9 +413,7 @@ pub fn terminate_verified(
             if !live_identity(pid, expected, subject)? {
                 return Ok(());
             }
-            return Err(format!(
-                "无法打开{subject}（PID {pid}）的进程句柄：{error}"
-            ));
+            return Err(format!("无法打开{subject}（PID {pid}）的进程句柄：{error}"));
         }
     };
     if !expected.matches(&guard.identity) {

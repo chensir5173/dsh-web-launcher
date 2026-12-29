@@ -53,7 +53,10 @@ fn build_router_routes(inner: Arc<Inner>) -> Router {
         .route("/api/health", get(health))
         .route("/api/status", get(get_status))
         .route("/api/window/state", get(get_window_state))
-        .route("/api/window/close-response", post(post_window_close_response))
+        .route(
+            "/api/window/close-response",
+            post(post_window_close_response),
+        )
         .route("/api/window/exit-response", post(post_window_exit_response))
         .route("/api/window/show", post(post_window_show))
         .route("/api/start", post(post_start))
@@ -136,10 +139,7 @@ async fn get_status(State(inner): State<Arc<Inner>>) -> Json<Status> {
 }
 
 /// GET /api/window/state：仅接受宿主 WebView 携带的有效凭据；响应不含凭据本身。
-async fn get_window_state(
-    State(inner): State<Arc<Inner>>,
-    headers: HeaderMap,
-) -> Response {
+async fn get_window_state(State(inner): State<Arc<Inner>>, headers: HeaderMap) -> Response {
     if !host_authorized(&inner, &headers) {
         return json_error(StatusCode::UNAUTHORIZED, "缺少或无效的宿主鉴权凭据");
     }
@@ -177,7 +177,8 @@ fn parse_window_request<T: DeserializeOwned>(body: &Bytes) -> Result<T, Response
 }
 
 fn lifecycle_error(error: LifecycleError) -> Response {
-    let status = StatusCode::from_u16(error.http_status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let status =
+        StatusCode::from_u16(error.http_status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     json_error(status, error.to_string())
 }
 
@@ -199,22 +200,27 @@ async fn post_window_close_response(
         return json_error(StatusCode::UNPROCESSABLE_ENTITY, "promptId 不能为空");
     }
     match inner.close_response(&request.prompt_id, request.action, request.remember) {
-        Ok(CloseOutcome::Cancelled) => Json(json!({ "ok": true, "outcome": "cancelled" })).into_response(),
+        Ok(CloseOutcome::Cancelled) => {
+            Json(json!({ "ok": true, "outcome": "cancelled" })).into_response()
+        }
         Ok(CloseOutcome::Minimize { remembered }) => {
             // 协调器已先完成 remember 的原子保存并清除 prompt；之后才请求隐藏。
             inner.set_window_visibility(WindowVisibility::HiddenToTray);
-            Json(json!({ "ok": true, "outcome": "minimized", "remembered": remembered })).into_response()
+            Json(json!({ "ok": true, "outcome": "minimized", "remembered": remembered }))
+                .into_response()
         }
         Ok(CloseOutcome::Finalizing) => {
             Json(json!({ "ok": true, "outcome": "finalizing" })).into_response()
         }
         Ok(CloseOutcome::GuardPending { guard_id }) => {
-            Json(json!({ "ok": true, "outcome": "guardPending", "guardId": guard_id })).into_response()
+            Json(json!({ "ok": true, "outcome": "guardPending", "guardId": guard_id }))
+                .into_response()
         }
         Ok(CloseOutcome::UpdateRestart { coalesced }) => {
             // 更新已提交：旧关闭弹框动作只合流到专用 UpdateRestart，不隐藏窗口、
             // 不启动普通退出收尾，也不写入 remembered quit。
-            Json(json!({ "ok": true, "outcome": "updateRestart", "coalesced": coalesced })).into_response()
+            Json(json!({ "ok": true, "outcome": "updateRestart", "coalesced": coalesced }))
+                .into_response()
         }
         Err(error) => lifecycle_error(error),
     }
@@ -374,9 +380,7 @@ fn app_event_to_sse(ev: AppEvent) -> Event {
             .data(serde_json::to_string(&state).unwrap_or_else(|_| "{}".to_string())),
         // 宿主专用控制事件；events() 会过滤，绝不下发给浏览器。
         AppEvent::HostShowRequested => Event::default().comment("host-only"),
-        AppEvent::LauncherUpdate => Event::default()
-            .event("launcher-update")
-            .data("{}"),
+        AppEvent::LauncherUpdate => Event::default().event("launcher-update").data("{}"),
     }
 }
 
@@ -630,7 +634,10 @@ async fn post_open_external_link(
             StatusCode::BAD_GATEWAY,
             format!("无法打开外部浏览器：{}", message),
         ),
-        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "打开外部链接的任务异常退出"),
+        Err(_) => json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "打开外部链接的任务异常退出",
+        ),
     }
 }
 
@@ -646,12 +653,12 @@ pub fn find_web_dist() -> Option<PathBuf> {
         };
     }
     let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            candidates.push(dir.join("web").join("dist"));
-            candidates.push(dir.join("..").join("..").join("web").join("dist"));
-            candidates.push(dir.join("..").join("web").join("dist"));
-        }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        candidates.push(dir.join("web").join("dist"));
+        candidates.push(dir.join("..").join("..").join("web").join("dist"));
+        candidates.push(dir.join("..").join("web").join("dist"));
     }
     if let Ok(cwd) = std::env::current_dir() {
         candidates.push(cwd.join("web").join("dist"));
@@ -661,12 +668,9 @@ pub fn find_web_dist() -> Option<PathBuf> {
             .join("web")
             .join("dist"),
     );
-    for c in candidates {
-        if c.join("index.html").is_file() {
-            return Some(c);
-        }
-    }
-    None
+    candidates
+        .into_iter()
+        .find(|c| c.join("index.html").is_file())
 }
 
 fn mime_for(path: &str) -> &'static str {
@@ -846,29 +850,28 @@ fn serve_embedded(uri_path: &str, head_only: bool) -> Response {
 async fn serve_static(inner: &Arc<Inner>, method: &Method, uri_path: &str) -> Response {
     let head_only = *method == Method::HEAD;
     // 外部目录（环境变量或 exe 旁/开发目录）优先；外部目录无效或缺失时才使用编译期内嵌资源。
-    if let Some(dist) = inner.web_dist.clone() {
-        if dist.join("index.html").is_file() {
-            let Some(rel) = sanitize_rel_path(uri_path) else {
-                return json_error(StatusCode::NOT_FOUND, "资源不存在");
-            };
-            if rel != "index.html" {
-                let candidate = dist.join(&rel);
-                // 防目录穿越：canonicalize 后必须仍在 dist 下
-                if let (Ok(canon_dist), Ok(canon_file)) = (
-                    tokio::fs::canonicalize(&dist).await,
-                    tokio::fs::canonicalize(&candidate).await,
-                ) {
-                    if canon_file.starts_with(&canon_dist) && canon_file.is_file() {
-                        if let Some(resp) = file_response(&canon_file, head_only).await {
-                            return resp;
-                        }
-                    }
-                }
-            }
-            // SPA fallback → 外部目录 index.html
-            if let Some(resp) = file_response(&dist.join("index.html"), head_only).await {
+    if let Some(dist) = inner.web_dist.clone()
+        && dist.join("index.html").is_file()
+    {
+        let Some(rel) = sanitize_rel_path(uri_path) else {
+            return json_error(StatusCode::NOT_FOUND, "资源不存在");
+        };
+        if rel != "index.html" {
+            let candidate = dist.join(&rel);
+            // 防目录穿越：canonicalize 后必须仍在 dist 下
+            if let (Ok(canon_dist), Ok(canon_file)) = (
+                tokio::fs::canonicalize(&dist).await,
+                tokio::fs::canonicalize(&candidate).await,
+            ) && canon_file.starts_with(&canon_dist)
+                && canon_file.is_file()
+                && let Some(resp) = file_response(&canon_file, head_only).await
+            {
                 return resp;
             }
+        }
+        // SPA fallback → 外部目录 index.html
+        if let Some(resp) = file_response(&dist.join("index.html"), head_only).await {
+            return resp;
         }
     }
     serve_embedded(uri_path, head_only)
@@ -1089,18 +1092,27 @@ mod tests {
         let before = inner.window_state();
         let resp = post_window_show(State(Arc::clone(&inner))).await;
         assert_eq!(resp.status(), StatusCode::OK);
-        assert!(matches!(rx.try_recv().unwrap(), AppEvent::HostShowRequested));
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            AppEvent::HostShowRequested
+        ));
         assert_eq!(inner.window_state(), before);
         let resp = post_window_show(State(Arc::clone(&inner))).await;
         assert_eq!(resp.status(), StatusCode::OK);
-        assert!(matches!(rx.try_recv().unwrap(), AppEvent::HostShowRequested));
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            AppEvent::HostShowRequested
+        ));
 
         // HiddenToTray：先收到显式 Show 请求，再收到 Visible 的状态快照。
         inner.set_window_visibility(WindowVisibility::HiddenToTray);
         while rx.try_recv().is_ok() {}
         let resp = post_window_show(State(Arc::clone(&inner))).await;
         assert_eq!(resp.status(), StatusCode::OK);
-        assert!(matches!(rx.try_recv().unwrap(), AppEvent::HostShowRequested));
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            AppEvent::HostShowRequested
+        ));
         match rx.try_recv().unwrap() {
             AppEvent::WindowState(state) => {
                 assert_eq!(state.visibility, WindowVisibility::Visible)

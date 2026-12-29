@@ -209,19 +209,24 @@ impl TransactionPhase {
 /// 允许的阶段迁移边（含终态边）；恢复校验与持久化共用，保证绝不跳阶段。
 pub fn can_transition(from: TransactionPhase, to: TransactionPhase) -> bool {
     use TransactionPhase::*;
-    match (from, to) {
-        (Created, Downloading | Verifying | Unpacked | HandoffPrepared | CommitPending | Aborted) => true,
-        (Downloading, Verifying | Aborted) => true,
-        (Verifying, Unpacked | Aborted) => true,
-        (Unpacked, HandoffPrepared | CommitPending | Aborted) => true,
-        (HandoffPrepared, CommitPending | Aborted) => true,
-        (CommitPending, Switching | Aborted) => true,
-        (Switching, Switched | RollingBack) => true,
-        (Switched, HealthChecking | RollingBack) => true,
-        (HealthChecking, Committed | RollingBack) => true,
-        (RollingBack, RolledBackSwitchFailed | RolledBackHealthFailed | RollbackFailed) => true,
-        _ => false,
-    }
+    matches!(
+        (from, to),
+        (
+            Created,
+            Downloading | Verifying | Unpacked | HandoffPrepared | CommitPending | Aborted,
+        ) | (Downloading, Verifying | Aborted)
+            | (Verifying, Unpacked | Aborted)
+            | (Unpacked, HandoffPrepared | CommitPending | Aborted)
+            | (HandoffPrepared, CommitPending | Aborted)
+            | (CommitPending, Switching | Aborted)
+            | (Switching, Switched | RollingBack)
+            | (Switched, HealthChecking | RollingBack)
+            | (HealthChecking, Committed | RollingBack)
+            | (
+                RollingBack,
+                RolledBackSwitchFailed | RolledBackHealthFailed | RollbackFailed
+            )
+    )
 }
 
 /// 事务终态结果；序列化为 kebab-case。
@@ -338,8 +343,8 @@ impl LaunchContext {
         current_version: &str,
         args: &[String],
     ) -> Result<Self, String> {
-        let exe = std::env::current_exe()
-            .map_err(|err| format!("读取当前可执行文件路径失败：{err}"))?;
+        let exe =
+            std::env::current_exe().map_err(|err| format!("读取当前可执行文件路径失败：{err}"))?;
         let context = Self {
             executable: exe.to_string_lossy().into_owned(),
             args: args.to_vec(),
@@ -409,7 +414,9 @@ impl SupervisorRecord {
             return Err("监督者 pid 必须大于 0".to_string());
         }
         if !self.identity.is_complete() {
-            return Err("监督者记录缺少完整的进程身份（platform/startToken/executable）".to_string());
+            return Err(
+                "监督者记录缺少完整的进程身份（platform/startToken/executable）".to_string(),
+            );
         }
         validate_path_text(&self.executable, "监督者 executable")?;
         validate_timestamp(&self.started_at, "监督者 startedAt")?;
@@ -480,7 +487,10 @@ impl SupervisorState {
             (SupervisorStatus::NotStarted, Some(_)) => {
                 return Err("监督者状态 not-started 不应带监督者身份".to_string());
             }
-            (SupervisorStatus::Running | SupervisorStatus::Exited | SupervisorStatus::Failed, None) => {
+            (
+                SupervisorStatus::Running | SupervisorStatus::Exited | SupervisorStatus::Failed,
+                None,
+            ) => {
                 return Err("监督者已开始后必须记录监督者身份".to_string());
             }
             _ => {}
@@ -624,7 +634,10 @@ impl TransactionState {
                 return Err(format!("阶段 {} 缺少 rollbackReason", self.phase.as_str()));
             }
         } else if self.rollback_reason.is_some() {
-            return Err(format!("非回滚阶段 {} 不应带 rollbackReason", self.phase.as_str()));
+            return Err(format!(
+                "非回滚阶段 {} 不应带 rollbackReason",
+                self.phase.as_str()
+            ));
         }
         if self.phase == RolledBackSwitchFailed
             && self.rollback_reason != Some(RollbackReason::SwitchFailed)
@@ -705,7 +718,6 @@ impl TransactionSpec {
     }
 }
 
-
 // ---------------------------------------------------------------------------
 // 原子写与目录同步
 // ---------------------------------------------------------------------------
@@ -757,7 +769,10 @@ fn create_temp(destination: &Path, label: &str) -> Result<(PathBuf, File), Strin
             }
         }
     }
-    Err(format!("无法为{label} {} 创建唯一临时文件", destination.display()))
+    Err(format!(
+        "无法为{label} {} 创建唯一临时文件",
+        destination.display()
+    ))
 }
 
 /// 原子写入文本：临时文件 + sync_all + 同目录 rename + 父目录 sync。
@@ -782,7 +797,10 @@ fn write_text_atomic(destination: &Path, text: &str, label: &str) -> Result<(), 
     drop(file);
     if let Err(err) = fs::rename(&tmp, destination) {
         let _ = fs::remove_file(&tmp);
-        return Err(format!("原子替换{label} {} 失败：{err}", destination.display()));
+        return Err(format!(
+            "原子替换{label} {} 失败：{err}",
+            destination.display()
+        ));
     }
     if let Err(err) = sync_dir(parent) {
         return Err(format!(
@@ -795,7 +813,11 @@ fn write_text_atomic(destination: &Path, text: &str, label: &str) -> Result<(), 
 }
 
 /// 原子写入 JSON（pretty + 末尾换行）。
-fn write_json_atomic<T: Serialize>(destination: &Path, value: &T, label: &str) -> Result<(), String> {
+fn write_json_atomic<T: Serialize>(
+    destination: &Path,
+    value: &T,
+    label: &str,
+) -> Result<(), String> {
     let mut text =
         serde_json::to_string_pretty(value).map_err(|err| format!("序列化{label}失败：{err}"))?;
     text.push('\n');
@@ -855,7 +877,9 @@ pub fn write_state_atomic(transaction_dir: &Path, state: &TransactionState) -> R
     write_json_atomic(&state_path(transaction_dir), state, "事务状态")
 }
 
-fn read_state_json(transaction_dir: &Path) -> Result<(Option<TransactionState>, Option<String>), String> {
+fn read_state_json(
+    transaction_dir: &Path,
+) -> Result<(Option<TransactionState>, Option<String>), String> {
     let path = state_path(transaction_dir);
     let bytes = match fs::read(&path) {
         Ok(bytes) => bytes,
@@ -867,7 +891,12 @@ fn read_state_json(transaction_dir: &Path) -> Result<(Option<TransactionState>, 
     }
     let state: TransactionState = match serde_json::from_slice(&bytes) {
         Ok(state) => state,
-        Err(err) => return Ok((None, Some(format!("state.json 解析失败（可能被截断）：{err}")))),
+        Err(err) => {
+            return Ok((
+                None,
+                Some(format!("state.json 解析失败（可能被截断）：{err}")),
+            ));
+        }
     };
     if let Err(err) = state.validate() {
         return Ok((None, Some(format!("state.json 校验失败：{err}"))));
@@ -910,8 +939,8 @@ pub fn append_change_log(transaction_dir: &Path, state: &TransactionState) -> Re
         at: timefmt::now_rfc3339(),
         state: state.clone(),
     };
-    let mut line = serde_json::to_string(&entry)
-        .map_err(|err| format!("序列化变化日志失败：{err}"))?;
+    let mut line =
+        serde_json::to_string(&entry).map_err(|err| format!("序列化变化日志失败：{err}"))?;
     line.push('\n');
     append_line_fsync(&changes_log_path(transaction_dir), &line, "变化日志")
 }
@@ -922,11 +951,19 @@ pub fn read_change_log(transaction_dir: &Path) -> Result<ChangeLogData, String> 
     let bytes = match fs::read(&path) {
         Ok(bytes) => bytes,
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            return Ok(ChangeLogData { entries: Vec::new(), truncated_tail: false, problem: None });
+            return Ok(ChangeLogData {
+                entries: Vec::new(),
+                truncated_tail: false,
+                problem: None,
+            });
         }
         Err(err) => return Err(format!("读取变化日志 {} 失败：{err}", path.display())),
     };
-    let mut data = ChangeLogData { entries: Vec::new(), truncated_tail: false, problem: None };
+    let mut data = ChangeLogData {
+        entries: Vec::new(),
+        truncated_tail: false,
+        problem: None,
+    };
     if bytes.is_empty() {
         return Ok(data);
     }
@@ -1191,8 +1228,8 @@ pub fn append_switch_step(
     if last_byte.is_some() && last_byte != Some(b'\n') {
         let mut repaired = String::new();
         for step in &steps {
-            let mut line = serde_json::to_string(step)
-                .map_err(|err| format!("序列化切换日志失败：{err}"))?;
+            let mut line =
+                serde_json::to_string(step).map_err(|err| format!("序列化切换日志失败：{err}"))?;
             line.push('\n');
             repaired.push_str(&line);
         }
@@ -1209,8 +1246,8 @@ pub fn append_switch_step(
         recorded_at: timefmt::now_rfc3339(),
     };
     step.validate()?;
-    let mut line = serde_json::to_string(&step)
-        .map_err(|err| format!("序列化切换步骤失败：{err}"))?;
+    let mut line =
+        serde_json::to_string(&step).map_err(|err| format!("序列化切换步骤失败：{err}"))?;
     line.push('\n');
     append_line_fsync(&path, &line, "切换日志")?;
     Ok(step)
@@ -1221,7 +1258,10 @@ pub fn append_switch_step(
 // ---------------------------------------------------------------------------
 
 /// 原子写入 supervisor.json（校验后临时文件 + fsync + rename + 父目录同步）。
-pub fn save_supervisor_state(transaction_dir: &Path, state: &SupervisorState) -> Result<(), String> {
+pub fn save_supervisor_state(
+    transaction_dir: &Path,
+    state: &SupervisorState,
+) -> Result<(), String> {
     state.validate()?;
     write_json_atomic(&supervisor_state_path(transaction_dir), state, "监督者状态")
 }
@@ -1237,8 +1277,12 @@ pub fn load_supervisor_state(transaction_dir: &Path) -> Result<Option<Supervisor
     if bytes.iter().all(|byte| byte.is_ascii_whitespace()) {
         return Err(format!("监督者状态 {} 为空或被截断", path.display()));
     }
-    let state: SupervisorState = serde_json::from_slice(&bytes)
-        .map_err(|err| format!("解析监督者状态 {} 失败（可能被截断）：{err}", path.display()))?;
+    let state: SupervisorState = serde_json::from_slice(&bytes).map_err(|err| {
+        format!(
+            "解析监督者状态 {} 失败（可能被截断）：{err}",
+            path.display()
+        )
+    })?;
     state
         .validate()
         .map_err(|err| format!("监督者状态 {} 无效：{err}", path.display()))?;
@@ -1474,8 +1518,8 @@ fn write_lock_record_in_place(
     file: &mut File,
     record: &TransactionLockRecord,
 ) -> Result<(), String> {
-    let mut text = serde_json::to_string_pretty(record)
-        .map_err(|err| format!("序列化锁记录失败：{err}"))?;
+    let mut text =
+        serde_json::to_string_pretty(record).map_err(|err| format!("序列化锁记录失败：{err}"))?;
     text.push('\n');
     file.set_len(0)
         .map_err(|err| format!("清空锁文件失败：{err}"))?;
@@ -1519,10 +1563,8 @@ const TRANSACTION_LOCK_GUARD_OFFSET: u64 = 1 << 30;
 #[cfg(windows)]
 fn transaction_lock_guard_overlapped() -> windows_sys::Win32::System::IO::OVERLAPPED {
     let mut overlapped = windows_sys::Win32::System::IO::OVERLAPPED::default();
-    unsafe {
-        overlapped.Anonymous.Anonymous.Offset = TRANSACTION_LOCK_GUARD_OFFSET as u32;
-        overlapped.Anonymous.Anonymous.OffsetHigh = (TRANSACTION_LOCK_GUARD_OFFSET >> 32) as u32;
-    }
+    overlapped.Anonymous.Anonymous.Offset = TRANSACTION_LOCK_GUARD_OFFSET as u32;
+    overlapped.Anonymous.Anonymous.OffsetHigh = (TRANSACTION_LOCK_GUARD_OFFSET >> 32) as u32;
     overlapped
 }
 
@@ -1645,10 +1687,7 @@ pub fn try_acquire_transaction_lock_with_observer(
     observer: &dyn ProcessObserver,
 ) -> Result<AcquireLockOutcome, String> {
     if !transaction_dir.is_dir() {
-        return Err(format!(
-            "事务目录不存在：{}",
-            transaction_dir.display()
-        ));
+        return Err(format!("事务目录不存在：{}", transaction_dir.display()));
     }
     let tx_id = transaction_dir
         .file_name()
@@ -1770,7 +1809,8 @@ pub fn load_transaction(transaction_dir: &Path) -> Result<TransactionView, Strin
                 (Some(log_state), TransactionStateSource::ChangeLog)
             } else if log_state.revision == state.revision {
                 if state != log_state {
-                    let note = "变化日志与 state.json 同一修订内容不一致，暂以 state.json 为准".to_string();
+                    let note = "变化日志与 state.json 同一修订内容不一致，暂以 state.json 为准"
+                        .to_string();
                     state_problem = Some(match state_problem {
                         Some(existing) => format!("{existing}；{note}"),
                         None => note,
@@ -1788,19 +1828,18 @@ pub fn load_transaction(transaction_dir: &Path) -> Result<TransactionView, Strin
     // 写前日志协议要求每条 state.json 修订在变化日志里有对应完整条目。若稳定状态
     // 的修订号高于日志最后完整 seq，说明日志尾部缺失/被截断：保留稳定状态供读取，
     // 但记录日志问题，调用方不得在断裂的日志后继续追加（避免制造 seq 空洞或跳阶段）。
-    if source == TransactionStateSource::StateJson {
-        if let Some(chosen_state) = chosen.as_ref() {
-            if chosen_state.revision > last_log_seq {
-                let note = format!(
-                    "state.json 修订 {} 缺少变化日志对应完整记录（日志最后完整 seq {}）",
-                    chosen_state.revision, last_log_seq
-                );
-                log_problem = Some(match log_problem {
-                    Some(existing) => format!("{existing}；{note}"),
-                    None => note,
-                });
-            }
-        }
+    if source == TransactionStateSource::StateJson
+        && let Some(chosen_state) = chosen.as_ref()
+        && chosen_state.revision > last_log_seq
+    {
+        let note = format!(
+            "state.json 修订 {} 缺少变化日志对应完整记录（日志最后完整 seq {}）",
+            chosen_state.revision, last_log_seq
+        );
+        log_problem = Some(match log_problem {
+            Some(existing) => format!("{existing}；{note}"),
+            None => note,
+        });
     }
     match chosen {
         Some(state) => Ok(TransactionView {
@@ -1948,9 +1987,7 @@ pub fn advance_transaction_phase(
         return Err("事务当前状态未知（Unknown），拒绝推进阶段".to_string());
     }
     if let Some(problem) = &view.log_problem {
-        return Err(format!(
-            "变化日志不完整（{problem}），拒绝推进阶段"
-        ));
+        return Err(format!("变化日志不完整（{problem}），拒绝推进阶段"));
     }
     let Some(current) = view.state.clone() else {
         return Err("事务当前状态缺失，拒绝推进阶段".to_string());
@@ -2083,7 +2120,8 @@ pub fn start_transaction(
         .map_err(|err| format!("创建事务根目录失败：{err}"))?;
     match fs::create_dir(&dir) {
         Ok(()) => {
-            let lock = match try_acquire_transaction_lock_with_observer(&dir, role, None, observer)? {
+            let lock = match try_acquire_transaction_lock_with_observer(&dir, role, None, observer)?
+            {
                 AcquireLockOutcome::Acquired(lock) => lock,
                 AcquireLockOutcome::Held(lock_status) => {
                     let view = load_transaction(&dir)?;
@@ -2109,10 +2147,9 @@ pub fn start_transaction(
                 let lock_result = inspect_transaction_lock(&dir, observer);
                 match (view_result, lock_result) {
                     (Ok(view), Ok(lock_status)) => {
-                        let files_touched = state_path(&dir).exists()
-                            || changes_log_path(&dir).exists();
-                        let settled = view.state.is_some()
-                            || (files_touched && !lock_status.held);
+                        let files_touched =
+                            state_path(&dir).exists() || changes_log_path(&dir).exists();
+                        let settled = view.state.is_some() || (files_touched && !lock_status.held);
                         if settled || Instant::now() >= deadline {
                             return Ok(TransactionStartOutcome::Existing { view, lock_status });
                         }

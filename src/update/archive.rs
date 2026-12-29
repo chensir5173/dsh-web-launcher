@@ -15,11 +15,11 @@
 //! `uncompressed / compressed` 计）、归档文件自身 ≤ [`MAX_ARCHIVE_BYTES`]；可通过 [`ArchiveLimits`] 覆盖。
 
 use crate::update::delivery::{
-    validate_install_marker_json, InstallExpectation, InstallMarker, MAX_INSTALL_MARKER_BYTES,
+    InstallExpectation, InstallMarker, MAX_INSTALL_MARKER_BYTES, validate_install_marker_json,
 };
 use crate::update::layout::{
-    self, CodesignCheck, MacosCodesignVerifier, SystemCodesign, MAX_INFO_PLIST_BYTES,
-    MAX_SYMLINK_TARGET_BYTES,
+    self, CodesignCheck, MAX_INFO_PLIST_BYTES, MAX_SYMLINK_TARGET_BYTES, MacosCodesignVerifier,
+    SystemCodesign,
 };
 use flate2::read::DeflateDecoder;
 use sha2::{Digest, Sha256};
@@ -135,7 +135,11 @@ pub enum ArchiveError {
     /// 文件/目录路径冲突或重复条目。
     PathConflict { path: String, other: String },
     /// 符号链接目标逃逸归档根、含非法字符或指向包外。
-    SymlinkEscape { path: String, target: String, reason: String },
+    SymlinkEscape {
+        path: String,
+        target: String,
+        reason: String,
+    },
     /// 条目数超过上限。
     EntryCountExceeded { count: usize, limit: usize },
     /// 单条目解压大小超过上限。
@@ -143,11 +147,23 @@ pub enum ArchiveError {
     /// 总解压大小超过上限。
     TotalUncompressedTooLarge { total: u64, limit: u64 },
     /// 压缩比超过上限。
-    CompressionRatioExceeded { path: String, ratio: u64, limit: u64 },
+    CompressionRatioExceeded {
+        path: String,
+        ratio: u64,
+        limit: u64,
+    },
     /// 解压大小与中央目录声明不一致。
-    SizeMismatch { path: String, expected: u64, actual: u64 },
+    SizeMismatch {
+        path: String,
+        expected: u64,
+        actual: u64,
+    },
     /// CRC-32 与中央目录不一致。
-    CrcMismatch { path: String, expected: u32, actual: u32 },
+    CrcMismatch {
+        path: String,
+        expected: u32,
+        actual: u32,
+    },
     /// 解压 deflate 流失败（损坏压缩数据）。
     DecompressFailed { path: String, message: String },
     /// 平台受管布局、marker 或 Info.plist 校验失败。
@@ -189,14 +205,21 @@ impl fmt::Display for ArchiveError {
             Self::PathConflict { path, other } => {
                 write!(f, "条目路径冲突：{path} 与 {other}")
             }
-            Self::SymlinkEscape { path, target, reason } => {
+            Self::SymlinkEscape {
+                path,
+                target,
+                reason,
+            } => {
                 write!(f, "符号链接 {path} -> {target} 不被允许：{reason}")
             }
             Self::EntryCountExceeded { count, limit } => {
                 write!(f, "更新包条目数过多（{count}，上限 {limit}）")
             }
             Self::EntryTooLarge { path, size, limit } => {
-                write!(f, "条目 {path} 解压后过大（{size} 字节，上限 {limit} 字节）")
+                write!(
+                    f,
+                    "条目 {path} 解压后过大（{size} 字节，上限 {limit} 字节）"
+                )
             }
             Self::TotalUncompressedTooLarge { total, limit } => {
                 write!(f, "更新包总解压大小过大（{total} 字节，上限 {limit} 字节）")
@@ -204,11 +227,25 @@ impl fmt::Display for ArchiveError {
             Self::CompressionRatioExceeded { path, ratio, limit } => {
                 write!(f, "条目 {path} 压缩比过高（{ratio}，上限 {limit}）")
             }
-            Self::SizeMismatch { path, expected, actual } => {
-                write!(f, "条目 {path} 解压大小与声明不一致（期望 {expected}，实际 {actual}）")
+            Self::SizeMismatch {
+                path,
+                expected,
+                actual,
+            } => {
+                write!(
+                    f,
+                    "条目 {path} 解压大小与声明不一致（期望 {expected}，实际 {actual}）"
+                )
             }
-            Self::CrcMismatch { path, expected, actual } => {
-                write!(f, "条目 {path} CRC 校验失败（期望 {expected:#010x}，实际 {actual:#010x}）")
+            Self::CrcMismatch {
+                path,
+                expected,
+                actual,
+            } => {
+                write!(
+                    f,
+                    "条目 {path} CRC 校验失败（期望 {expected:#010x}，实际 {actual:#010x}）"
+                )
             }
             Self::DecompressFailed { path, message } => {
                 write!(f, "条目 {path} 解压失败：{message}")
@@ -315,7 +352,11 @@ fn normalize_entry_path(raw: &str) -> Result<(String, bool), ArchiveError> {
         });
     }
     let trailing_slash = raw.ends_with('/');
-    let trimmed = if trailing_slash { &raw[..raw.len() - 1] } else { raw };
+    let trimmed = if trailing_slash {
+        &raw[..raw.len() - 1]
+    } else {
+        raw
+    };
     if trimmed.is_empty() {
         return Err(ArchiveError::UnsafePath {
             path: raw.to_string(),
@@ -358,13 +399,36 @@ fn normalize_entry_path(raw: &str) -> Result<(String, bool), ArchiveError> {
 }
 
 fn is_windows_reserved_name(segment: &str) -> bool {
-    let stem = segment.split('.').next().unwrap_or(segment).trim_end_matches([' ', '.']);
+    let stem = segment
+        .split('.')
+        .next()
+        .unwrap_or(segment)
+        .trim_end_matches([' ', '.']);
     let upper = stem.to_ascii_uppercase();
     matches!(
         upper.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL" | "COM1" | "COM2" | "COM3" | "COM4"
-            | "COM5" | "COM6" | "COM7" | "COM8" | "COM9" | "LPT1" | "LPT2"
-            | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
     )
 }
 
@@ -377,16 +441,10 @@ fn classify_entry_kind(
     let host_system = (version_made_by >> 8) as u8;
     let is_unix_host = host_system == 3 || host_system == 19;
     if is_unix_host {
-        let mode = ((external_attr >> 16) & 0xFFFF) as u32;
+        let mode = (external_attr >> 16) & 0xFFFF;
         let file_type = mode & 0o170000;
         let kind = match file_type {
-            0o040000 => {
-                if trailing_slash {
-                    ArchiveEntryKind::Directory
-                } else {
-                    ArchiveEntryKind::Directory
-                }
-            }
+            0o040000 => ArchiveEntryKind::Directory,
             0o100000 => {
                 if trailing_slash {
                     return Err(ArchiveError::Malformed(format!(
@@ -446,15 +504,15 @@ fn find_eocd(bytes: &[u8]) -> Result<usize, ArchiveError> {
         }
         position -= 1;
     }
-    Err(ArchiveError::NotZip("找不到有效的 ZIP 结束记录".to_string()))
+    Err(ArchiveError::NotZip(
+        "找不到有效的 ZIP 结束记录".to_string(),
+    ))
 }
-
 
 /// 读取归档文件并限制其最大字节数；不负责下载摘要校验。
 fn read_archive_file(path: &Path, limits: &ArchiveLimits) -> Result<Vec<u8>, ArchiveError> {
-    let metadata = fs::metadata(path).map_err(|error| {
-        io_err(error, &format!("读取 {} 元数据", path.display()))
-    })?;
+    let metadata = fs::metadata(path)
+        .map_err(|error| io_err(error, &format!("读取 {} 元数据", path.display())))?;
     if !metadata.is_file() {
         return Err(ArchiveError::Io(format!("{} 不是普通文件", path.display())));
     }
@@ -464,8 +522,8 @@ fn read_archive_file(path: &Path, limits: &ArchiveLimits) -> Result<Vec<u8>, Arc
             limit: limits.max_archive_bytes,
         });
     }
-    let bytes = fs::read(path)
-        .map_err(|error| io_err(error, &format!("读取 {}", path.display())))?;
+    let bytes =
+        fs::read(path).map_err(|error| io_err(error, &format!("读取 {}", path.display())))?;
     if bytes.len() as u64 > limits.max_archive_bytes {
         return Err(ArchiveError::ArchiveTooLarge {
             size: bytes.len() as u64,
@@ -499,9 +557,7 @@ fn parse_eocd(bytes: &[u8], limits: &ArchiveLimits) -> Result<(usize, usize, usi
     let cd_size = read_u32(bytes, eocd_pos + 12)?;
     let cd_offset = read_u32(bytes, eocd_pos + 16)?;
     if disk_number != 0 || cd_disk != 0 {
-        return Err(ArchiveError::Malformed(
-            "不支持多卷 ZIP".to_string(),
-        ));
+        return Err(ArchiveError::Malformed("不支持多卷 ZIP".to_string()));
     }
     if total_entries == 0xFFFF
         || entries_on_disk == 0xFFFF
@@ -513,9 +569,7 @@ fn parse_eocd(bytes: &[u8], limits: &ArchiveLimits) -> Result<(usize, usize, usi
         ));
     }
     if entries_on_disk != total_entries {
-        return Err(ArchiveError::Malformed(
-            "EOCD 条目计数不一致".to_string(),
-        ));
+        return Err(ArchiveError::Malformed("EOCD 条目计数不一致".to_string()));
     }
     let entry_count = total_entries as usize;
     if entry_count > limits.max_entries {
@@ -544,13 +598,8 @@ fn parse_entries(bytes: &[u8], limits: &ArchiveLimits) -> Result<Vec<ParsedEntry
     let mut total_uncompressed: u64 = 0;
     let mut pos = cd_start;
     for _index in 0..total_entries {
-        if pos
-            .checked_add(46)
-            .map_or(true, |end| end > eocd_pos)
-        {
-            return Err(ArchiveError::Truncated(
-                "中央目录条目被截断".to_string(),
-            ));
+        if pos.checked_add(46).is_none_or(|end| end > eocd_pos) {
+            return Err(ArchiveError::Truncated("中央目录条目被截断".to_string()));
         }
         if read_u32(bytes, pos)? != CENTRAL_SIGNATURE {
             return Err(ArchiveError::Malformed(format!(
@@ -656,7 +705,11 @@ fn parse_entries(bytes: &[u8], limits: &ArchiveLimits) -> Result<Vec<ParsedEntry
             });
         }
         let local_offset = local_header_offset as usize;
-        if local_offset >= cd_start || local_offset.checked_add(30).map_or(true, |end| end > cd_start) {
+        if local_offset >= cd_start
+            || local_offset
+                .checked_add(30)
+                .is_none_or(|end| end > cd_start)
+        {
             return Err(ArchiveError::Truncated(format!(
                 "条目 {path} 的本地头偏移越界"
             )));
@@ -699,7 +752,8 @@ fn parse_entries(bytes: &[u8], limits: &ArchiveLimits) -> Result<Vec<ParsedEntry
         if (local_flags & FLAG_ENCRYPTED_MASK) != 0 {
             return Err(ArchiveError::EncryptedEntry { path });
         }
-        if (flags & FLAG_DATA_DESCRIPTOR) == 0 && (local_flags & FLAG_DATA_DESCRIPTOR) == 0
+        if (flags & FLAG_DATA_DESCRIPTOR) == 0
+            && (local_flags & FLAG_DATA_DESCRIPTOR) == 0
             && (local_crc != crc32
                 || local_compressed != compressed_size
                 || local_uncompressed != uncompressed_size)
@@ -748,9 +802,7 @@ fn parse_entries(bytes: &[u8], limits: &ArchiveLimits) -> Result<Vec<ParsedEntry
     ranges.sort_unstable();
     for pair in ranges.windows(2) {
         if pair[1].0 < pair[0].1 {
-            return Err(ArchiveError::Malformed(
-                "本地条目区域发生重叠".to_string(),
-            ));
+            return Err(ArchiveError::Malformed("本地条目区域发生重叠".to_string()));
         }
     }
     let mut lower_kinds: HashMap<String, (String, ArchiveEntryKind)> = HashMap::new();
@@ -772,13 +824,13 @@ fn parse_entries(bytes: &[u8], limits: &ArchiveLimits) -> Result<Vec<ParsedEntry
                 prefix.push('/');
             }
             prefix.push_str(segment);
-            if let Some((ancestor, ancestor_kind)) = lower_kinds.get(&prefix.to_ascii_lowercase()) {
-                if *ancestor_kind != ArchiveEntryKind::Directory {
-                    return Err(ArchiveError::PathConflict {
-                        path: ancestor.clone(),
-                        other: path.to_string(),
-                    });
-                }
+            if let Some((ancestor, ancestor_kind)) = lower_kinds.get(&prefix.to_ascii_lowercase())
+                && *ancestor_kind != ArchiveEntryKind::Directory
+            {
+                return Err(ArchiveError::PathConflict {
+                    path: ancestor.clone(),
+                    other: path.to_string(),
+                });
             }
         }
     }
@@ -805,10 +857,12 @@ fn decode_payload(
         METHOD_DEFLATE => {
             let mut out = Vec::new();
             let mut decoder = DeflateDecoder::new(data).take(uncompressed_size.saturating_add(1));
-            decoder.read_to_end(&mut out).map_err(|error| ArchiveError::DecompressFailed {
-                path: path.to_string(),
-                message: error.to_string(),
-            })?;
+            decoder
+                .read_to_end(&mut out)
+                .map_err(|error| ArchiveError::DecompressFailed {
+                    path: path.to_string(),
+                    message: error.to_string(),
+                })?;
             Ok(out)
         }
         other => Err(ArchiveError::UnsupportedCompression {
@@ -1017,15 +1071,12 @@ fn analyze_archive(
     let entries: Vec<ArchiveEntry> = parsed.iter().map(|entry| entry.entry.clone()).collect();
     layout::validate_packaged_entries(expectation, &entries).map_err(ArchiveError::Layout)?;
     let platform = expectation.platform.as_str();
-    let marker_path = layout::marker_archive_path(platform).ok_or_else(|| {
-        ArchiveError::Layout(format!("不支持的更新平台标识：{platform}"))
-    })?;
+    let marker_path = layout::marker_archive_path(platform)
+        .ok_or_else(|| ArchiveError::Layout(format!("不支持的更新平台标识：{platform}")))?;
     let marker_entry = parsed
         .iter()
         .find(|entry| entry.entry.path == marker_path)
-        .ok_or_else(|| {
-            ArchiveError::Layout(format!("发行包缺少受管安装标识：{marker_path}"))
-        })?;
+        .ok_or_else(|| ArchiveError::Layout(format!("发行包缺少受管安装标识：{marker_path}")))?;
     if marker_entry.entry.kind != ArchiveEntryKind::File {
         return Err(ArchiveError::Layout(format!(
             "受管安装标识 {marker_path} 必须是普通文件"
@@ -1043,9 +1094,8 @@ fn analyze_archive(
         marker_entry.entry.uncompressed_size,
         marker_path,
     )?;
-    let marker_raw = std::str::from_utf8(&marker_payload).map_err(|_| {
-        ArchiveError::Layout(format!("{marker_path} 不是有效 UTF-8"))
-    })?;
+    let marker_raw = std::str::from_utf8(&marker_payload)
+        .map_err(|_| ArchiveError::Layout(format!("{marker_path} 不是有效 UTF-8")))?;
     let marker = validate_install_marker_json(marker_raw, expectation)
         .map_err(|error| ArchiveError::Layout(format!("{marker_path} 无效：{error}")))?;
     let mut info_plist_version: Option<String> = None;
@@ -1056,14 +1106,10 @@ fn analyze_archive(
             .find(|entry| entry.entry.path == plist_path)
             .ok_or_else(|| ArchiveError::Layout(format!("发行包缺少必需条目：{plist_path}")))?;
         if plist_entry.entry.kind != ArchiveEntryKind::File {
-            return Err(ArchiveError::Layout(format!(
-                "{plist_path} 必须是普通文件"
-            )));
+            return Err(ArchiveError::Layout(format!("{plist_path} 必须是普通文件")));
         }
         if plist_entry.entry.uncompressed_size > MAX_INFO_PLIST_BYTES {
-            return Err(ArchiveError::Layout(format!(
-                "{plist_path} 超过大小上限"
-            )));
+            return Err(ArchiveError::Layout(format!("{plist_path} 超过大小上限")));
         }
         let plist_data = &bytes[plist_entry.data_start..plist_entry.data_end];
         let plist_payload = decode_payload(
@@ -1207,6 +1253,7 @@ fn join_relative(destination: &Path, relative: &str) -> PathBuf {
     out
 }
 
+#[cfg(unix)]
 fn relative_path_between(link_path: &str, resolved_target: &str) -> String {
     let parent: Vec<&str> = match link_path.rsplit_once('/') {
         Some((parent, _)) if !parent.is_empty() => parent.split('/').collect(),
@@ -1306,9 +1353,9 @@ fn write_entries(
             }
         }
     }
-    for parsed_entry in parsed
+    if let Some(parsed_entry) = parsed
         .iter()
-        .filter(|entry| entry.entry.kind == ArchiveEntryKind::Symlink)
+        .find(|entry| entry.entry.kind == ArchiveEntryKind::Symlink)
     {
         let path = parsed_entry.entry.path.as_str();
         let target = match &parsed_entry.entry.symlink_target {
@@ -1318,7 +1365,7 @@ fn write_entries(
                     path: path.to_string(),
                     target: String::new(),
                     reason: "符号链接缺少已解析目标".to_string(),
-                })
+                });
             }
         };
         let link_path = join_relative(destination, path);

@@ -16,7 +16,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use dsh_web_launcher::api;
-use dsh_web_launcher::config::{save_config_atomic, Config};
+use dsh_web_launcher::config::{Config, save_config_atomic};
 use dsh_web_launcher::hosttoken::HOST_TOKEN_HEADER;
 use dsh_web_launcher::lifecycle::{
     CloseAction, CloseOutcome, ExitAdmission, ExitSource, LifecycleCoordinator, LifecyclePhase,
@@ -25,7 +25,7 @@ use dsh_web_launcher::lifecycle::{
 use dsh_web_launcher::operations::{NewOperation, OperationInfo, OperationKind, OperationStatus};
 use dsh_web_launcher::process::{Inner, RunState};
 use dsh_web_launcher::update::release::{
-    canonical_asset_url, host_platform, release_page_url, releases_page_url, MANIFEST_ASSET_NAME,
+    MANIFEST_ASSET_NAME, canonical_asset_url, host_platform, release_page_url, releases_page_url,
 };
 use dsh_web_launcher::update::service::{
     InstallCompletion, InstallFuture, InstallOutcome, InstallRequest, UpdateActionError,
@@ -33,8 +33,8 @@ use dsh_web_launcher::update::service::{
 };
 use dsh_web_launcher::update::transport::{HttpFuture, HttpReply, HttpRequest, HttpTransport};
 use dsh_web_launcher::upgrade::start_upgrade;
-use serde_json::{json, Value};
-use support::{fake_dsh_entry, repo_root, TestDir};
+use serde_json::{Value, json};
+use support::{TestDir, fake_dsh_entry, repo_root};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
@@ -57,12 +57,13 @@ const MSG_CANDIDATE_ACTIVE: &str = "更新任务已经开始，不能为其它�
 const MSG_INVALID_PROGRESS: &str = "更新阶段和说明不能为空";
 
 fn standard_config(auto_check: bool) -> Config {
-    let mut cfg = Config::default();
-    cfg.auto_start = false;
-    cfg.open_window_on_launch = false;
-    cfg.log_buffer_size = 200;
-    cfg.auto_check_launcher_updates = auto_check;
-    cfg
+    Config {
+        auto_start: false,
+        open_window_on_launch: false,
+        log_buffer_size: 200,
+        auto_check_launcher_updates: auto_check,
+        ..Default::default()
+    }
 }
 
 #[derive(Clone)]
@@ -92,7 +93,10 @@ struct FakeTransport {
 impl FakeTransport {
     fn new() -> Self {
         Self {
-            state: Mutex::new(FakeState { routes: HashMap::new(), requests: Vec::new() }),
+            state: Mutex::new(FakeState {
+                routes: HashMap::new(),
+                requests: Vec::new(),
+            }),
             hold: AtomicBool::new(false),
             release: tokio::sync::Semaphore::new(0),
         }
@@ -116,7 +120,11 @@ impl HttpTransport for FakeTransport {
     fn get(&self, request: HttpRequest) -> HttpFuture<'_> {
         Box::pin(async move {
             if self.hold.load(Ordering::SeqCst) {
-                let permit = self.release.acquire().await.expect("假传输的释放信号量未关闭");
+                let permit = self
+                    .release
+                    .acquire()
+                    .await
+                    .expect("假传输的释放信号量未关闭");
                 permit.forget();
             }
             let mut state = self.state.lock().unwrap();
@@ -132,7 +140,11 @@ impl HttpTransport for FakeTransport {
 }
 
 fn json_reply(value: &Value) -> HttpReply {
-    HttpReply { status: 200, body: serde_json::to_vec(value).unwrap(), ..Default::default() }
+    HttpReply {
+        status: 200,
+        body: serde_json::to_vec(value).unwrap(),
+        ..Default::default()
+    }
 }
 
 fn setup_candidate(fake: &FakeTransport, version: &str) -> CandidateSpec {
@@ -156,7 +168,14 @@ fn setup_candidate(fake: &FakeTransport, version: &str) -> CandidateSpec {
     let manifest_bytes = serde_json::to_vec(&manifest).unwrap();
     let manifest_len = manifest_bytes.len() as u64;
     let manifest_url = canonical_asset_url(&tag, MANIFEST_ASSET_NAME).unwrap();
-    fake.route(manifest_url.clone(), HttpReply { status: 200, body: manifest_bytes, ..Default::default() });
+    fake.route(
+        manifest_url.clone(),
+        HttpReply {
+            status: 200,
+            body: manifest_bytes,
+            ..Default::default()
+        },
+    );
     let release = json!({
         "id": 42,
         "tag_name": tag,
@@ -191,7 +210,10 @@ struct PendingInstall {
 
 impl PendingInstall {
     fn new() -> Arc<Self> {
-        Arc::new(Self { requests: Mutex::new(Vec::new()), sender: Mutex::new(None) })
+        Arc::new(Self {
+            requests: Mutex::new(Vec::new()),
+            sender: Mutex::new(None),
+        })
     }
 
     fn request_count(&self) -> usize {
@@ -199,7 +221,12 @@ impl PendingInstall {
     }
 
     fn complete(&self, outcome: InstallOutcome, phase: &str, message: &str) {
-        let sender = self.sender.lock().unwrap().take().expect("安装端口应有一个在途请求");
+        let sender = self
+            .sender
+            .lock()
+            .unwrap()
+            .take()
+            .expect("安装端口应有一个在途请求");
         sender
             .send(InstallCompletion {
                 outcome,
@@ -282,7 +309,12 @@ impl ApiHarness {
     }
 }
 
-async fn harness_with_dsh(label: &str, auto_check: bool, version: &str, dsh_path: Option<&str>) -> ApiHarness {
+async fn harness_with_dsh(
+    label: &str,
+    auto_check: bool,
+    version: &str,
+    dsh_path: Option<&str>,
+) -> ApiHarness {
     let dir = TestDir::new(label);
     let config_path = dir.join("config.json");
     let mut cfg = standard_config(auto_check);
@@ -295,12 +327,22 @@ async fn harness_with_dsh(label: &str, auto_check: bool, version: &str, dsh_path
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let inner = Inner::new(config_path.clone(), cfg, port, None);
-    inner.update_service().configure_update_transport(fake.clone());
+    inner
+        .update_service()
+        .configure_update_transport(fake.clone());
     let app = api::build_router(Arc::clone(&inner));
     let server = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
-    ApiHarness { dir, config_path, fake, spec, port, inner, server }
+    ApiHarness {
+        dir,
+        config_path,
+        fake,
+        spec,
+        port,
+        inner,
+        server,
+    }
 }
 
 async fn harness(label: &str, auto_check: bool, version: &str) -> ApiHarness {
@@ -316,7 +358,8 @@ async fn http_raw(
 ) -> (u16, String) {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     let payload = body.unwrap_or("");
-    let mut request = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n");
+    let mut request =
+        format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n");
     for (name, value) in headers {
         request.push_str(&format!("{name}: {value}\r\n"));
     }
@@ -350,7 +393,14 @@ fn parse_json(raw: &str) -> Value {
 }
 
 async fn post_json(port: u16, token: &str, path: &str, body: &str) -> (u16, Value) {
-    let (status, raw) = http_raw(port, "POST", path, &[(HOST_TOKEN_HEADER, token)], Some(body)).await;
+    let (status, raw) = http_raw(
+        port,
+        "POST",
+        path,
+        &[(HOST_TOKEN_HEADER, token)],
+        Some(body),
+    )
+    .await;
     (status, parse_json(&raw))
 }
 
@@ -381,7 +431,10 @@ async fn wait_for_install_requests(install: &PendingInstall, expected: usize) {
             return;
         }
         if tokio::time::Instant::now() >= deadline {
-            panic!("等待安装端口收到 {expected} 个请求超时，当前 {}", install.request_count());
+            panic!(
+                "等待安装端口收到 {expected} 个请求超时，当前 {}",
+                install.request_count()
+            );
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
@@ -415,6 +468,7 @@ fn assert_blocked_reason(snapshot: &Value, kind: &str, message: &str) {
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn assert_progress(
     snapshot: &Value,
     tx: &str,
@@ -484,8 +538,9 @@ async fn launcher_update_registration_is_independent_and_raii_release_allows_exp
     assert!(!registry.is_upgrading());
     assert!(!registry.is_plugin_write_active());
 
-    let spec = NewOperation::launcher_update("upd-test-0001", "9.9.9", "starting", "正在准备启动器更新")
-        .with_progress(0, 4096);
+    let spec =
+        NewOperation::launcher_update("upd-test-0001", "9.9.9", "starting", "正在准备启动器更新")
+            .with_progress(0, 4096);
     let handle = coord
         .admit_launcher_update(RunState::Stopped, spec)
         .expect("正常阶段应允许登记启动器更新");
@@ -523,12 +578,20 @@ async fn launcher_update_registration_is_independent_and_raii_release_allows_exp
     assert!(!registry.is_upgrading());
     assert!(!registry.is_plugin_write_active());
     assert_eq!(handle.snapshot(), Some(info.clone()));
-    let blocker = coord.launcher_update_blocker(RunState::Stopped).expect("活动更新应有阻止原因");
+    let blocker = coord
+        .launcher_update_blocker(RunState::Stopped)
+        .expect("活动更新应有阻止原因");
     assert_eq!(blocker.kind, "blocked-op");
     assert_eq!(blocker.message, MSG_UPDATE_ACTIVE);
 
     // 元数据更新只作用于本条目。
-    assert!(handle.update_launcher_update("downloading", "正在下载更新包", Some(1024), Some(4096), false));
+    assert!(handle.update_launcher_update(
+        "downloading",
+        "正在下载更新包",
+        Some(1024),
+        Some(4096),
+        false
+    ));
     let updated = handle.snapshot().expect("句柄仍活动");
     assert_eq!(updated.id, first_id);
     assert_eq!(updated.phase.as_deref(), Some("downloading"));
@@ -578,7 +641,10 @@ async fn launcher_update_registration_is_independent_and_raii_release_allows_exp
     assert_eq!(dup.kind, "blocked-op");
     assert_eq!(dup.message, MSG_UPDATE_ACTIVE);
     let wrong_spec = coord
-        .admit_launcher_update(RunState::Stopped, NewOperation::upgrade("升级 dsh", "不应登记"))
+        .admit_launcher_update(
+            RunState::Stopped,
+            NewOperation::upgrade("升级 dsh", "不应登记"),
+        )
         .expect_err("非 LauncherUpdate 规格应被拒绝");
     assert_eq!(wrong_spec.kind, "blocked-op");
     assert_eq!(wrong_spec.message, "无效的启动器更新登记");
@@ -610,26 +676,38 @@ async fn launcher_update_registration_is_independent_and_raii_release_allows_exp
         )
         .expect("释放后显式调用应可再次登记");
     let second_id = second.id().to_string();
-    assert_ne!(second_id, first_id, "新登记必须使用新的操作 id，不复用旧 id");
+    assert_ne!(
+        second_id, first_id,
+        "新登记必须使用新的操作 id，不复用旧 id"
+    );
     assert_eq!(registry.len(), 1);
-    assert_eq!(registry.snapshot()[0].transaction_id.as_deref(), Some("upd-test-0002"));
+    assert_eq!(
+        registry.snapshot()[0].transaction_id.as_deref(),
+        Some("upd-test-0002")
+    );
     assert!(!registry.is_upgrading());
     drop(second);
     assert!(registry.is_empty());
 }
 
 #[tokio::test]
-async fn existing_upgrade_operation_blocks_update_start_without_state_change_or_transaction_consumption() {
+async fn existing_upgrade_operation_blocks_update_start_without_state_change_or_transaction_consumption()
+ {
     let h = harness("admission-existing-upgrade", false, "9.9.9").await;
     h.ensure_candidate().await;
     let install = PendingInstall::new();
-    h.inner.update_service().configure_update_install(install.clone());
+    h.inner
+        .update_service()
+        .configure_update_install(install.clone());
     let before_upgrade = h.snapshot().await;
     assert_eq!(before_upgrade["candidate"]["version"], "9.9.9");
 
     let upgrade = h
         .inner
-        .begin_operation(NewOperation::upgrade("升级 dsh", "正在安装 @deepseek-ai/dsh@1.2.3…"))
+        .begin_operation(NewOperation::upgrade(
+            "升级 dsh",
+            "正在安装 @deepseek-ai/dsh@1.2.3…",
+        ))
         .expect("空闲时应能登记升级");
     let status_before = h.inner.status();
     let registry_before = h.inner.lifecycle.registry().snapshot();
@@ -642,18 +720,34 @@ async fn existing_upgrade_operation_blocks_update_start_without_state_change_or_
     assert_blocked_reason(&snap, "blocked-op", expected_message);
     assert!(snap["progress"].is_null());
     assert!(snap["result"].is_null());
-    assert_eq!(snap["candidate"], before_upgrade["candidate"], "只读快照不得改变候选");
+    assert_eq!(
+        snap["candidate"], before_upgrade["candidate"],
+        "只读快照不得改变候选"
+    );
 
-    let (status, error) = h.post("/api/launcher-update/start", &h.start_body().await).await;
+    let (status, error) = h
+        .post("/api/launcher-update/start", &h.start_body().await)
+        .await;
     assert_eq!(status, 409, "已有升级时启动更新应被拒绝：{error}");
-    assert_eq!(error, json!({"code": "update_blocked", "error": expected_message}), "409 固定错误契约");
+    assert_eq!(
+        error,
+        json!({"code": "update_blocked", "error": expected_message}),
+        "409 固定错误契约"
+    );
     assert_eq!(install.request_count(), 0, "拒绝不得调用安装端口");
     assert!(h.inner.lifecycle.registry().is_upgrading());
-    assert_eq!(h.inner.lifecycle.registry().snapshot(), registry_before, "拒绝不得改登记表");
+    assert_eq!(
+        h.inner.lifecycle.registry().snapshot(),
+        registry_before,
+        "拒绝不得改登记表"
+    );
     let after = h.snapshot().await;
     assert!(after["progress"].is_null(), "拒绝不得创建更新进度: {after}");
     assert!(after["result"].is_null());
-    assert!(!after.to_string().contains("upd-"), "拒绝不得消耗或外泄事务编号: {after}");
+    assert!(
+        !after.to_string().contains("upd-"),
+        "拒绝不得消耗或外泄事务编号: {after}"
+    );
     let status_after = h.inner.status();
     assert_eq!(status_after.state, status_before.state);
     assert_eq!(status_after.pid, status_before.pid);
@@ -664,33 +758,68 @@ async fn existing_upgrade_operation_blocks_update_start_without_state_change_or_
     // 只读快照与手动检查仍被允许。
     let checked_before = snap["check"]["lastCheckedAt"].clone();
     let (check_status, check_body) = h.post("/api/launcher-update/check", "").await;
-    assert_eq!(check_status, 200, "升级操作期间只读检查仍应允许：{check_body}");
-    assert_eq!(check_body["check"]["inProgress"], true, "手动检查应被受理：{check_body}");
+    assert_eq!(
+        check_status, 200,
+        "升级操作期间只读检查仍应允许：{check_body}"
+    );
+    assert_eq!(
+        check_body["check"]["inProgress"], true,
+        "手动检查应被受理：{check_body}"
+    );
     let version = h.spec.version.clone();
     h.wait_for(|s| {
         s["check"]["inProgress"] == false
-            && s["check"]["lastCheckedAt"].as_str().is_some_and(|v| !v.is_empty())
+            && s["check"]["lastCheckedAt"]
+                .as_str()
+                .is_some_and(|v| !v.is_empty())
             && s["candidate"]["version"] == version.as_str()
     })
     .await;
     let _ = checked_before;
     assert_eq!(install.request_count(), 0);
-    assert_eq!(h.inner.lifecycle.registry().snapshot(), registry_before, "只读检查不得改登记表");
+    assert_eq!(
+        h.inner.lifecycle.registry().snapshot(),
+        registry_before,
+        "只读检查不得改登记表"
+    );
     assert_eq!(h.inner.status().state, status_before.state);
 
     // 释放升级操作后不会自动启动更新；下一次显式调用才可登记。
     drop(upgrade);
     let released = h.snapshot().await;
-    assert!(released["blockedReason"].is_null(), "释放后阻止原因应消失：{released}");
-    assert!(released["progress"].is_null(), "释放后不得自动启动更新：{released}");
+    assert!(
+        released["blockedReason"].is_null(),
+        "释放后阻止原因应消失：{released}"
+    );
+    assert!(
+        released["progress"].is_null(),
+        "释放后不得自动启动更新：{released}"
+    );
     assert_eq!(install.request_count(), 0);
     assert!(h.inner.lifecycle.registry().is_empty());
 
-    let (status, started) = h.post("/api/launcher-update/start", &h.start_body().await).await;
+    let (status, started) = h
+        .post("/api/launcher-update/start", &h.start_body().await)
+        .await;
     assert_eq!(status, 200, "释放后显式启动应成功：{started}");
-    let tx = started["progress"]["transactionId"].as_str().expect("应有事务编号").to_string();
-    assert!(tx.ends_with("-0001"), "拒绝不应消耗事务编号，首个成功事务应从 0001 开始：{tx}");
-    assert_progress(&started, &tx, "9.9.9", "starting", "正在准备启动器更新", None, Some(4096), true);
+    let tx = started["progress"]["transactionId"]
+        .as_str()
+        .expect("应有事务编号")
+        .to_string();
+    assert!(
+        tx.ends_with("-0001"),
+        "拒绝不应消耗事务编号，首个成功事务应从 0001 开始：{tx}"
+    );
+    assert_progress(
+        &started,
+        &tx,
+        "9.9.9",
+        "starting",
+        "正在准备启动器更新",
+        None,
+        Some(4096),
+        true,
+    );
     assert!(started["result"].is_null());
     let info = launcher_info(&h);
     assert_eq!(info.title, "更新启动器");
@@ -704,7 +833,9 @@ async fn existing_upgrade_operation_blocks_update_start_without_state_change_or_
     wait_for_install_requests(&install, 1).await;
     install.complete(InstallOutcome::Success, "finished", "更新成功");
     h.wait_for(|s| {
-        s["result"]["outcome"] == "success" && s["progress"].is_null() && s["blockedReason"].is_null()
+        s["result"]["outcome"] == "success"
+            && s["progress"].is_null()
+            && s["blockedReason"].is_null()
     })
     .await;
     assert!(h.inner.lifecycle.registry().is_empty());
@@ -712,11 +843,14 @@ async fn existing_upgrade_operation_blocks_update_start_without_state_change_or_
 }
 
 #[tokio::test]
-async fn existing_plugin_write_blocks_update_start_without_state_change_or_transaction_consumption() {
+async fn existing_plugin_write_blocks_update_start_without_state_change_or_transaction_consumption()
+{
     let h = harness("admission-existing-plugin-write", false, "9.9.9").await;
     h.ensure_candidate().await;
     let install = PendingInstall::new();
-    h.inner.update_service().configure_update_install(install.clone());
+    h.inner
+        .update_service()
+        .configure_update_install(install.clone());
     let status_before = h.inner.status();
 
     let write = h
@@ -734,26 +868,44 @@ async fn existing_plugin_write_blocks_update_start_without_state_change_or_trans
     assert!(snap["progress"].is_null());
     assert!(snap["result"].is_null());
 
-    let (status, error) = h.post("/api/launcher-update/start", &h.start_body().await).await;
+    let (status, error) = h
+        .post("/api/launcher-update/start", &h.start_body().await)
+        .await;
     assert_eq!(status, 409, "已有插件写时启动更新应被拒绝：{error}");
-    assert_eq!(error, json!({"code": "update_blocked", "error": expected_message}));
+    assert_eq!(
+        error,
+        json!({"code": "update_blocked", "error": expected_message})
+    );
     assert_eq!(install.request_count(), 0, "拒绝不得调用安装端口");
-    assert_eq!(h.inner.lifecycle.registry().snapshot(), registry_before, "拒绝不得改登记表");
+    assert_eq!(
+        h.inner.lifecycle.registry().snapshot(),
+        registry_before,
+        "拒绝不得改登记表"
+    );
     let after = h.snapshot().await;
     assert!(after["progress"].is_null(), "拒绝不得创建更新进度: {after}");
     assert!(after["result"].is_null());
-    assert!(!after.to_string().contains("upd-"), "拒绝不得消耗或外泄事务编号: {after}");
+    assert!(
+        !after.to_string().contains("upd-"),
+        "拒绝不得消耗或外泄事务编号: {after}"
+    );
     let status_after = h.inner.status();
     assert_eq!(status_after.state, status_before.state);
     assert_eq!(status_after.pid, status_before.pid);
     assert_eq!(status_after.error, status_before.error);
-    assert_eq!(status_after.upgrading, false);
+    assert!(!status_after.upgrading);
     assert_eq!(status_after.upgrade, status_before.upgrade);
 
     // 只读检查仍可，且不会放行启动。
     let (check_status, check_body) = h.post("/api/launcher-update/check", "").await;
-    assert_eq!(check_status, 200, "插件写期间只读检查仍应允许：{check_body}");
-    assert_eq!(check_body["check"]["inProgress"], true, "手动检查应被受理：{check_body}");
+    assert_eq!(
+        check_status, 200,
+        "插件写期间只读检查仍应允许：{check_body}"
+    );
+    assert_eq!(
+        check_body["check"]["inProgress"], true,
+        "手动检查应被受理：{check_body}"
+    );
     let version = h.spec.version.clone();
     h.wait_for(|s| {
         s["check"]["inProgress"] == false && s["candidate"]["version"] == version.as_str()
@@ -766,17 +918,29 @@ async fn existing_plugin_write_blocks_update_start_without_state_change_or_trans
     drop(write);
     let released = h.snapshot().await;
     assert!(released["blockedReason"].is_null());
-    assert!(released["progress"].is_null(), "释放后不得自动启动更新：{released}");
+    assert!(
+        released["progress"].is_null(),
+        "释放后不得自动启动更新：{released}"
+    );
     assert_eq!(install.request_count(), 0);
 
     // 显式启动占用编号 0001。
-    let (status, started) = h.post("/api/launcher-update/start", &h.start_body().await).await;
+    let (status, started) = h
+        .post("/api/launcher-update/start", &h.start_body().await)
+        .await;
     assert_eq!(status, 200, "释放后显式启动应成功：{started}");
-    let tx = started["progress"]["transactionId"].as_str().expect("应有事务编号").to_string();
+    let tx = started["progress"]["transactionId"]
+        .as_str()
+        .expect("应有事务编号")
+        .to_string();
     assert!(tx.ends_with("-0001"), "拒绝不应消耗事务编号：{tx}");
     wait_for_install_requests(&install, 1).await;
 
-    let cancelled = h.inner.update_service().cancel_install(&tx, "测试取消").expect("取消应成功");
+    let cancelled = h
+        .inner
+        .update_service()
+        .cancel_install(&tx, "测试取消")
+        .expect("取消应成功");
     assert!(cancelled.progress.is_none());
     let result = cancelled.result.as_ref().expect("取消后应有终态结果");
     assert_eq!(result.outcome, InstallOutcome::Cancelled);
@@ -785,19 +949,27 @@ async fn existing_plugin_write_blocks_update_start_without_state_change_or_trans
     assert_eq!(result.transaction_id, tx);
     assert_eq!(result.version, "9.9.9");
     h.wait_for(|s| {
-        s["result"]["outcome"] == "cancelled" && s["progress"].is_null() && s["blockedReason"].is_null()
+        s["result"]["outcome"] == "cancelled"
+            && s["progress"].is_null()
+            && s["blockedReason"].is_null()
     })
     .await;
     assert!(h.inner.lifecycle.registry().is_empty());
     tokio::time::sleep(Duration::from_millis(120)).await;
-    assert!(h.inner.lifecycle.registry().is_empty(), "取消后不得自动重启或重新登记");
+    assert!(
+        h.inner.lifecycle.registry().is_empty(),
+        "取消后不得自动重启或重新登记"
+    );
     assert_eq!(install.request_count(), 1);
 
     // 旧事务编号已结束：再次携带旧 tx 必须是固定 409，且不调用安装端口。
     let old_tx_body = json!({"version": "9.9.9", "transactionId": tx}).to_string();
     let (status, error) = h.post("/api/launcher-update/start", &old_tx_body).await;
     assert_eq!(status, 409, "已取消旧事务应被拒绝：{error}");
-    assert_eq!(error, json!({"code": "transaction_stale", "error": MSG_TX_ENDED}));
+    assert_eq!(
+        error,
+        json!({"code": "transaction_stale", "error": MSG_TX_ENDED})
+    );
     assert_eq!(install.request_count(), 1);
     let snap = h.snapshot().await;
     assert!(snap["progress"].is_null());
@@ -811,20 +983,36 @@ async fn real_start_upgrade_blocks_update_start_and_no_state_or_transaction_is_c
     let npm = repo_root()
         .join("tests")
         .join("fake-npm")
-        .join(if cfg!(windows) { "npm.cmd" } else { "fake-npm.mjs" });
+        .join(if cfg!(windows) {
+            "npm.cmd"
+        } else {
+            "fake-npm.mjs"
+        });
     env.set("DSH_LAUNCHER_NPM", &npm);
     env.set("FAKE_NPM_DELAY_MS", "1500");
     env.set("FAKE_NPM_FAIL", "0");
     let dsh = fake_dsh_entry();
     let dsh_path = dsh.to_string_lossy().into_owned();
-    let h = harness_with_dsh("admission-real-upgrade", false, "9.9.9", Some(dsh_path.as_str())).await;
+    let h = harness_with_dsh(
+        "admission-real-upgrade",
+        false,
+        "9.9.9",
+        Some(dsh_path.as_str()),
+    )
+    .await;
     h.ensure_candidate().await;
     let install = PendingInstall::new();
-    h.inner.update_service().configure_update_install(install.clone());
+    h.inner
+        .update_service()
+        .configure_update_install(install.clone());
 
     start_upgrade(&h.inner, "1.2.3".to_string(), false).expect("真实 start_upgrade 应被受理");
     let registry_before = h.inner.lifecycle.registry().snapshot();
-    assert_eq!(registry_before.len(), 1, "应登记真实升级操作：{registry_before:?}");
+    assert_eq!(
+        registry_before.len(),
+        1,
+        "应登记真实升级操作：{registry_before:?}"
+    );
     assert_eq!(registry_before[0].kind, OperationKind::Upgrade);
     assert_eq!(registry_before[0].title, "升级 dsh");
     assert!(h.inner.lifecycle.registry().is_upgrading());
@@ -835,16 +1023,28 @@ async fn real_start_upgrade_blocks_update_start_and_no_state_or_transaction_is_c
     assert!(snap["progress"].is_null());
     assert!(snap["result"].is_null());
 
-    let (status, error) = h.post("/api/launcher-update/start", &h.start_body().await).await;
+    let (status, error) = h
+        .post("/api/launcher-update/start", &h.start_body().await)
+        .await;
     assert_eq!(status, 409, "真实升级期间启动更新应被拒绝：{error}");
-    assert_eq!(error, json!({"code": "update_blocked", "error": expected_message}));
+    assert_eq!(
+        error,
+        json!({"code": "update_blocked", "error": expected_message})
+    );
     assert_eq!(install.request_count(), 0, "拒绝不得调用安装端口");
     assert!(h.inner.lifecycle.registry().is_upgrading());
-    assert_eq!(h.inner.lifecycle.registry().snapshot(), registry_before, "拒绝不得改登记表");
+    assert_eq!(
+        h.inner.lifecycle.registry().snapshot(),
+        registry_before,
+        "拒绝不得改登记表"
+    );
     let after = h.snapshot().await;
     assert!(after["progress"].is_null(), "拒绝不得创建更新进度: {after}");
     assert!(after["result"].is_null());
-    assert!(!after.to_string().contains("upd-"), "拒绝不得消耗事务编号: {after}");
+    assert!(
+        !after.to_string().contains("upd-"),
+        "拒绝不得消耗事务编号: {after}"
+    );
 
     // 等待真实 fake-npm 升级任务收尾（不重启 dsh）。
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
@@ -855,37 +1055,61 @@ async fn real_start_upgrade_blocks_update_start_and_no_state_or_transaction_is_c
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     let finished = h.inner.upgrade_status();
-    assert_eq!(finished.phase, "done", "fake-npm 升级应成功结束：{finished:?}");
-    assert_eq!(finished.running, false);
-    assert!(h.inner.lifecycle.registry().is_empty(), "升级结束后登记应释放");
+    assert_eq!(
+        finished.phase, "done",
+        "fake-npm 升级应成功结束：{finished:?}"
+    );
+    assert!(!finished.running);
+    assert!(
+        h.inner.lifecycle.registry().is_empty(),
+        "升级结束后登记应释放"
+    );
     let released = h.snapshot().await;
     assert!(released["blockedReason"].is_null());
-    assert!(released["progress"].is_null(), "升级结束不得自动启动更新：{released}");
+    assert!(
+        released["progress"].is_null(),
+        "升级结束不得自动启动更新：{released}"
+    );
     assert_eq!(install.request_count(), 0);
 
-    let (status, started) = h.post("/api/launcher-update/start", &h.start_body().await).await;
+    let (status, started) = h
+        .post("/api/launcher-update/start", &h.start_body().await)
+        .await;
     assert_eq!(status, 200, "真实升级结束后显式启动更新应成功：{started}");
-    let tx = started["progress"]["transactionId"].as_str().expect("应有事务编号").to_string();
+    let tx = started["progress"]["transactionId"]
+        .as_str()
+        .expect("应有事务编号")
+        .to_string();
     assert!(tx.ends_with("-0001"), "被拒绝的启动不得消耗事务编号：{tx}");
     wait_for_install_requests(&install, 1).await;
     install.complete(InstallOutcome::Success, "finished", "更新成功");
     h.wait_for(|s| {
-        s["result"]["outcome"] == "success" && s["progress"].is_null() && s["blockedReason"].is_null()
+        s["result"]["outcome"] == "success"
+            && s["progress"].is_null()
+            && s["blockedReason"].is_null()
     })
     .await;
     assert!(h.inner.lifecycle.registry().is_empty());
     assert_eq!(install.request_count(), 1);
 }
 #[tokio::test]
-async fn registered_launcher_update_blocks_new_dsh_operations_and_process_control_without_changing_runtime_state() {
+async fn registered_launcher_update_blocks_new_dsh_operations_and_process_control_without_changing_runtime_state()
+ {
     let h = harness("admission-process-controls", false, "9.9.9").await;
     h.ensure_candidate().await;
     let install = PendingInstall::new();
-    h.inner.update_service().configure_update_install(install.clone());
+    h.inner
+        .update_service()
+        .configure_update_install(install.clone());
 
-    let (status, started) = h.post("/api/launcher-update/start", &h.start_body().await).await;
+    let (status, started) = h
+        .post("/api/launcher-update/start", &h.start_body().await)
+        .await;
     assert_eq!(status, 200, "登记启动器更新应成功：{started}");
-    let tx = started["progress"]["transactionId"].as_str().expect("应有事务编号").to_string();
+    let tx = started["progress"]["transactionId"]
+        .as_str()
+        .expect("应有事务编号")
+        .to_string();
     wait_for_install_requests(&install, 1).await;
     let info_before = launcher_info(&h);
     assert_eq!(info_before.transaction_id.as_deref(), Some(tx.as_str()));
@@ -904,39 +1128,59 @@ async fn registered_launcher_update_blocks_new_dsh_operations_and_process_contro
 
     // 1) 新的 DSH 升级/插件写全部被拒（Inner 与协调器两条入口）。
     let err = expect_register_error(
-        h.inner.begin_operation(NewOperation::upgrade("升级 dsh", "不应登记")),
+        h.inner
+            .begin_operation(NewOperation::upgrade("升级 dsh", "不应登记")),
         "启动器更新期间 Inner 升级",
     );
     assert_eq!(err, RegisterError::LauncherUpdateActive);
     let err = expect_register_error(
-        h.inner.begin_operation(NewOperation::plugin_write("安装插件", "不应登记")),
+        h.inner
+            .begin_operation(NewOperation::plugin_write("安装插件", "不应登记")),
         "启动器更新期间 Inner 插件写",
     );
     assert_eq!(err, RegisterError::LauncherUpdateActive);
     let err = expect_register_error(
-        h.inner.lifecycle.begin_operation(NewOperation::upgrade("升级 dsh", "不应登记")),
+        h.inner
+            .lifecycle
+            .begin_operation(NewOperation::upgrade("升级 dsh", "不应登记")),
         "启动器更新期间协调器升级",
     );
     assert_eq!(err, RegisterError::LauncherUpdateActive);
     assert_eq!(err.http_status(), 409);
     assert_eq!(err.message(), MSG_UPGRADE_WRITE_ACTIVE);
     let err = expect_register_error(
-        h.inner.lifecycle.begin_operation_scoped(NewOperation::plugin_write("安装插件", "不应登记")),
+        h.inner
+            .lifecycle
+            .begin_operation_scoped(NewOperation::plugin_write("安装插件", "不应登记")),
         "启动器更新期间协调器 scoped 插件写",
     );
     assert_eq!(err, RegisterError::LauncherUpdateActive);
     assert_eq!(err.message(), MSG_UPGRADE_WRITE_ACTIVE);
 
     // 2) 进程控制许可被拒；所有进程入口同样被拒且不改运行状态/error。
-    let err = expect_register_error(h.inner.lifecycle.acquire_process_control(), "启动器更新期间进程控制许可");
+    let err = expect_register_error(
+        h.inner.lifecycle.acquire_process_control(),
+        "启动器更新期间进程控制许可",
+    );
     assert_eq!(err, RegisterError::LauncherUpdateActive);
-    let start_err = h.inner.start_process().expect_err("活动启动器更新期间不得启动进程");
+    let start_err = h
+        .inner
+        .start_process()
+        .expect_err("活动启动器更新期间不得启动进程");
     assert_eq!(start_err.code, 409);
     assert_eq!(start_err.message, MSG_UPGRADE_WRITE_ACTIVE);
-    let stop_err = h.inner.stop_process_request().await.expect_err("活动启动器更新期间不得停止进程");
+    let stop_err = h
+        .inner
+        .stop_process_request()
+        .await
+        .expect_err("活动启动器更新期间不得停止进程");
     assert_eq!(stop_err.code, 409);
     assert_eq!(stop_err.message, MSG_UPGRADE_WRITE_ACTIVE);
-    let restart_err = h.inner.restart_process().await.expect_err("活动启动器更新期间不得重启进程");
+    let restart_err = h
+        .inner
+        .restart_process()
+        .await
+        .expect_err("活动启动器更新期间不得重启进程");
     assert_eq!(restart_err.code, 409);
     assert_eq!(restart_err.message, MSG_UPGRADE_WRITE_ACTIVE);
     let stopped = h.inner.stop_process().await;
@@ -944,9 +1188,17 @@ async fn registered_launcher_update_blocks_new_dsh_operations_and_process_contro
     assert_eq!(stopped.pid, None);
     assert_eq!(stopped.error, None);
 
-    assert_eq!(h.inner.status(), status_before, "被拒的进程控制不得改变运行状态/error");
+    assert_eq!(
+        h.inner.status(),
+        status_before,
+        "被拒的进程控制不得改变运行状态/error"
+    );
     assert_eq!(h.inner.upgrade_status(), upgrade_before);
-    assert_eq!(h.inner.lifecycle.registry().snapshot(), registry_before, "被拒登记不得改变登记表");
+    assert_eq!(
+        h.inner.lifecycle.registry().snapshot(),
+        registry_before,
+        "被拒登记不得改变登记表"
+    );
     assert_eq!(install.request_count(), 1);
 
     // 3) 只读接口仍可用且不改变状态。
@@ -968,11 +1220,20 @@ async fn registered_launcher_update_blocks_new_dsh_operations_and_process_contro
     assert_eq!(install.request_count(), 1);
 
     // 4) 取消释放后不自动重试任何被拒操作，运行状态保持原样。
-    let cancelled = h.inner.update_service().cancel_install(&tx, "测试取消").expect("取消应成功");
+    let cancelled = h
+        .inner
+        .update_service()
+        .cancel_install(&tx, "测试取消")
+        .expect("取消应成功");
     assert!(cancelled.progress.is_none());
-    assert_eq!(cancelled.result.as_ref().expect("终态结果").outcome, InstallOutcome::Cancelled);
+    assert_eq!(
+        cancelled.result.as_ref().expect("终态结果").outcome,
+        InstallOutcome::Cancelled
+    );
     h.wait_for(|s| {
-        s["progress"].is_null() && s["blockedReason"].is_null() && s["result"]["outcome"] == "cancelled"
+        s["progress"].is_null()
+            && s["blockedReason"].is_null()
+            && s["result"]["outcome"] == "cancelled"
     })
     .await;
     assert!(h.inner.lifecycle.registry().is_empty());
@@ -980,7 +1241,10 @@ async fn registered_launcher_update_blocks_new_dsh_operations_and_process_contro
     assert_eq!(h.inner.status(), status_before);
     assert_eq!(h.inner.upgrade_status(), upgrade_before);
     tokio::time::sleep(Duration::from_millis(150)).await;
-    assert!(h.inner.lifecycle.registry().is_empty(), "取消后不得自动登记被拒操作");
+    assert!(
+        h.inner.lifecycle.registry().is_empty(),
+        "取消后不得自动登记被拒操作"
+    );
     assert_eq!(install.request_count(), 1, "取消后不得自动重试");
     assert_eq!(h.inner.status(), status_before);
 
@@ -992,7 +1256,11 @@ async fn registered_launcher_update_blocks_new_dsh_operations_and_process_contro
     assert!(h.inner.lifecycle.registry().is_upgrading());
     drop(upgrade_after);
     assert!(h.inner.lifecycle.registry().is_empty());
-    let permit = h.inner.lifecycle.acquire_process_control().expect("取消后应允许获取进程控制许可");
+    let permit = h
+        .inner
+        .lifecycle
+        .acquire_process_control()
+        .expect("取消后应允许获取进程控制许可");
     drop(permit);
 }
 
@@ -1003,7 +1271,9 @@ async fn lifecycle_phases_block_update_start_with_fixed_reason_and_no_hidden_que
         let h = harness("admission-phase-close-prompt", false, "9.9.9").await;
         h.ensure_candidate().await;
         let install = PendingInstall::new();
-        h.inner.update_service().configure_update_install(install.clone());
+        h.inner
+            .update_service()
+            .configure_update_install(install.clone());
         let prompt_id = match h.inner.request_main_close(MainCloseAction::Ask) {
             MainCloseOutcome::Prompt { prompt_id, created } => {
                 assert!(created, "首次关闭应新建确认框");
@@ -1015,9 +1285,14 @@ async fn lifecycle_phases_block_update_start_with_fixed_reason_and_no_hidden_que
         let snap = h.snapshot().await;
         assert_blocked_reason(&snap, "lifecycle", MSG_CLOSE_PROMPT);
         assert!(snap["progress"].is_null());
-        let (status, error) = h.post("/api/launcher-update/start", &h.start_body().await).await;
+        let (status, error) = h
+            .post("/api/launcher-update/start", &h.start_body().await)
+            .await;
         assert_eq!(status, 409, "ClosePrompt 期间应拒绝启动：{error}");
-        assert_eq!(error, json!({"code": "update_blocked", "error": MSG_CLOSE_PROMPT}));
+        assert_eq!(
+            error,
+            json!({"code": "update_blocked", "error": MSG_CLOSE_PROMPT})
+        );
         assert_eq!(install.request_count(), 0, "拒绝不得调用安装端口");
         assert!(h.inner.lifecycle.registry().is_empty());
         assert!(h.snapshot().await["progress"].is_null());
@@ -1030,19 +1305,36 @@ async fn lifecycle_phases_block_update_start_with_fixed_reason_and_no_hidden_que
         assert_eq!(outcome, CloseOutcome::Cancelled);
         assert_eq!(h.inner.lifecycle.phase(), LifecyclePhase::Normal);
         let released = h.snapshot().await;
-        assert!(released["blockedReason"].is_null(), "取消确认框后阻止原因应消失：{released}");
-        assert!(released["progress"].is_null(), "取消后不得自动排队启动更新：{released}");
-        assert_eq!(install.request_count(), 0, "关闭确认期间被拒的启动不得自动重试");
+        assert!(
+            released["blockedReason"].is_null(),
+            "取消确认框后阻止原因应消失：{released}"
+        );
+        assert!(
+            released["progress"].is_null(),
+            "取消后不得自动排队启动更新：{released}"
+        );
+        assert_eq!(
+            install.request_count(),
+            0,
+            "关闭确认期间被拒的启动不得自动重试"
+        );
         assert!(h.inner.lifecycle.registry().is_empty());
 
-        let (status, started) = h.post("/api/launcher-update/start", &h.start_body().await).await;
+        let (status, started) = h
+            .post("/api/launcher-update/start", &h.start_body().await)
+            .await;
         assert_eq!(status, 200, "关闭确认取消后显式启动应成功：{started}");
-        let tx = started["progress"]["transactionId"].as_str().expect("应有事务编号").to_string();
+        let tx = started["progress"]["transactionId"]
+            .as_str()
+            .expect("应有事务编号")
+            .to_string();
         assert!(tx.ends_with("-0001"), "被拒启动不得消耗事务编号：{tx}");
         wait_for_install_requests(&install, 1).await;
         install.complete(InstallOutcome::Success, "finished", "更新成功");
         h.wait_for(|s| {
-            s["result"]["outcome"] == "success" && s["progress"].is_null() && s["blockedReason"].is_null()
+            s["result"]["outcome"] == "success"
+                && s["progress"].is_null()
+                && s["blockedReason"].is_null()
         })
         .await;
         assert!(h.inner.lifecycle.registry().is_empty());
@@ -1053,7 +1345,9 @@ async fn lifecycle_phases_block_update_start_with_fixed_reason_and_no_hidden_que
         let h = harness("admission-phase-guard-pending", false, "9.9.9").await;
         h.ensure_candidate().await;
         let install = PendingInstall::new();
-        h.inner.update_service().configure_update_install(install.clone());
+        h.inner
+            .update_service()
+            .configure_update_install(install.clone());
         let placeholder = h
             .inner
             .begin_operation(NewOperation::plugin_write("占位写", "等待退出确认"))
@@ -1069,7 +1363,9 @@ async fn lifecycle_phases_block_update_start_with_fixed_reason_and_no_hidden_que
         let snap = h.snapshot().await;
         assert_blocked_reason(&snap, "lifecycle", MSG_GUARD);
         assert!(snap["progress"].is_null());
-        let (status, error) = h.post("/api/launcher-update/start", &h.start_body().await).await;
+        let (status, error) = h
+            .post("/api/launcher-update/start", &h.start_body().await)
+            .await;
         assert_eq!(status, 409, "GuardPending 期间应拒绝启动：{error}");
         assert_eq!(error, json!({"code": "update_blocked", "error": MSG_GUARD}));
         assert_eq!(install.request_count(), 0);
@@ -1081,28 +1377,50 @@ async fn lifecycle_phases_block_update_start_with_fixed_reason_and_no_hidden_que
         h.inner.cancel_guard(&guard_id).expect("取消退出守卫应成功");
         assert_eq!(h.inner.lifecycle.phase(), LifecyclePhase::Normal);
         let after_guard = h.snapshot().await;
-        assert_blocked_reason(&after_guard, "blocked-op", "插件写操作「占位写」正在进行，完成或取消后才能更新启动器。");
-        let (status, error) = h.post("/api/launcher-update/start", &h.start_body().await).await;
+        assert_blocked_reason(
+            &after_guard,
+            "blocked-op",
+            "插件写操作「占位写」正在进行，完成或取消后才能更新启动器。",
+        );
+        let (status, error) = h
+            .post("/api/launcher-update/start", &h.start_body().await)
+            .await;
         assert_eq!(status, 409, "取消退出守卫后仍被占位写阻止：{error}");
         assert_eq!(error["code"], "update_blocked");
-        assert_eq!(error["error"], "插件写操作「占位写」正在进行，完成或取消后才能更新启动器。");
+        assert_eq!(
+            error["error"],
+            "插件写操作「占位写」正在进行，完成或取消后才能更新启动器。"
+        );
         assert_eq!(install.request_count(), 0);
 
         drop(placeholder);
         let released = h.snapshot().await;
-        assert!(released["blockedReason"].is_null(), "占位写释放后阻止原因应消失：{released}");
-        assert!(released["progress"].is_null(), "释放后不得自动启动更新：{released}");
+        assert!(
+            released["blockedReason"].is_null(),
+            "占位写释放后阻止原因应消失：{released}"
+        );
+        assert!(
+            released["progress"].is_null(),
+            "释放后不得自动启动更新：{released}"
+        );
         assert_eq!(install.request_count(), 0);
         assert!(h.inner.lifecycle.registry().is_empty());
 
-        let (status, started) = h.post("/api/launcher-update/start", &h.start_body().await).await;
+        let (status, started) = h
+            .post("/api/launcher-update/start", &h.start_body().await)
+            .await;
         assert_eq!(status, 200, "全部释放后显式启动应成功：{started}");
-        let tx = started["progress"]["transactionId"].as_str().expect("应有事务编号").to_string();
+        let tx = started["progress"]["transactionId"]
+            .as_str()
+            .expect("应有事务编号")
+            .to_string();
         assert!(tx.ends_with("-0001"), "被拒启动不得消耗事务编号：{tx}");
         wait_for_install_requests(&install, 1).await;
         install.complete(InstallOutcome::Success, "finished", "更新成功");
         h.wait_for(|s| {
-            s["result"]["outcome"] == "success" && s["progress"].is_null() && s["blockedReason"].is_null()
+            s["result"]["outcome"] == "success"
+                && s["progress"].is_null()
+                && s["blockedReason"].is_null()
         })
         .await;
         assert!(h.inner.lifecycle.registry().is_empty());
@@ -1113,18 +1431,30 @@ async fn lifecycle_phases_block_update_start_with_fixed_reason_and_no_hidden_que
         let h = harness("admission-phase-finalizing", false, "9.9.9").await;
         h.ensure_candidate().await;
         let install = PendingInstall::new();
-        h.inner.update_service().configure_update_install(install.clone());
+        h.inner
+            .update_service()
+            .configure_update_install(install.clone());
         let admission = h.inner.try_admit_exit(ExitSource::Tray);
-        assert_eq!(admission, ExitAdmission::Finalizing, "无活动操作时应直接进入收尾");
+        assert_eq!(
+            admission,
+            ExitAdmission::Finalizing,
+            "无活动操作时应直接进入收尾"
+        );
         assert_eq!(h.inner.lifecycle.phase(), LifecyclePhase::Finalizing);
         let snap = h.snapshot().await;
         assert_blocked_reason(&snap, "lifecycle", MSG_FINALIZING);
         assert!(snap["progress"].is_null());
-        let (status, error) = h.post("/api/launcher-update/start", &h.start_body().await).await;
+        let (status, error) = h
+            .post("/api/launcher-update/start", &h.start_body().await)
+            .await;
         assert_eq!(status, 409, "Finalizing 期间应拒绝启动：{error}");
-        assert_eq!(error, json!({"code": "update_blocked", "error": MSG_FINALIZING}));
+        assert_eq!(
+            error,
+            json!({"code": "update_blocked", "error": MSG_FINALIZING})
+        );
         let err = expect_register_error(
-            h.inner.begin_operation(NewOperation::upgrade("升级 dsh", "不应登记")),
+            h.inner
+                .begin_operation(NewOperation::upgrade("升级 dsh", "不应登记")),
             "Finalizing 期间登记升级",
         );
         assert_eq!(err, RegisterError::Finalizing);
@@ -1135,19 +1465,36 @@ async fn lifecycle_phases_block_update_start_with_fixed_reason_and_no_hidden_que
         h.inner.abort_finalizing().expect("中止退出收尾应成功");
         assert_eq!(h.inner.lifecycle.phase(), LifecyclePhase::Normal);
         let released = h.snapshot().await;
-        assert!(released["blockedReason"].is_null(), "中止收尾后阻止原因应消失：{released}");
-        assert!(released["progress"].is_null(), "中止收尾后不得自动启动更新：{released}");
-        assert_eq!(install.request_count(), 0, "Finalizing 期间被拒的启动不得自动重试");
+        assert!(
+            released["blockedReason"].is_null(),
+            "中止收尾后阻止原因应消失：{released}"
+        );
+        assert!(
+            released["progress"].is_null(),
+            "中止收尾后不得自动启动更新：{released}"
+        );
+        assert_eq!(
+            install.request_count(),
+            0,
+            "Finalizing 期间被拒的启动不得自动重试"
+        );
         assert!(h.inner.lifecycle.registry().is_empty());
 
-        let (status, started) = h.post("/api/launcher-update/start", &h.start_body().await).await;
+        let (status, started) = h
+            .post("/api/launcher-update/start", &h.start_body().await)
+            .await;
         assert_eq!(status, 200, "中止收尾后显式启动应成功：{started}");
-        let tx = started["progress"]["transactionId"].as_str().expect("应有事务编号").to_string();
+        let tx = started["progress"]["transactionId"]
+            .as_str()
+            .expect("应有事务编号")
+            .to_string();
         assert!(tx.ends_with("-0001"), "被拒启动不得消耗事务编号：{tx}");
         wait_for_install_requests(&install, 1).await;
         install.complete(InstallOutcome::Success, "finished", "更新成功");
         h.wait_for(|s| {
-            s["result"]["outcome"] == "success" && s["progress"].is_null() && s["blockedReason"].is_null()
+            s["result"]["outcome"] == "success"
+                && s["progress"].is_null()
+                && s["blockedReason"].is_null()
         })
         .await;
         assert!(h.inner.lifecycle.registry().is_empty());
@@ -1158,21 +1505,40 @@ async fn lifecycle_phases_block_update_start_with_fixed_reason_and_no_hidden_que
         let h = harness("admission-phase-exited", false, "9.9.9").await;
         h.ensure_candidate().await;
         let install = PendingInstall::new();
-        h.inner.update_service().configure_update_install(install.clone());
-        assert_eq!(h.inner.try_admit_exit(ExitSource::Tray), ExitAdmission::Finalizing);
+        h.inner
+            .update_service()
+            .configure_update_install(install.clone());
+        assert_eq!(
+            h.inner.try_admit_exit(ExitSource::Tray),
+            ExitAdmission::Finalizing
+        );
         assert!(h.inner.mark_exited(), "首次标记退出应成功");
         assert_eq!(h.inner.lifecycle.phase(), LifecyclePhase::Exited);
         let snap = h.snapshot().await;
         assert_blocked_reason(&snap, "lifecycle", MSG_EXITED);
         assert!(snap["progress"].is_null());
-        let (status, error) = h.post("/api/launcher-update/start", &h.start_body().await).await;
+        let (status, error) = h
+            .post("/api/launcher-update/start", &h.start_body().await)
+            .await;
         assert_eq!(status, 409, "Exited 期间应拒绝启动：{error}");
-        assert_eq!(error, json!({"code": "update_blocked", "error": MSG_EXITED}));
+        assert_eq!(
+            error,
+            json!({"code": "update_blocked", "error": MSG_EXITED})
+        );
         assert_eq!(install.request_count(), 0);
         let after = h.snapshot().await;
-        assert!(after["progress"].is_null(), "Exited 拒绝不得创建进度：{after}");
-        assert!(after["result"].is_null(), "Exited 拒绝不得创建终态结果：{after}");
-        assert!(!after.to_string().contains("upd-"), "Exited 拒绝不得消耗事务编号：{after}");
+        assert!(
+            after["progress"].is_null(),
+            "Exited 拒绝不得创建进度：{after}"
+        );
+        assert!(
+            after["result"].is_null(),
+            "Exited 拒绝不得创建终态结果：{after}"
+        );
+        assert!(
+            !after.to_string().contains("upd-"),
+            "Exited 拒绝不得消耗事务编号：{after}"
+        );
         assert!(h.inner.lifecycle.registry().is_empty());
     }
 }
@@ -1181,26 +1547,56 @@ async fn transaction_conflicts_and_terminal_outcomes_release_without_double_star
     let h = harness("admission-transaction", false, "9.9.9").await;
     h.ensure_candidate().await;
     let install = PendingInstall::new();
-    h.inner.update_service().configure_update_install(install.clone());
-    let (status, started) = h.post("/api/launcher-update/start", &h.start_body().await).await;
+    h.inner
+        .update_service()
+        .configure_update_install(install.clone());
+    let (status, started) = h
+        .post("/api/launcher-update/start", &h.start_body().await)
+        .await;
     assert_eq!(status, 200, "启动更新应成功：{started}");
-    let tx1 = started["progress"]["transactionId"].as_str().expect("应有事务编号").to_string();
+    let tx1 = started["progress"]["transactionId"]
+        .as_str()
+        .expect("应有事务编号")
+        .to_string();
     assert!(tx1.ends_with("-0001"), "首个事务编号应以 0001 结尾：{tx1}");
-    assert_progress(&started, &tx1, "9.9.9", "starting", "正在准备启动器更新", None, Some(4096), true);
+    assert_progress(
+        &started,
+        &tx1,
+        "9.9.9",
+        "starting",
+        "正在准备启动器更新",
+        None,
+        Some(4096),
+        true,
+    );
     assert!(started["result"].is_null());
     wait_for_install_requests(&install, 1).await;
 
     let snap = h.snapshot().await;
     assert_blocked_reason(&snap, "blocked-op", MSG_UPDATE_ACTIVE);
-    assert_progress(&snap, &tx1, "9.9.9", "starting", "正在准备启动器更新", None, Some(4096), true);
+    assert_progress(
+        &snap,
+        &tx1,
+        "9.9.9",
+        "starting",
+        "正在准备启动器更新",
+        None,
+        Some(4096),
+        true,
+    );
     let registry_before = h.inner.lifecycle.registry().snapshot();
     assert_eq!(registry_before.len(), 1);
     let id_before = registry_before[0].id.clone();
 
     // 同版本无 tx：幂等返回当前进度，不二启、不换编号。
-    let (status, same) = h.post("/api/launcher-update/start", &h.start_body().await).await;
+    let (status, same) = h
+        .post("/api/launcher-update/start", &h.start_body().await)
+        .await;
     assert_eq!(status, 200, "同版本重复启动应幂等：{same}");
-    assert_eq!(same["progress"], snap["progress"], "幂等响应应携带同一事务进度");
+    assert_eq!(
+        same["progress"], snap["progress"],
+        "幂等响应应携带同一事务进度"
+    );
     assert!(same["result"].is_null());
     assert_eq!(install.request_count(), 1, "幂等不得第二次调用安装端口");
     let entries = h.inner.lifecycle.registry().snapshot();
@@ -1217,18 +1613,40 @@ async fn transaction_conflicts_and_terminal_outcomes_release_without_double_star
 
     // 不同版本 → 409 candidate_stale；错 tx → 409 transaction_stale；均不改状态。
     let (status, error) = h
-        .post("/api/launcher-update/start", &json!({"version": "8.8.8"}).to_string())
+        .post(
+            "/api/launcher-update/start",
+            &json!({"version": "8.8.8"}).to_string(),
+        )
         .await;
     assert_eq!(status, 409, "不同版本应被拒绝：{error}");
-    assert_eq!(error, json!({"code": "candidate_stale", "error": MSG_CANDIDATE_ACTIVE}));
+    assert_eq!(
+        error,
+        json!({"code": "candidate_stale", "error": MSG_CANDIDATE_ACTIVE})
+    );
     let wrong = json!({"version": "9.9.9", "transactionId": "upd-wrong-9999"}).to_string();
     let (status, error) = h.post("/api/launcher-update/start", &wrong).await;
     assert_eq!(status, 409, "错误事务编号应被拒绝：{error}");
-    assert_eq!(error, json!({"code": "transaction_stale", "error": MSG_TX_STALE}));
+    assert_eq!(
+        error,
+        json!({"code": "transaction_stale", "error": MSG_TX_STALE})
+    );
     assert_eq!(install.request_count(), 1, "拒绝不得调用安装端口");
-    assert_eq!(h.inner.lifecycle.registry().snapshot(), registry_before, "拒绝不得改登记表");
+    assert_eq!(
+        h.inner.lifecycle.registry().snapshot(),
+        registry_before,
+        "拒绝不得改登记表"
+    );
     let unchanged = h.snapshot().await;
-    assert_progress(&unchanged, &tx1, "9.9.9", "starting", "正在准备启动器更新", None, Some(4096), true);
+    assert_progress(
+        &unchanged,
+        &tx1,
+        "9.9.9",
+        "starting",
+        "正在准备启动器更新",
+        None,
+        Some(4096),
+        true,
+    );
     assert!(unchanged["result"].is_null());
 
     // 成功终态：释放登记，不自动重试。
@@ -1248,7 +1666,9 @@ async fn transaction_conflicts_and_terminal_outcomes_release_without_double_star
     assert_eq!(install.request_count(), 1);
 
     // 成功后：同版本无 tx、同 tx 均幂等；错 tx / 其它版本+旧 tx 409。
-    let (status, again) = h.post("/api/launcher-update/start", &h.start_body().await).await;
+    let (status, again) = h
+        .post("/api/launcher-update/start", &h.start_body().await)
+        .await;
     assert_eq!(status, 200, "成功后同版本重复启动应幂等：{again}");
     assert_eq!(again["result"], finished["result"]);
     assert!(again["progress"].is_null());
@@ -1258,13 +1678,23 @@ async fn transaction_conflicts_and_terminal_outcomes_release_without_double_star
     assert_eq!(again_tx["result"], finished["result"]);
     let (status, error) = h.post("/api/launcher-update/start", &wrong).await;
     assert_eq!(status, 409, "终态后错 tx 应被拒绝：{error}");
-    assert_eq!(error, json!({"code": "transaction_stale", "error": MSG_TX_STALE}));
+    assert_eq!(
+        error,
+        json!({"code": "transaction_stale", "error": MSG_TX_STALE})
+    );
     let old_other = json!({"version": "8.8.8", "transactionId": tx1}).to_string();
     // 版本与终态记录不匹配的旧 tx 走“事务编号已过期”分支（该分支在候选版本比较之前）。
     let (status, error) = h.post("/api/launcher-update/start", &old_other).await;
     assert_eq!(status, 409, "终态后旧 tx 不应再被接受：{error}");
-    assert_eq!(error, json!({"code": "transaction_stale", "error": MSG_TX_STALE}));
-    assert_eq!(install.request_count(), 1, "终态后旧 tx 拒绝不得调用安装端口");
+    assert_eq!(
+        error,
+        json!({"code": "transaction_stale", "error": MSG_TX_STALE})
+    );
+    assert_eq!(
+        install.request_count(),
+        1,
+        "终态后旧 tx 拒绝不得调用安装端口"
+    );
     tokio::time::sleep(Duration::from_millis(150)).await;
     assert_eq!(install.request_count(), 1, "成功终态后不得自动重启");
     assert!(h.inner.lifecycle.registry().is_empty());
@@ -1274,35 +1704,71 @@ async fn transaction_conflicts_and_terminal_outcomes_release_without_double_star
     let h2 = harness("admission-transaction-cancel", false, "9.9.9").await;
     h2.ensure_candidate().await;
     let install2 = PendingInstall::new();
-    h2.inner.update_service().configure_update_install(install2.clone());
-    let (status, started2) = h2.post("/api/launcher-update/start", &h2.start_body().await).await;
+    h2.inner
+        .update_service()
+        .configure_update_install(install2.clone());
+    let (status, started2) = h2
+        .post("/api/launcher-update/start", &h2.start_body().await)
+        .await;
     assert_eq!(status, 200, "启动更新应成功：{started2}");
-    let tx2 = started2["progress"]["transactionId"].as_str().expect("应有事务编号").to_string();
+    let tx2 = started2["progress"]["transactionId"]
+        .as_str()
+        .expect("应有事务编号")
+        .to_string();
     assert!(tx2.ends_with("-0001"), "{tx2}");
     wait_for_install_requests(&install2, 1).await;
     let old_id = launcher_info(&h2).id;
-    let cancelled = h2.inner.update_service().cancel_install(&tx2, "用户取消").expect("取消应成功");
-    assert_eq!(cancelled.result.as_ref().expect("终态").outcome, InstallOutcome::Cancelled);
+    let cancelled = h2
+        .inner
+        .update_service()
+        .cancel_install(&tx2, "用户取消")
+        .expect("取消应成功");
+    assert_eq!(
+        cancelled.result.as_ref().expect("终态").outcome,
+        InstallOutcome::Cancelled
+    );
     h2.wait_for(|s| {
-        s["result"]["outcome"] == "cancelled" && s["progress"].is_null() && s["blockedReason"].is_null()
+        s["result"]["outcome"] == "cancelled"
+            && s["progress"].is_null()
+            && s["blockedReason"].is_null()
     })
     .await;
     assert!(h2.inner.lifecycle.registry().is_empty());
     let old_tx = json!({"version": "9.9.9", "transactionId": tx2}).to_string();
     let (status, error) = h2.post("/api/launcher-update/start", &old_tx).await;
     assert_eq!(status, 409, "取消后旧 tx 应被拒绝：{error}");
-    assert_eq!(error, json!({"code": "transaction_stale", "error": MSG_TX_ENDED}));
+    assert_eq!(
+        error,
+        json!({"code": "transaction_stale", "error": MSG_TX_ENDED})
+    );
     assert_eq!(install2.request_count(), 1);
     tokio::time::sleep(Duration::from_millis(150)).await;
     assert_eq!(install2.request_count(), 1, "取消后不得自动重启");
     assert!(h2.inner.lifecycle.registry().is_empty());
 
-    let (status, restarted) = h2.post("/api/launcher-update/start", &h2.start_body().await).await;
+    let (status, restarted) = h2
+        .post("/api/launcher-update/start", &h2.start_body().await)
+        .await;
     assert_eq!(status, 200, "取消后显式重新启动应成功：{restarted}");
-    let tx3 = restarted["progress"]["transactionId"].as_str().expect("应有事务编号").to_string();
-    assert!(tx3.ends_with("-0002"), "取消释放后下次显式启动应消耗新编号：{tx3}（旧 {tx2}）");
+    let tx3 = restarted["progress"]["transactionId"]
+        .as_str()
+        .expect("应有事务编号")
+        .to_string();
+    assert!(
+        tx3.ends_with("-0002"),
+        "取消释放后下次显式启动应消耗新编号：{tx3}（旧 {tx2}）"
+    );
     assert_ne!(tx3, tx2);
-    assert_progress(&restarted, &tx3, "9.9.9", "starting", "正在准备启动器更新", None, Some(4096), true);
+    assert_progress(
+        &restarted,
+        &tx3,
+        "9.9.9",
+        "starting",
+        "正在准备启动器更新",
+        None,
+        Some(4096),
+        true,
+    );
     assert!(restarted["result"].is_null());
     let new_info = launcher_info(&h2);
     assert_ne!(new_info.id, old_id, "重新启动必须使用新的操作 id");
@@ -1330,12 +1796,19 @@ async fn install_progress_mirrors_service_view_and_registry_then_rejects_stale_a
     let h = harness("admission-progress", false, "9.9.9").await;
     h.ensure_candidate().await;
     let install = PendingInstall::new();
-    h.inner.update_service().configure_update_install(install.clone());
+    h.inner
+        .update_service()
+        .configure_update_install(install.clone());
 
     // 未开始：不存在的事务 → 409 transaction_stale，不创建登记。
     let before_start = expect_action_error(
         h.inner.update_service().update_install_progress(
-            "upd-00000000-0001", "downloading", "未开始", Some(0), Some(4096), true,
+            "upd-00000000-0001",
+            "downloading",
+            "未开始",
+            Some(0),
+            Some(4096),
+            true,
         ),
         "未开始更新时推进进度",
     );
@@ -1344,7 +1817,10 @@ async fn install_progress_mirrors_service_view_and_registry_then_rejects_stale_a
     assert!(h.snapshot().await["progress"].is_null());
 
     // 实际生产入口登记（Inner::start_launcher_update）。
-    let started = h.inner.start_launcher_update("9.9.9", None).expect("启动更新应成功");
+    let started = h
+        .inner
+        .start_launcher_update("9.9.9", None)
+        .expect("启动更新应成功");
     let view = started.progress.as_ref().expect("启动后应有进度视图");
     let tx1 = view.transaction_id.clone();
     assert!(tx1.ends_with("-0001"), "{tx1}");
@@ -1372,7 +1848,12 @@ async fn install_progress_mirrors_service_view_and_registry_then_rejects_stale_a
     // 错误事务编号 → 409，视图/登记不变。
     let err = expect_action_error(
         h.inner.update_service().update_install_progress(
-            "upd-wrong-9999", "downloading", "不应生效", Some(1), Some(4096), true,
+            "upd-wrong-9999",
+            "downloading",
+            "不应生效",
+            Some(1),
+            Some(4096),
+            true,
         ),
         "错误事务编号推进进度",
     );
@@ -1382,12 +1863,26 @@ async fn install_progress_mirrors_service_view_and_registry_then_rejects_stale_a
 
     // 空白阶段/说明 → 422 invalid_request，视图/登记不变。
     let err = expect_action_error(
-        h.inner.update_service().update_install_progress(&tx1, "   ", "说明", Some(1), Some(4096), true),
+        h.inner.update_service().update_install_progress(
+            &tx1,
+            "   ",
+            "说明",
+            Some(1),
+            Some(4096),
+            true,
+        ),
         "空阶段",
     );
     assert_action_error(&err, 422, "invalid_request", MSG_INVALID_PROGRESS);
     let err = expect_action_error(
-        h.inner.update_service().update_install_progress(&tx1, "downloading", "  ", Some(1), Some(4096), true),
+        h.inner.update_service().update_install_progress(
+            &tx1,
+            "downloading",
+            "  ",
+            Some(1),
+            Some(4096),
+            true,
+        ),
         "空说明",
     );
     assert_action_error(&err, 422, "invalid_request", MSG_INVALID_PROGRESS);
@@ -1398,7 +1893,14 @@ async fn install_progress_mirrors_service_view_and_registry_then_rejects_stale_a
     let advanced = h
         .inner
         .update_service()
-        .update_install_progress(&tx1, "downloading", "正在下载更新包", Some(1024), Some(4096), true)
+        .update_install_progress(
+            &tx1,
+            "downloading",
+            "正在下载更新包",
+            Some(1024),
+            Some(4096),
+            true,
+        )
         .expect("合法进度推进应成功");
     let view = advanced.progress.as_ref().expect("进度视图应存在");
     assert_eq!(view.transaction_id, tx1);
@@ -1409,7 +1911,10 @@ async fn install_progress_mirrors_service_view_and_registry_then_rejects_stale_a
     assert_eq!(view.total, Some(4096));
     assert!(view.cancellable);
     assert!(advanced.result.is_none());
-    assert!(advanced.blocked_reason.is_none(), "服务快照不带 HTTP 层 blockedReason");
+    assert!(
+        advanced.blocked_reason.is_none(),
+        "服务快照不带 HTTP 层 blockedReason"
+    );
     let mirrored = launcher_info(&h);
     assert_eq!(mirrored.id, info.id);
     assert_eq!(mirrored.transaction_id.as_deref(), Some(tx1.as_str()));
@@ -1435,7 +1940,14 @@ async fn install_progress_mirrors_service_view_and_registry_then_rejects_stale_a
     let verifying = h
         .inner
         .update_service()
-        .update_install_progress(&tx1, "verifying", "正在校验更新包", Some(2048), Some(4096), false)
+        .update_install_progress(
+            &tx1,
+            "verifying",
+            "正在校验更新包",
+            Some(2048),
+            Some(4096),
+            false,
+        )
         .expect("第二次合法推进应成功");
     let view = verifying.progress.as_ref().expect("进度视图应存在");
     assert_eq!(view.phase, "verifying");
@@ -1460,7 +1972,12 @@ async fn install_progress_mirrors_service_view_and_registry_then_rejects_stale_a
     // 推进后的错误 tx 仍被拒且不改最新快照。
     let err = expect_action_error(
         h.inner.update_service().update_install_progress(
-            "upd-wrong-9999", "finalizing", "不应生效", Some(4096), Some(4096), true,
+            "upd-wrong-9999",
+            "finalizing",
+            "不应生效",
+            Some(4096),
+            Some(4096),
+            true,
         ),
         "推进后错误 tx",
     );
@@ -1484,15 +2001,29 @@ async fn install_progress_mirrors_service_view_and_registry_then_rejects_stale_a
     let before_terminal_probe = h.snapshot().await;
     let err = expect_action_error(
         h.inner.update_service().update_install_progress(
-            &tx1, "finalizing", "终态后不应复活", Some(4096), Some(4096), true,
+            &tx1,
+            "finalizing",
+            "终态后不应复活",
+            Some(4096),
+            Some(4096),
+            true,
         ),
         "成功后推进进度",
     );
     assert_action_error(&err, 409, "transaction_stale", MSG_TX_MISSING);
     let after_terminal_probe = h.snapshot().await;
-    assert_eq!(after_terminal_probe["result"], before_terminal_probe["result"]);
-    assert!(after_terminal_probe["progress"].is_null(), "终态后不得复活进度：{after_terminal_probe}");
-    assert!(h.inner.lifecycle.registry().is_empty(), "终态后不得复活登记");
+    assert_eq!(
+        after_terminal_probe["result"],
+        before_terminal_probe["result"]
+    );
+    assert!(
+        after_terminal_probe["progress"].is_null(),
+        "终态后不得复活进度：{after_terminal_probe}"
+    );
+    assert!(
+        h.inner.lifecycle.registry().is_empty(),
+        "终态后不得复活登记"
+    );
     assert_eq!(install.request_count(), 1);
     tokio::time::sleep(Duration::from_millis(120)).await;
     assert!(h.inner.lifecycle.registry().is_empty());
@@ -1502,21 +2033,45 @@ async fn install_progress_mirrors_service_view_and_registry_then_rejects_stale_a
     let h2 = harness("admission-progress-cancel", false, "9.9.9").await;
     h2.ensure_candidate().await;
     let install2 = PendingInstall::new();
-    h2.inner.update_service().configure_update_install(install2.clone());
-    let started2 = h2.inner.start_launcher_update("9.9.9", None).expect("启动更新应成功");
-    let tx2 = started2.progress.as_ref().expect("应有进度").transaction_id.clone();
+    h2.inner
+        .update_service()
+        .configure_update_install(install2.clone());
+    let started2 = h2
+        .inner
+        .start_launcher_update("9.9.9", None)
+        .expect("启动更新应成功");
+    let tx2 = started2
+        .progress
+        .as_ref()
+        .expect("应有进度")
+        .transaction_id
+        .clone();
     wait_for_install_requests(&install2, 1).await;
-    let cancelled = h2.inner.update_service().cancel_install(&tx2, "用户取消").expect("取消应成功");
-    assert_eq!(cancelled.result.as_ref().expect("终态").outcome, InstallOutcome::Cancelled);
+    let cancelled = h2
+        .inner
+        .update_service()
+        .cancel_install(&tx2, "用户取消")
+        .expect("取消应成功");
+    assert_eq!(
+        cancelled.result.as_ref().expect("终态").outcome,
+        InstallOutcome::Cancelled
+    );
     h2.wait_for(|s| {
-        s["result"]["outcome"] == "cancelled" && s["progress"].is_null() && s["blockedReason"].is_null()
+        s["result"]["outcome"] == "cancelled"
+            && s["progress"].is_null()
+            && s["blockedReason"].is_null()
     })
     .await;
     assert!(h2.inner.lifecycle.registry().is_empty());
     let before_cancel_probe = h2.snapshot().await;
     let err = expect_action_error(
         h2.inner.update_service().update_install_progress(
-            &tx2, "downloading", "取消后不应复活", Some(1), Some(4096), true,
+            &tx2,
+            "downloading",
+            "取消后不应复活",
+            Some(1),
+            Some(4096),
+            true,
         ),
         "取消后推进进度",
     );
@@ -1531,9 +2086,19 @@ async fn install_progress_mirrors_service_view_and_registry_then_rejects_stale_a
     let h3 = harness("admission-progress-failed", false, "9.9.9").await;
     h3.ensure_candidate().await;
     let install3 = PendingInstall::new();
-    h3.inner.update_service().configure_update_install(install3.clone());
-    let started3 = h3.inner.start_launcher_update("9.9.9", None).expect("启动更新应成功");
-    let tx3 = started3.progress.as_ref().expect("应有进度").transaction_id.clone();
+    h3.inner
+        .update_service()
+        .configure_update_install(install3.clone());
+    let started3 = h3
+        .inner
+        .start_launcher_update("9.9.9", None)
+        .expect("启动更新应成功");
+    let tx3 = started3
+        .progress
+        .as_ref()
+        .expect("应有进度")
+        .transaction_id
+        .clone();
     wait_for_install_requests(&install3, 1).await;
     install3.complete(InstallOutcome::Failed, "failed", "下载失败");
     h3.wait_for(|s| {
@@ -1547,7 +2112,12 @@ async fn install_progress_mirrors_service_view_and_registry_then_rejects_stale_a
     let before_failed_probe = h3.snapshot().await;
     let err = expect_action_error(
         h3.inner.update_service().update_install_progress(
-            &tx3, "finalizing", "失败后不应复活", Some(1), Some(4096), true,
+            &tx3,
+            "finalizing",
+            "失败后不应复活",
+            Some(1),
+            Some(4096),
+            true,
         ),
         "失败后推进进度",
     );
@@ -1558,4 +2128,3 @@ async fn install_progress_mirrors_service_view_and_registry_then_rejects_stale_a
     assert!(h3.inner.lifecycle.registry().is_empty());
     assert_eq!(install3.request_count(), 1);
 }
-

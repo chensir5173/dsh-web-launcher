@@ -8,17 +8,22 @@
 #[path = "support/mod.rs"]
 mod support;
 
-use dsh_web_launcher::retention::{current_platform, SystemObserver};
+use dsh_web_launcher::retention::{SystemObserver, current_platform};
 use dsh_web_launcher::update::platform;
-use dsh_web_launcher::update::supervisor::{self, INTERNAL_SUPERVISOR_ENV, INTERNAL_SUPERVISOR_ID_ENV};
-use dsh_web_launcher::update::transaction::{self as tx, LaunchContext, TransactionLockRole, TransactionPath, TransactionPhase, TransactionSpec, SupervisorStatus};
+use dsh_web_launcher::update::supervisor::{
+    self, INTERNAL_SUPERVISOR_ENV, INTERNAL_SUPERVISOR_ID_ENV,
+};
+use dsh_web_launcher::update::transaction::{
+    self as tx, LaunchContext, SupervisorStatus, TransactionLockRole, TransactionPath,
+    TransactionPhase, TransactionSpec,
+};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
-use support::{ChildGuard, TestDir, pid_alive, send_signal, wait_until, SIGKILL};
+use support::{ChildGuard, SIGKILL, TestDir, pid_alive, send_signal, wait_until};
 
 const LAUNCHER: &str = env!("CARGO_BIN_EXE_dsh-web-launcher");
 const TX_ID: &str = "upd-cr19test0000000000000000000001";
@@ -73,13 +78,21 @@ fn tree_snapshot(dir: &Path) -> Vec<(String, u8, Vec<u8>)> {
             .collect();
         entries.sort();
         for path in entries {
-            let rel = path.strip_prefix(root).expect("相对路径").to_string_lossy().into_owned();
+            let rel = path
+                .strip_prefix(root)
+                .expect("相对路径")
+                .to_string_lossy()
+                .into_owned();
             let meta = fs::symlink_metadata(&path).expect("元数据");
             if meta.is_dir() {
                 out.push((format!("{rel}/"), 0, Vec::new()));
                 walk(root, &path, out);
             } else {
-                out.push((rel, meta.permissions().mode() as u8, fs::read(&path).expect("读文件")));
+                out.push((
+                    rel,
+                    meta.permissions().mode() as u8,
+                    fs::read(&path).expect("读文件"),
+                ));
             }
         }
     }
@@ -115,7 +128,10 @@ fn stop_supervisor_child_status(pid: u32, child: &mut std::process::Child) -> bo
     false
 }
 
-fn child_wait_timeout(child: &mut std::process::Child, timeout: Duration) -> Option<std::process::ExitStatus> {
+fn child_wait_timeout(
+    child: &mut std::process::Child,
+    timeout: Duration,
+) -> Option<std::process::ExitStatus> {
     let deadline = Instant::now() + timeout;
     loop {
         if let Ok(Some(status)) = child.try_wait() {
@@ -156,10 +172,19 @@ fn help_output_never_lists_internal_supervisor_role() {
         .expect("运行 --help");
     assert!(output.status.success(), "--help 应以 0 退出");
     let text = String::from_utf8_lossy(&output.stdout);
-    assert!(!text.contains(INTERNAL_SUPERVISOR_ENV), "--help 不得暴露内部监督者环境变量");
-    assert!(!text.contains("supervisor"), "--help 不得出现 supervisor 内部角色：\n{text}");
+    assert!(
+        !text.contains(INTERNAL_SUPERVISOR_ENV),
+        "--help 不得暴露内部监督者环境变量"
+    );
+    assert!(
+        !text.contains("supervisor"),
+        "--help 不得出现 supervisor 内部角色：\n{text}"
+    );
     assert!(!supervisor::is_internal_supervisor_invocation());
-    assert!(supervisor::raw_supervisor_env().is_none() || !supervisor::is_internal_supervisor_invocation());
+    assert!(
+        supervisor::raw_supervisor_env().is_none()
+            || !supervisor::is_internal_supervisor_invocation()
+    );
 }
 
 #[test]
@@ -167,7 +192,8 @@ fn supervisor_acquires_lock_writes_state_log_and_copies_executable() {
     let temp = TestDir::new("cr19-supervisor-ready");
     begin(&temp);
     let dir = tx_dir(&temp);
-    let mut launched = supervisor::spawn_supervisor_from(Path::new(LAUNCHER), &dir).expect("spawn supervisor");
+    let mut launched =
+        supervisor::spawn_supervisor_from(Path::new(LAUNCHER), &dir).expect("spawn supervisor");
     let record = match supervisor::wait_for_supervisor_running(&dir, READY_TIMEOUT) {
         Ok(record) => record,
         Err(err) => {
@@ -182,30 +208,47 @@ fn supervisor_acquires_lock_writes_state_log_and_copies_executable() {
         assert!(record.identity.is_complete());
         let copied = PathBuf::from(&record.executable);
         assert!(copied.is_absolute());
-        assert_eq!(copied.file_name().and_then(|n| n.to_str()), Some("supervisor-bin"));
+        assert_eq!(
+            copied.file_name().and_then(|n| n.to_str()),
+            Some("supervisor-bin")
+        );
         assert_eq!(copied.parent(), Some(dir.as_path()));
         assert!(copied.is_file(), "复制件应存在：{}", copied.display());
         let source_bytes = fs::read(LAUNCHER).expect("读源可执行文件");
         let copied_bytes = fs::read(&copied).expect("读复制件");
         assert_eq!(copied_bytes.len(), source_bytes.len());
         assert_eq!(copied_bytes, source_bytes, "复制件字节应与源一致");
-        let mode = fs::metadata(&copied).expect("复制件元数据").permissions().mode();
+        let mode = fs::metadata(&copied)
+            .expect("复制件元数据")
+            .permissions()
+            .mode();
         assert_ne!(mode & 0o111, 0, "复制件应具有可执行位（mode={mode:o}）");
         let status = tx::inspect_transaction_lock(&dir, &SystemObserver).expect("inspect lock");
         assert!(status.held, "监督者应持有 OS 锁");
         let lock_record = status.record.expect("锁记录");
         assert_eq!(lock_record.role, TransactionLockRole::Supervisor);
         assert_eq!(lock_record.pid, launched.pid);
-        assert_eq!(lock_record.supervisor_id.as_deref(), Some(launched.supervisor_id.as_str()));
-        let state = tx::load_supervisor_state(&dir).expect("读 supervisor.json").expect("supervisor.json");
+        assert_eq!(
+            lock_record.supervisor_id.as_deref(),
+            Some(launched.supervisor_id.as_str())
+        );
+        let state = tx::load_supervisor_state(&dir)
+            .expect("读 supervisor.json")
+            .expect("supervisor.json");
         assert_eq!(state.status, SupervisorStatus::Running);
-        assert_eq!(state.supervisor.as_ref().map(|r| r.supervisor_id.as_str()), Some(launched.supervisor_id.as_str()));
+        assert_eq!(
+            state.supervisor.as_ref().map(|r| r.supervisor_id.as_str()),
+            Some(launched.supervisor_id.as_str())
+        );
         let log = fs::read_to_string(tx::supervisor_log_path(&dir)).expect("读 supervisor.log");
         assert!(log.contains("监督者就绪"), "日志含就绪标记：{log}");
         assert!(log.contains(&launched.supervisor_id));
         // 事务状态仍为 Created，监督者只写 supervisor.* 不动 state.json。
         let view = tx::load_transaction(&dir).expect("load tx");
-        assert_eq!(view.state.as_ref().map(|s| s.phase), Some(TransactionPhase::Created));
+        assert_eq!(
+            view.state.as_ref().map(|s| s.phase),
+            Some(TransactionPhase::Created)
+        );
     }));
     // 优雅退出：发送 SIGTERM，等待进程退出并释放锁并记录 Exited。
     if let Err(payload) = result {
@@ -215,7 +258,9 @@ fn supervisor_acquires_lock_writes_state_log_and_copies_executable() {
     let exited = stop_supervisor_child_status(launched.pid, &mut launched.child);
     assert!(exited, "监督者应响应 SIGTERM 退出");
     assert!(wait_for_lock_released(&dir), "监督者退出后应释放事务锁");
-    let state = tx::load_supervisor_state(&dir).expect("读 supervisor.json").expect("supervisor.json");
+    let state = tx::load_supervisor_state(&dir)
+        .expect("读 supervisor.json")
+        .expect("supervisor.json");
     assert_eq!(state.status, SupervisorStatus::Exited);
     let log = fs::read_to_string(tx::supervisor_log_path(&dir)).expect("读 supervisor.log");
     assert!(log.contains("退出请求"), "日志应记录退出：{log}");
@@ -226,7 +271,8 @@ fn second_supervisor_observes_held_lock_and_changes_nothing() {
     let temp = TestDir::new("cr19-supervisor-held");
     begin(&temp);
     let dir = tx_dir(&temp);
-    let mut launched = supervisor::spawn_supervisor_from(Path::new(LAUNCHER), &dir).expect("spawn supervisor");
+    let mut launched =
+        supervisor::spawn_supervisor_from(Path::new(LAUNCHER), &dir).expect("spawn supervisor");
     if let Err(err) = supervisor::wait_for_supervisor_running(&dir, READY_TIMEOUT) {
         stop_supervisor_child(launched.pid, &mut launched.child);
         panic!("监督者未就绪：{err}");
@@ -238,7 +284,10 @@ fn second_supervisor_observes_held_lock_and_changes_nothing() {
     let after = tree_snapshot(&dir);
     stop_supervisor_child(launched.pid, &mut launched.child);
     assert_eq!(code, Some(3), "被占用时应以退出码 3 返回：stderr={stderr}");
-    assert!(stderr.contains("事务锁已被占用"), "stderr 应说明锁被占用：{stderr}");
+    assert!(
+        stderr.contains("事务锁已被占用"),
+        "stderr 应说明锁被占用：{stderr}"
+    );
     assert_eq!(before, after, "被拒路径不得修改事务目录任何文件");
     assert!(wait_for_lock_released(&dir), "清理后应释放锁");
 }
@@ -258,10 +307,14 @@ fn copied_supervisor_runs_after_original_installation_removed() {
     assert_eq!(fs::read(&copied).expect("读复制件"), original_digest);
     fs::remove_dir_all(&install).expect("移走原安装");
     assert!(!original.exists());
-    let executor = supervisor::copy_supervisor_executable(&copied, &dir).expect("以复制件为源再复制");
+    let executor =
+        supervisor::copy_supervisor_executable(&copied, &dir).expect("以复制件为源再复制");
     let mut cmd = Command::new(&executor);
     cmd.env(INTERNAL_SUPERVISOR_ENV, &dir);
-    cmd.env(INTERNAL_SUPERVISOR_ID_ENV, "sup-copy00000000000000000000000001");
+    cmd.env(
+        INTERNAL_SUPERVISOR_ID_ENV,
+        "sup-copy00000000000000000000000001",
+    );
     let mut child = platform::spawn_detached_supervisor(&mut cmd).expect("从复制件启动监督者");
     let pid = child.id();
     let record = match supervisor::wait_for_supervisor_running(&dir, READY_TIMEOUT) {
@@ -303,7 +356,11 @@ fn supervisor_is_in_new_session_and_survives_parent_exit_and_sigkill() {
         let line = parent
             .wait_for_stdout("HELPER_SUPERVISOR_PID=", Duration::from_secs(20))
             .unwrap_or_else(|| {
-                panic!("父助手未输出监督者 PID：stdout={} stderr={}", parent.stdout().text(), parent.stderr().text())
+                panic!(
+                    "父助手未输出监督者 PID：stdout={} stderr={}",
+                    parent.stdout().text(),
+                    parent.stderr().text()
+                )
             });
         let sup_pid: u32 = line
             .split("HELPER_SUPERVISOR_PID=")
@@ -339,7 +396,9 @@ fn supervisor_is_in_new_session_and_survives_parent_exit_and_sigkill() {
             assert_ne!(sup_sid, parent_sid, "监督者 session 不得与父相同");
         });
         if mode == "exit" {
-            let status = parent.wait_timeout(Duration::from_secs(10)).expect("父进程正常退出");
+            let status = parent
+                .wait_timeout(Duration::from_secs(10))
+                .expect("父进程正常退出");
             assert!(status.success(), "父助手应正常退出");
         } else {
             parent.kill();
@@ -393,7 +452,8 @@ fn supervisor_parent_helper() {
         return;
     };
     let dir = PathBuf::from(std::env::var("CR19_HELPER_TX_DIR").expect("CR19_HELPER_TX_DIR"));
-    let launcher = PathBuf::from(std::env::var("CR19_HELPER_LAUNCHER").expect("CR19_HELPER_LAUNCHER"));
+    let launcher =
+        PathBuf::from(std::env::var("CR19_HELPER_LAUNCHER").expect("CR19_HELPER_LAUNCHER"));
     let parent_sid = platform::process_session_id(std::process::id()).unwrap_or(0);
     let launched = supervisor::spawn_supervisor_from(&launcher, &dir).expect("父助手拉起监督者");
     println!("HELPER_PARENT_SID={parent_sid}");
@@ -405,11 +465,9 @@ fn supervisor_parent_helper() {
             // 立即正常退出。
             return;
         }
-        "sigkill" => {
-            loop {
-                thread::sleep(Duration::from_secs(60));
-            }
-        }
+        "sigkill" => loop {
+            thread::sleep(Duration::from_secs(60));
+        },
         other => panic!("未知助手模式：{other}"),
     }
 }

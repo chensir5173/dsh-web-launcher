@@ -261,24 +261,24 @@ mod imp {
                     let dad_ok = unicast.DadState != NldsInvalid
                         && unicast.DadState != NldsTentative
                         && unicast.DadState != NldsDuplicate;
-                    if dad_ok {
-                        if let Some((family, ip)) = unsafe {
+                    if dad_ok
+                        && let Some((family, ip)) = unsafe {
                             sockaddr_to_ip(
                                 unicast.Address.lpSockaddr,
                                 unicast.Address.iSockaddrLength,
                             )
-                        } {
-                            let address = ip.to_string();
-                            if seen.insert(address.clone()) {
-                                let is_private = matches!(ip, IpAddr::V4(v4) if v4.is_private());
-                                candidates.push(Candidate {
-                                    address,
-                                    interface: interface.clone(),
-                                    family,
-                                    has_gateway,
-                                    is_private,
-                                });
-                            }
+                        }
+                    {
+                        let address = ip.to_string();
+                        if seen.insert(address.clone()) {
+                            let is_private = matches!(ip, IpAddr::V4(v4) if v4.is_private());
+                            candidates.push(Candidate {
+                                address,
+                                interface: interface.clone(),
+                                family,
+                                has_gateway,
+                                is_private,
+                            });
                         }
                     }
                     uni = unicast.Next;

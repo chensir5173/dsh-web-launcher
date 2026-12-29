@@ -119,11 +119,7 @@ pub fn normalize(mut cfg: Config) -> Config {
         }
     }
     cfg.trusted_hosts = seen;
-    cfg.extra_args = cfg
-        .extra_args
-        .into_iter()
-        .filter(|a| !a.is_empty())
-        .collect();
+    cfg.extra_args.retain(|a| !a.is_empty());
     cfg.window_mode = cfg.window_mode.trim().to_ascii_lowercase();
     cfg
 }
@@ -133,20 +129,20 @@ pub fn validate(cfg: &Config) -> Result<(), String> {
     if cfg.profile.trim().is_empty() {
         return Err("profile 不能为空".to_string());
     }
-    if let Some(host) = &cfg.host {
-        if host.trim().is_empty() {
-            return Err("host 不能为空字符串（不需要时请设为 null）".to_string());
-        }
+    if let Some(host) = &cfg.host
+        && host.trim().is_empty()
+    {
+        return Err("host 不能为空字符串（不需要时请设为 null）".to_string());
     }
-    if let Some(port) = cfg.port {
-        if !(0..=65535).contains(&port) {
-            return Err("port 必须在 0 到 65535 之间".to_string());
-        }
+    if let Some(port) = cfg.port
+        && !(0..=65535).contains(&port)
+    {
+        return Err("port 必须在 0 到 65535 之间".to_string());
     }
-    if let Some(url) = &cfg.public_url {
-        if !(url.starts_with("http://") || url.starts_with("https://")) {
-            return Err("publicUrl 必须以 http:// 或 https:// 开头".to_string());
-        }
+    if let Some(url) = &cfg.public_url
+        && !(url.starts_with("http://") || url.starts_with("https://"))
+    {
+        return Err("publicUrl 必须以 http:// 或 https:// 开头".to_string());
     }
     let has_cert = cfg
         .tls_cert
@@ -167,15 +163,15 @@ pub fn validate(cfg: &Config) -> Result<(), String> {
 
 /// 默认配置目录：Windows 用 %APPDATA%\\dsh-web-launcher，其它用 $HOME/.config/dsh-web-launcher。
 pub fn default_config_dir() -> PathBuf {
-    if let Some(appdata) = std::env::var_os("APPDATA") {
-        if !appdata.is_empty() {
-            return PathBuf::from(appdata).join("dsh-web-launcher");
-        }
+    if let Some(appdata) = std::env::var_os("APPDATA")
+        && !appdata.is_empty()
+    {
+        return PathBuf::from(appdata).join("dsh-web-launcher");
     }
-    if let Some(home) = std::env::var_os("HOME") {
-        if !home.is_empty() {
-            return PathBuf::from(home).join(".config").join("dsh-web-launcher");
-        }
+    if let Some(home) = std::env::var_os("HOME")
+        && !home.is_empty()
+    {
+        return PathBuf::from(home).join(".config").join("dsh-web-launcher");
     }
     std::env::current_dir()
         .unwrap_or_else(|_| PathBuf::from("."))
@@ -184,15 +180,15 @@ pub fn default_config_dir() -> PathBuf {
 
 /// 解析配置文件路径：--config > DSH_LAUNCHER_CONFIG > 默认目录/config.json。
 pub fn resolve_config_path(cli: Option<&str>) -> PathBuf {
-    if let Some(p) = cli {
-        if !p.trim().is_empty() {
-            return PathBuf::from(p);
-        }
+    if let Some(p) = cli
+        && !p.trim().is_empty()
+    {
+        return PathBuf::from(p);
     }
-    if let Some(v) = std::env::var_os("DSH_LAUNCHER_CONFIG") {
-        if !v.is_empty() {
-            return PathBuf::from(v);
-        }
+    if let Some(v) = std::env::var_os("DSH_LAUNCHER_CONFIG")
+        && !v.is_empty()
+    {
+        return PathBuf::from(v);
     }
     default_config_dir().join("config.json")
 }
@@ -274,7 +270,11 @@ pub fn save_config_atomic(path: &Path, cfg: &Config) -> Result<(), String> {
         return Err(format!("保存配置文件失败（{}）：{}", path.display(), e));
     }
     if let Err(e) = sync_parent_dir(parent_for_sync) {
-        return Err(format!("刷新配置目录失败（{}）：{}", parent_for_sync.display(), e));
+        return Err(format!(
+            "刷新配置目录失败（{}）：{}",
+            parent_for_sync.display(),
+            e
+        ));
     }
     Ok(())
 }
@@ -337,11 +337,10 @@ fn parse_opt_string(raw: &str) -> Option<String> {
     if trimmed.is_empty() || trimmed == "null" || trimmed == "~" {
         return None;
     }
-    if trimmed.starts_with('"') {
-        if let Ok(serde_json::Value::String(s)) = serde_json::from_str::<serde_json::Value>(trimmed)
-        {
-            return Some(s);
-        }
+    if trimmed.starts_with('"')
+        && let Ok(serde_json::Value::String(s)) = serde_json::from_str::<serde_json::Value>(trimmed)
+    {
+        return Some(s);
     }
     Some(trimmed.to_string())
 }
@@ -505,8 +504,10 @@ mod tests {
 
     #[test]
     fn validate_tls_pair() {
-        let mut c = Config::default();
-        c.tls_cert = Some("cert.pem".into());
+        let mut c = Config {
+            tls_cert: Some("cert.pem".into()),
+            ..Default::default()
+        };
         let err = validate(&normalize(c.clone())).unwrap_err();
         assert!(err.contains("成对"), "{err}");
         c.tls_key = Some("key.pem".into());
@@ -617,10 +618,12 @@ mod tests {
             std::env::temp_dir().join(format!("dsh-web-launcher-cfg-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("config.json");
-        let mut c = Config::default();
-        c.host = Some("0.0.0.0".into());
-        c.port = Some(8080);
-        c.trusted_hosts = vec!["a.example".into()];
+        let c = Config {
+            host: Some("0.0.0.0".into()),
+            port: Some(8080),
+            trusted_hosts: vec!["a.example".into()],
+            ..Default::default()
+        };
         save_config(&path, &c).unwrap();
         let loaded = load_config(&path).unwrap();
         assert_eq!(loaded, normalize(c));
@@ -744,7 +747,10 @@ mod tests {
         for bad in ["1", "0", "yes", "no", "null", "TRUE", "False", ""] {
             let err = apply_config_kv(&mut c, "autoCheckLauncherUpdates", bad).unwrap_err();
             assert!(err.contains("autoCheckLauncherUpdates"), "{bad:?}: {err}");
-            assert!(!c.auto_check_launcher_updates, "must stay unchanged after {bad:?}");
+            assert!(
+                !c.auto_check_launcher_updates,
+                "must stay unchanged after {bad:?}"
+            );
         }
         apply_config_kv(&mut c, "autoCheckLauncherUpdates", "true").unwrap();
         assert!(c.auto_check_launcher_updates);
@@ -892,8 +898,7 @@ mod tests {
         let dir = unique_test_dir("fail-parent");
         let blocker = dir.join("blocker");
         std::fs::write(&blocker, b"not a directory").unwrap();
-        let err =
-            save_config_atomic(&blocker.join("config.json"), &Config::default()).unwrap_err();
+        let err = save_config_atomic(&blocker.join("config.json"), &Config::default()).unwrap_err();
         assert!(err.contains("创建配置目录失败"), "{err}");
         assert_eq!(std::fs::read(&blocker).unwrap(), b"not a directory");
         assert!(std::fs::metadata(&blocker).unwrap().is_file());

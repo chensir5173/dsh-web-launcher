@@ -191,20 +191,28 @@ impl fmt::Display for DownloadError {
             }
             Self::HttpStatus { status } => write!(f, "下载响应状态码异常：HTTP {status}"),
             Self::ResponseTooLarge { limit, declared } => match declared {
-                Some(declared) => write!(
-                    f,
-                    "下载响应过大（声明 {declared} 字节，上限 {limit} 字节）"
-                ),
+                Some(declared) => {
+                    write!(f, "下载响应过大（声明 {declared} 字节，上限 {limit} 字节）")
+                }
                 None => write!(f, "下载响应过大（实收超过上限 {limit} 字节）"),
             },
             Self::Truncated { expected, actual } => {
-                write!(f, "下载内容被截断（期望 {expected} 字节，实际 {actual} 字节）")
+                write!(
+                    f,
+                    "下载内容被截断（期望 {expected} 字节，实际 {actual} 字节）"
+                )
             }
             Self::SizeMismatch { expected, actual } => {
-                write!(f, "下载大小与清单不一致（期望 {expected} 字节，实际 {actual} 字节）")
+                write!(
+                    f,
+                    "下载大小与清单不一致（期望 {expected} 字节，实际 {actual} 字节）"
+                )
             }
             Self::DigestMismatch { expected, actual } => {
-                write!(f, "下载内容 SHA-256 与清单不一致（期望 {expected}，实际 {actual}）")
+                write!(
+                    f,
+                    "下载内容 SHA-256 与清单不一致（期望 {expected}，实际 {actual}）"
+                )
             }
             Self::ConnectTimeout(message) => write!(f, "连接超时：{message}"),
             Self::IdleTimeout(message) => write!(f, "读取闲置超时：{message}"),
@@ -364,13 +372,13 @@ impl BoundDownloader {
         match result {
             Ok(outcome) => Ok(outcome),
             Err(error) => {
-                if let Some(path) = temp_path.as_deref() {
-                    if let Err(cleanup_error) = discard_temp(path) {
-                        return Err(DownloadError::CleanupFailed(format!(
-                            "{error}；清理半成品 {} 失败：{cleanup_error}",
-                            path.display()
-                        )));
-                    }
+                if let Some(path) = temp_path.as_deref()
+                    && let Err(cleanup_error) = discard_temp(path)
+                {
+                    return Err(DownloadError::CleanupFailed(format!(
+                        "{error}；清理半成品 {} 失败：{cleanup_error}",
+                        path.display()
+                    )));
                 }
                 Err(error)
             }
@@ -464,7 +472,9 @@ impl BoundDownloader {
                 continue;
             }
             if head.status != 200 {
-                return Err(DownloadError::HttpStatus { status: head.status });
+                return Err(DownloadError::HttpStatus {
+                    status: head.status,
+                });
             }
 
             if let Some(declared) = head.content_length {
@@ -500,10 +510,7 @@ impl BoundDownloader {
             let path = unique_temp_path(&request.destination_dir, &target.file);
             *temp_path = Some(path.clone());
             let mut writer = self.writers.create(&path).map_err(|error| {
-                map_write_error(
-                    &format!("无法创建下载临时文件 {}", path.display()),
-                    error,
-                )
+                map_write_error(&format!("无法创建下载临时文件 {}", path.display()), error)
             })?;
 
             let mut hasher = Sha256::new();
@@ -572,16 +579,19 @@ impl BoundDownloader {
                 }
                 let chunk_len = chunk.len() as u64;
                 let Some(new_received) = received.checked_add(chunk_len) else {
-                    return Err(DownloadError::ResponseTooLarge { limit, declared: None });
+                    return Err(DownloadError::ResponseTooLarge {
+                        limit,
+                        declared: None,
+                    });
                 };
                 if new_received > limit {
-                    return Err(DownloadError::ResponseTooLarge { limit, declared: None });
+                    return Err(DownloadError::ResponseTooLarge {
+                        limit,
+                        declared: None,
+                    });
                 }
                 writer.write_chunk(&chunk).map_err(|error| {
-                    map_write_error(
-                        &format!("写入下载临时文件 {} 失败", path.display()),
-                        error,
-                    )
+                    map_write_error(&format!("写入下载临时文件 {} 失败", path.display()), error)
                 })?;
                 hasher.update(&chunk);
                 received = new_received;
@@ -610,10 +620,7 @@ impl BoundDownloader {
                 });
             }
             writer.finish().map_err(|error| {
-                map_write_error(
-                    &format!("落盘下载临时文件 {} 失败", path.display()),
-                    error,
-                )
+                map_write_error(&format!("落盘下载临时文件 {} 失败", path.display()), error)
             })?;
             *temp_path = None;
             return Ok(DownloadOutcome {
@@ -638,9 +645,7 @@ pub async fn download_to_temp(
 }
 
 /// 构造生产用有界下载器：按 `limits` 创建 reqwest 传输，并注入系统时钟与真实文件写入。
-pub fn system_bound_downloader(
-    limits: DownloadLimits,
-) -> Result<BoundDownloader, String> {
+pub fn system_bound_downloader(limits: DownloadLimits) -> Result<BoundDownloader, String> {
     let transport = limits.build_reqwest_transport()?;
     Ok(BoundDownloader::new(
         transport,
@@ -655,13 +660,16 @@ fn duration_ms(duration: Duration) -> u64 {
 }
 
 fn validate_target(target: &DownloadTarget) -> Result<(), DownloadError> {
-    SemVer::parse_strict_tag(&target.tag)
-        .map_err(|error| DownloadError::InvalidTarget(format!("标签 {:?} 无效：{error}", target.tag)))?;
+    SemVer::parse_strict_tag(&target.tag).map_err(|error| {
+        DownloadError::InvalidTarget(format!("标签 {:?} 无效：{error}", target.tag))
+    })?;
     if target.file.is_empty()
         || target.file.contains('/')
         || target.file.contains('\\')
         || target.file.chars().any(char::is_control)
-        || Path::new(&target.file).file_name().and_then(|name| name.to_str())
+        || Path::new(&target.file)
+            .file_name()
+            .and_then(|name| name.to_str())
             != Some(target.file.as_str())
     {
         return Err(DownloadError::InvalidTarget(format!(
@@ -670,7 +678,9 @@ fn validate_target(target: &DownloadTarget) -> Result<(), DownloadError> {
         )));
     }
     if target.size == 0 {
-        return Err(DownloadError::InvalidTarget("清单包大小必须大于 0".to_string()));
+        return Err(DownloadError::InvalidTarget(
+            "清单包大小必须大于 0".to_string(),
+        ));
     }
     if target.sha256.len() != 64
         || !target
@@ -831,7 +841,10 @@ mod tests {
 
     #[test]
     fn response_byte_limit_saturates_instead_of_wrapping() {
-        let limits = DownloadLimits { max_extra_bytes: 8, ..DownloadLimits::default() };
+        let limits = DownloadLimits {
+            max_extra_bytes: 8,
+            ..DownloadLimits::default()
+        };
         assert_eq!(limits.response_byte_limit(10), 18);
         assert_eq!(limits.response_byte_limit(u64::MAX), u64::MAX);
     }

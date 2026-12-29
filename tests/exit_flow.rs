@@ -27,14 +27,9 @@ use tokio::net::TcpStream;
 
 static ENV_LOCK: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync::Mutex::new(()));
 
+#[derive(Default)]
 struct EnvRestore {
     saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
-}
-
-impl Default for EnvRestore {
-    fn default() -> Self {
-        Self { saved: Vec::new() }
-    }
 }
 
 impl EnvRestore {
@@ -132,14 +127,15 @@ fn baseline_env(env: &mut EnvRestore, dir: &TestDir) -> PathBuf {
 }
 
 fn config_for(dsh_port: u16, keep_dsh_on_exit: bool) -> Config {
-    let mut cfg = Config::default();
-    cfg.auto_start = false;
-    cfg.open_window_on_launch = false;
-    cfg.log_buffer_size = 200;
-    cfg.port = Some(dsh_port as i64);
-    cfg.dsh_path = Some(fake_dsh_entry().to_string_lossy().into_owned());
-    cfg.keep_dsh_on_exit = keep_dsh_on_exit;
-    cfg
+    Config {
+        auto_start: false,
+        open_window_on_launch: false,
+        log_buffer_size: 200,
+        port: Some(dsh_port as i64),
+        dsh_path: Some(fake_dsh_entry().to_string_lossy().into_owned()),
+        keep_dsh_on_exit,
+        ..Default::default()
+    }
 }
 
 fn install_cleanup_hook(inner: &Arc<Inner>) -> Arc<AtomicBool> {
@@ -170,11 +166,11 @@ async fn finish_and_wait_report(inner: &Arc<Inner>) -> ExitReport {
     let _rx = inner
         .start_exit_finalization()
         .expect("Finalizing 阶段应能启动退出收尾");
-    let report = tokio::time::timeout(Duration::from_secs(12), inner.wait_exit_finalization())
+
+    tokio::time::timeout(Duration::from_secs(12), inner.wait_exit_finalization())
         .await
         .expect("退出收尾不得无限等待")
-        .expect("收尾应发布结果");
-    report
+        .expect("收尾应发布结果")
 }
 
 fn record_file(dir: &TestDir) -> PathBuf {
@@ -182,14 +178,18 @@ fn record_file(dir: &TestDir) -> PathBuf {
 }
 
 fn json(path: &std::path::Path) -> Value {
-    let text = fs::read_to_string(path)
-        .unwrap_or_else(|e| panic!("读取 {} 失败：{e}", path.display()));
+    let text =
+        fs::read_to_string(path).unwrap_or_else(|e| panic!("读取 {} 失败：{e}", path.display()));
     serde_json::from_str(&text).unwrap_or_else(|e| panic!("解析 {} 失败：{e}", path.display()))
 }
 
 fn assert_no_owned_tmp(dir: &TestDir) {
     for entry in fs::read_dir(dir.path()).expect("read_dir temp dir") {
-        let name = entry.expect("dir entry").file_name().to_string_lossy().into_owned();
+        let name = entry
+            .expect("dir entry")
+            .file_name()
+            .to_string_lossy()
+            .into_owned();
         assert!(
             !(name.starts_with("retained-dsh.json.") && name.ends_with(".tmp")),
             "保留记录临时文件未清理: {name}"
@@ -199,7 +199,11 @@ fn assert_no_owned_tmp(dir: &TestDir) {
 
 async fn stop_and_confirm_dead(inner: &Arc<Inner>, cleanup: &mut GroupCleanup, pid: u32) {
     let stopped = inner.stop_process().await;
-    assert_eq!(stopped.state, RunState::Stopped, "清理 stop 状态: {stopped:?}");
+    assert_eq!(
+        stopped.state,
+        RunState::Stopped,
+        "清理 stop 状态: {stopped:?}"
+    );
     assert!(stopped.pid.is_none());
     assert!(
         wait_until(DEFAULT_WAIT, || !pid_alive(pid)),
@@ -209,7 +213,9 @@ async fn stop_and_confirm_dead(inner: &Arc<Inner>, cleanup: &mut GroupCleanup, p
 }
 
 async fn api_request(port: u16, method: &str, path: &str) -> (u16, Value) {
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).await.expect("connect API");
+    let mut stream = TcpStream::connect(("127.0.0.1", port))
+        .await
+        .expect("connect API");
     let request = format!(
         "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
     );
@@ -239,7 +245,12 @@ async fn keep_true_running_atomically_retains_dsh_and_keeps_writing_logs() {
     let events = baseline_env(&mut env, &dir);
     env.set("FAKE_DSH_HEARTBEAT_MS", "35");
     let config_path = dir.join("config.json");
-    let inner = Inner::new(config_path.clone(), config_for(free_port(), true), free_port(), None);
+    let inner = Inner::new(
+        config_path.clone(),
+        config_for(free_port(), true),
+        free_port(),
+        None,
+    );
     let hook = install_cleanup_hook(&inner);
 
     let status = inner.start_process().expect("start fake-dsh");
@@ -257,12 +268,22 @@ async fn keep_true_running_atomically_retains_dsh_and_keeps_writing_logs() {
     );
     let log_before = fs::read_to_string(&run.log_path).unwrap();
 
-    assert_eq!(inner.try_admit_exit(ExitSource::Tray), ExitAdmission::Finalizing);
+    assert_eq!(
+        inner.try_admit_exit(ExitSource::Tray),
+        ExitAdmission::Finalizing
+    );
     assert_eq!(inner.lifecycle.phase(), LifecyclePhase::Finalizing);
     let report = finish_and_wait_report(&inner).await;
     let record = match report.outcome.clone() {
-        Ok(ExitCompletion::Retained { record, record_path }) => {
-            assert_eq!(record_path, record_file(&dir), "记录必须位于配置同目录固定路径");
+        Ok(ExitCompletion::Retained {
+            record,
+            record_path,
+        }) => {
+            assert_eq!(
+                record_path,
+                record_file(&dir),
+                "记录必须位于配置同目录固定路径"
+            );
             record
         }
         other => panic!("应保留 dsh，实际 report={report:?}, other={other:?}"),
@@ -271,21 +292,33 @@ async fn keep_true_running_atomically_retains_dsh_and_keeps_writing_logs() {
     assert_eq!(record.url, url);
     assert_eq!(record.run_id, run.run_id);
     assert_eq!(record.log_path, run.log_path.to_string_lossy());
-    record.validate_for_config(&config_path).expect("记录校验通过");
+    record
+        .validate_for_config(&config_path)
+        .expect("记录校验通过");
     assert!(hook.load(Ordering::SeqCst), "成功收尾应执行宿主清理 hook");
     assert_eq!(inner.lifecycle.phase(), LifecyclePhase::Exited);
-    assert_eq!(inner.status().state, RunState::Running, "保留不向 dsh 发信号");
+    assert_eq!(
+        inner.status().state,
+        RunState::Running,
+        "保留不向 dsh 发信号"
+    );
     assert_eq!(inner.status().pid, Some(pid));
     assert_eq!(inner.status().url.as_deref(), Some(url.as_str()));
     assert!(pid_alive(pid), "保留后 dsh 仍应存活");
     wait_for_http_ok(&url, DEFAULT_WAIT).expect("保留后原 URL 应继续服务");
-    assert!(events_named(&events, "signal").is_empty(), "保留路径不得发 SIGTERM");
+    assert!(
+        events_named(&events, "signal").is_empty(),
+        "保留路径不得发 SIGTERM"
+    );
     assert!(events_named(&events, "signal-ignored").is_empty());
     let on_disk = json(&record_file(&dir));
     assert_eq!(on_disk["state"], "retained");
     assert_eq!(on_disk["pid"].as_u64(), Some(pid as u64));
     assert_eq!(on_disk["url"].as_str(), Some(url.as_str()));
-    assert_eq!(on_disk["logPath"].as_str(), Some(run.log_path.to_string_lossy().as_ref()));
+    assert_eq!(
+        on_disk["logPath"].as_str(),
+        Some(run.log_path.to_string_lossy().as_ref())
+    );
     assert_no_owned_tmp(&dir);
 
     tokio::time::sleep(Duration::from_millis(180)).await;
@@ -308,7 +341,12 @@ async fn keep_false_stops_dsh_tree_and_never_retains() {
     let child_pid_file = dir.join("child.pid");
     env.set("FAKE_DSH_CHILD", "1");
     env.set("FAKE_DSH_CHILD_PID_FILE", &child_pid_file);
-    let inner = Inner::new(dir.join("config.json"), config_for(free_port(), false), free_port(), None);
+    let inner = Inner::new(
+        dir.join("config.json"),
+        config_for(free_port(), false),
+        free_port(),
+        None,
+    );
     let hook = install_cleanup_hook(&inner);
     let status = inner.start_process().expect("start fake-dsh");
     let pid = status.pid.expect("pid");
@@ -327,10 +365,16 @@ async fn keep_false_stops_dsh_tree_and_never_retains() {
         "fake-dsh 子进程应完成启动"
     );
 
-    assert_eq!(inner.try_admit_exit(ExitSource::Tray), ExitAdmission::Finalizing);
+    assert_eq!(
+        inner.try_admit_exit(ExitSource::Tray),
+        ExitAdmission::Finalizing
+    );
     let report = finish_and_wait_report(&inner).await;
     match &report.outcome {
-        Ok(ExitCompletion::Stopped { pid: stopped_pid, state }) => {
+        Ok(ExitCompletion::Stopped {
+            pid: stopped_pid,
+            state,
+        }) => {
             assert_eq!(*stopped_pid, Some(pid));
             assert_eq!(*state, RunState::Stopped);
         }
@@ -348,7 +392,10 @@ async fn keep_false_stops_dsh_tree_and_never_retains() {
     );
     // Windows 的树终止走 TerminateProcess，不会产生 Node 可观测的 POSIX signal 事件；上面两项存活断言已证明树已真正退出。
     #[cfg(unix)]
-    assert!(events_named(&events, "signal").len() >= 1, "应真实向 dsh 发终止信号");
+    assert!(
+        events_named(&events, "signal").len() >= 1,
+        "应真实向 dsh 发终止信号"
+    );
     cleanup.disarm();
 }
 
@@ -359,7 +406,12 @@ async fn keep_true_starting_dsh_is_stopped_not_retained() {
     let mut env = EnvRestore::default();
     let events = baseline_env(&mut env, &dir);
     env.set("FAKE_DSH_NO_URL", "1");
-    let inner = Inner::new(dir.join("config.json"), config_for(free_port(), true), free_port(), None);
+    let inner = Inner::new(
+        dir.join("config.json"),
+        config_for(free_port(), true),
+        free_port(),
+        None,
+    );
     let hook = install_cleanup_hook(&inner);
     let status = inner.start_process().expect("start fake-dsh");
     let pid = status.pid.expect("pid");
@@ -376,10 +428,16 @@ async fn keep_true_starting_dsh_is_stopped_not_retained() {
         wait_for_event(&events, "ready-suppressed", DEFAULT_WAIT).is_some(),
         "fake-dsh 已监听但未打印 URL"
     );
-    assert_eq!(inner.try_admit_exit(ExitSource::Tray), ExitAdmission::Finalizing);
+    assert_eq!(
+        inner.try_admit_exit(ExitSource::Tray),
+        ExitAdmission::Finalizing
+    );
     let report = finish_and_wait_report(&inner).await;
     match &report.outcome {
-        Ok(ExitCompletion::Stopped { pid: stopped_pid, state }) => {
+        Ok(ExitCompletion::Stopped {
+            pid: stopped_pid,
+            state,
+        }) => {
             assert_eq!(*stopped_pid, Some(pid));
             assert_eq!(*state, RunState::Stopped);
         }
@@ -389,7 +447,10 @@ async fn keep_true_starting_dsh_is_stopped_not_retained() {
     assert_eq!(inner.lifecycle.phase(), LifecyclePhase::Exited);
     assert_eq!(inner.status().state, RunState::Stopped);
     assert!(!record_file(&dir).exists(), "Starting 不写保留记录");
-    assert!(wait_until(DEFAULT_WAIT, || !pid_alive(pid)), "Starting dsh 应被终止");
+    assert!(
+        wait_until(DEFAULT_WAIT, || !pid_alive(pid)),
+        "Starting dsh 应被终止"
+    );
     cleanup.disarm();
 }
 
@@ -399,10 +460,18 @@ async fn keep_true_stopped_dsh_finishes_without_record_or_process() {
     let dir = TestDir::new("exit-flow-stopped");
     let mut env = EnvRestore::default();
     let events = baseline_env(&mut env, &dir);
-    let inner = Inner::new(dir.join("config.json"), config_for(free_port(), true), free_port(), None);
+    let inner = Inner::new(
+        dir.join("config.json"),
+        config_for(free_port(), true),
+        free_port(),
+        None,
+    );
     let hook = install_cleanup_hook(&inner);
     assert_eq!(inner.status().state, RunState::Stopped);
-    assert_eq!(inner.try_admit_exit(ExitSource::Tray), ExitAdmission::Finalizing);
+    assert_eq!(
+        inner.try_admit_exit(ExitSource::Tray),
+        ExitAdmission::Finalizing
+    );
     let report = finish_and_wait_report(&inner).await;
     match &report.outcome {
         Ok(ExitCompletion::Stopped { pid, state }) => {
@@ -425,7 +494,12 @@ async fn keep_true_error_dsh_is_not_retained() {
     let events = baseline_env(&mut env, &dir);
     env.set("FAKE_DSH_EXIT_AFTER_MS", "90");
     env.set("FAKE_DSH_FAIL_CODE", "7");
-    let inner = Inner::new(dir.join("config.json"), config_for(free_port(), true), free_port(), None);
+    let inner = Inner::new(
+        dir.join("config.json"),
+        config_for(free_port(), true),
+        free_port(),
+        None,
+    );
     let hook = install_cleanup_hook(&inner);
     let status = inner.start_process().expect("start fake-dsh");
     let pid = status.pid.expect("pid");
@@ -437,13 +511,22 @@ async fn keep_true_error_dsh_is_not_retained() {
     })
     .expect("fake-dsh 应崩溃进入 Error");
     assert!(errored.url.is_none() || errored.pid.is_none());
-    assert!(wait_until(DEFAULT_WAIT, || !pid_alive(pid)), "崩溃进程应已退出");
+    assert!(
+        wait_until(DEFAULT_WAIT, || !pid_alive(pid)),
+        "崩溃进程应已退出"
+    );
     cleanup.disarm();
 
-    assert_eq!(inner.try_admit_exit(ExitSource::Tray), ExitAdmission::Finalizing);
+    assert_eq!(
+        inner.try_admit_exit(ExitSource::Tray),
+        ExitAdmission::Finalizing
+    );
     let report = finish_and_wait_report(&inner).await;
     match &report.outcome {
-        Ok(ExitCompletion::Stopped { pid: stopped_pid, state }) => {
+        Ok(ExitCompletion::Stopped {
+            pid: stopped_pid,
+            state,
+        }) => {
             assert_eq!(*stopped_pid, None);
             assert_eq!(*state, RunState::Error);
         }
@@ -452,7 +535,10 @@ async fn keep_true_error_dsh_is_not_retained() {
     assert!(hook.load(Ordering::SeqCst));
     assert_eq!(inner.lifecycle.phase(), LifecyclePhase::Exited);
     assert!(!record_file(&dir).exists(), "崩溃 Error 不写保留记录");
-    assert!(events_named(&events, "exit-after").is_empty(), "exit-after 是事件来源字段而非事件名");
+    assert!(
+        events_named(&events, "exit-after").is_empty(),
+        "exit-after 是事件来源字段而非事件名"
+    );
     assert!(!events_named(&events, "exit").is_empty());
 }
 
@@ -463,7 +549,12 @@ async fn retain_record_failure_aborts_without_signal_then_retry_succeeds() {
     let mut env = EnvRestore::default();
     let events = baseline_env(&mut env, &dir);
     let config_path = dir.join("config.json");
-    let inner = Inner::new(config_path.clone(), config_for(free_port(), true), free_port(), None);
+    let inner = Inner::new(
+        config_path.clone(),
+        config_for(free_port(), true),
+        free_port(),
+        None,
+    );
     let hook = install_cleanup_hook(&inner);
     let status = inner.start_process().expect("start fake-dsh");
     let pid = status.pid.expect("pid");
@@ -497,8 +588,15 @@ async fn retain_record_failure_aborts_without_signal_then_retry_succeeds() {
         other => panic!("保留记录写失败应中止退出，report={report:?}, other={other:?}"),
     };
     assert!(error.contains("保留"), "错误应说明保留失败: {error}");
-    assert_eq!(inner.lifecycle.phase(), LifecyclePhase::Normal, "中止退出应恢复 Normal");
-    assert!(!hook.load(Ordering::SeqCst), "中止退出不得执行宿主清理/隐藏窗口");
+    assert_eq!(
+        inner.lifecycle.phase(),
+        LifecyclePhase::Normal,
+        "中止退出应恢复 Normal"
+    );
+    assert!(
+        !hook.load(Ordering::SeqCst),
+        "中止退出不得执行宿主清理/隐藏窗口"
+    );
     assert!(!inner.mark_exited(), "中止后不应能标记 Exited");
     assert_eq!(inner.lifecycle.phase(), LifecyclePhase::Normal);
     assert!(
@@ -511,7 +609,10 @@ async fn retain_record_failure_aborts_without_signal_then_retry_succeeds() {
     assert_eq!(after_fail.url.as_deref(), Some(url.as_str()));
     assert!(pid_alive(pid), "写记录失败不得杀 dsh");
     wait_for_http_ok(&url, WAIT_HTTP).expect("中止退出后原 URL 应继续服务");
-    assert!(events_named(&events, "signal").is_empty(), "写失败分支不得发 SIGTERM");
+    assert!(
+        events_named(&events, "signal").is_empty(),
+        "写失败分支不得发 SIGTERM"
+    );
     assert!(events_named(&events, "signal-ignored").is_empty());
     assert!(fs::metadata(&target).unwrap().is_dir(), "阻塞目录保持不动");
     assert_no_owned_tmp(&dir);
@@ -521,10 +622,16 @@ async fn retain_record_failure_aborts_without_signal_then_retry_succeeds() {
     drop(operation);
     fs::remove_dir(&target).expect("移除阻塞目录");
     assert_eq!(inner.lifecycle.registry().len(), 0, "drop 后操作应已注销");
-    assert_eq!(inner.try_admit_exit(ExitSource::Tray), ExitAdmission::Finalizing);
+    assert_eq!(
+        inner.try_admit_exit(ExitSource::Tray),
+        ExitAdmission::Finalizing
+    );
     let retry = finish_and_wait_report(&inner).await;
     match &retry.outcome {
-        Ok(ExitCompletion::Retained { record, record_path }) => {
+        Ok(ExitCompletion::Retained {
+            record,
+            record_path,
+        }) => {
             assert_eq!(record.pid, pid);
             assert_eq!(record.url, url);
             assert_eq!(record_path, &record_file(&dir));
@@ -552,14 +659,22 @@ async fn stop_timeout_aborts_exit_and_keeps_truthful_live_state() {
     let events = baseline_env(&mut env, &dir);
     env.set("FAKE_DSH_IGNORE_SIGNALS", "1");
     env.set("FAKE_DSH_READY_DELAY_MS", "10");
-    let inner = Inner::new(dir.join("config.json"), config_for(free_port(), false), free_port(), None);
+    let inner = Inner::new(
+        dir.join("config.json"),
+        config_for(free_port(), false),
+        free_port(),
+        None,
+    );
     let hook = install_cleanup_hook(&inner);
     let status = inner.start_process().expect("start fake-dsh");
     let pid = status.pid.expect("pid");
     let mut cleanup = GroupCleanup::new(pid);
     let (pid, url, _run) = wait_running(&inner);
 
-    assert_eq!(inner.try_admit_exit(ExitSource::Tray), ExitAdmission::Finalizing);
+    assert_eq!(
+        inner.try_admit_exit(ExitSource::Tray),
+        ExitAdmission::Finalizing
+    );
     let started = Instant::now();
     let report = finish_and_wait_report(&inner).await;
     let elapsed = started.elapsed();
@@ -567,19 +682,40 @@ async fn stop_timeout_aborts_exit_and_keeps_truthful_live_state() {
         Err(error) => error.clone(),
         other => panic!("dsh 忽略 SIGTERM 时收尾应超时中止，report={report:?}, other={other:?}"),
     };
-    assert!(error.contains("停止 dsh 超时"), "超时错误应如实说明: {error}");
+    assert!(
+        error.contains("停止 dsh 超时"),
+        "超时错误应如实说明: {error}"
+    );
     assert!(
         elapsed >= Duration::from_millis(4700),
         "应走真实 5s 等待上限，而不是提前假报停止；elapsed={elapsed:?}"
     );
-    assert_eq!(inner.lifecycle.phase(), LifecyclePhase::Normal, "超时应中止退出恢复 Normal");
-    assert!(!hook.load(Ordering::SeqCst), "中止退出不得隐藏窗口/走宿主清理");
-    let state = inner.status();
-    assert_eq!(state.state, RunState::Error, "超时状态应如实标为 Error: {state:?}");
-    assert_eq!(state.pid, Some(pid), "仍存活时不得清空 PID");
-    assert_eq!(state.url.as_deref(), Some(url.as_str()), "仍存活时不得清空 URL");
+    assert_eq!(
+        inner.lifecycle.phase(),
+        LifecyclePhase::Normal,
+        "超时应中止退出恢复 Normal"
+    );
     assert!(
-        state.error.as_deref().is_some_and(|e| e.contains("停止 dsh 超时")),
+        !hook.load(Ordering::SeqCst),
+        "中止退出不得隐藏窗口/走宿主清理"
+    );
+    let state = inner.status();
+    assert_eq!(
+        state.state,
+        RunState::Error,
+        "超时状态应如实标为 Error: {state:?}"
+    );
+    assert_eq!(state.pid, Some(pid), "仍存活时不得清空 PID");
+    assert_eq!(
+        state.url.as_deref(),
+        Some(url.as_str()),
+        "仍存活时不得清空 URL"
+    );
+    assert!(
+        state
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("停止 dsh 超时")),
         "status.error 应包含超时原因: {state:?}"
     );
     assert!(pid_alive(pid), "忽略 SIGTERM 的 dsh 仍应真实存活");
@@ -612,7 +748,12 @@ async fn confirmed_exit_cancels_pending_operation_and_kills_its_tree_but_retains
     let op_grandchild_file = dir.join("op-grandchild.pid");
     env.set("OP_CHILD_PID_FILE", &op_child_file);
     env.set("OP_GRANDCHILD_PID_FILE", &op_grandchild_file);
-    let inner = Inner::new(dir.join("config.json"), config_for(free_port(), true), free_port(), None);
+    let inner = Inner::new(
+        dir.join("config.json"),
+        config_for(free_port(), true),
+        free_port(),
+        None,
+    );
     let hook = install_cleanup_hook(&inner);
     let status = inner.start_process().expect("start fake-dsh");
     let dsh_pid = status.pid.expect("pid");
@@ -620,7 +761,10 @@ async fn confirmed_exit_cancels_pending_operation_and_kills_its_tree_but_retains
     let (dsh_pid, url, _run) = wait_running(&inner);
 
     let operation = inner
-        .begin_operation(NewOperation::plugin_write("CB-15 长操作", "启动独立子进程树并等待"))
+        .begin_operation(NewOperation::plugin_write(
+            "CB-15 长操作",
+            "启动独立子进程树并等待",
+        ))
         .expect("register operation");
     let task_scope = Arc::clone(operation.scope());
     let runner_scope = Arc::clone(operation.scope());
@@ -654,7 +798,10 @@ async fn confirmed_exit_cancels_pending_operation_and_kills_its_tree_but_retains
     .expect("operation grandchild pid file");
     assert_ne!(child_pid, dsh_pid);
     assert_ne!(grandchild_pid, child_pid);
-    assert!(pid_alive(child_pid) && pid_alive(grandchild_pid), "操作子进程树应真实存活");
+    assert!(
+        pid_alive(child_pid) && pid_alive(grandchild_pid),
+        "操作子进程树应真实存活"
+    );
     assert_eq!(inner.lifecycle.registry().len(), 1, "活动操作应已登记");
 
     let guard_id = match inner.try_admit_exit(ExitSource::Tray) {
@@ -666,7 +813,11 @@ async fn confirmed_exit_cancels_pending_operation_and_kills_its_tree_but_retains
     };
     assert_eq!(inner.lifecycle.phase(), LifecyclePhase::GuardPending);
     assert!(
-        inner.lifecycle.snapshot().exit_guard.is_some_and(|g| g.id == guard_id),
+        inner
+            .lifecycle
+            .snapshot()
+            .exit_guard
+            .is_some_and(|g| g.id == guard_id),
         "守卫视图应展示当前 guard id"
     );
     inner.confirm_guard(&guard_id).expect("确认守卫");
@@ -712,7 +863,10 @@ async fn confirmed_exit_cancels_pending_operation_and_kills_its_tree_but_retains
     assert!(pid_alive(dsh_pid), "操作清理不得误杀保留 dsh");
     wait_for_http_ok(&url, WAIT_HTTP).expect("保留 dsh 应继续服务");
     assert!(record_file(&dir).is_file());
-    assert!(events_named(&events, "signal").is_empty(), "保留分支不向 dsh 发 SIGTERM");
+    assert!(
+        events_named(&events, "signal").is_empty(),
+        "保留分支不向 dsh 发 SIGTERM"
+    );
     assert!(events_named(&events, "signal-ignored").is_empty());
 
     stop_and_confirm_dead(&inner, &mut dsh_cleanup, dsh_pid).await;
@@ -729,7 +883,12 @@ async fn http_stop_keeps_launcher_alive_never_exits_or_retains_and_clears_owned_
     let api_port = listener.local_addr().unwrap().port();
     listener.set_nonblocking(true).unwrap();
     let listener = tokio::net::TcpListener::from_std(listener).expect("tokio API listener");
-    let inner = Inner::new(config_path.clone(), config_for(free_port(), true), api_port, None);
+    let inner = Inner::new(
+        config_path.clone(),
+        config_for(free_port(), true),
+        api_port,
+        None,
+    );
     let hook = install_cleanup_hook(&inner);
     let app = api::build_router(Arc::clone(&inner));
     tokio::spawn(async move {
@@ -746,12 +905,22 @@ async fn http_stop_keeps_launcher_alive_never_exits_or_retains_and_clears_owned_
     assert_eq!(status, 200, "POST /api/stop 成功: {stop1}");
     assert_eq!(stop1["state"], "stopped", "在线 stop 返回 Stopped: {stop1}");
     assert!(stop1["pid"].is_null(), "在线 stop 清掉 pid: {stop1}");
-    assert!(wait_until(DEFAULT_WAIT, || !pid_alive(pid1)), "stop 后首次 dsh 应退出");
+    assert!(
+        wait_until(DEFAULT_WAIT, || !pid_alive(pid1)),
+        "stop 后首次 dsh 应退出"
+    );
     first_cleanup.disarm();
-    assert_eq!(inner.lifecycle.phase(), LifecyclePhase::Normal, "stop 不得进入退出收尾");
+    assert_eq!(
+        inner.lifecycle.phase(),
+        LifecyclePhase::Normal,
+        "stop 不得进入退出收尾"
+    );
     assert!(inner.exit_report().is_none(), "stop 不得创建退出收尾报告");
     assert!(!hook.load(Ordering::SeqCst), "stop 不得隐藏窗口走宿主清理");
-    assert!(!record_file(&dir).exists(), "keep=true 时在线 stop 也不得写保留记录");
+    assert!(
+        !record_file(&dir).exists(),
+        "keep=true 时在线 stop 也不得写保留记录"
+    );
 
     // 启动器仍然活着，可以再次 start 到新运行对象。
     let (status, start2) = api_request(api_port, "POST", "/api/start").await;
@@ -779,11 +948,21 @@ async fn http_stop_keeps_launcher_alive_never_exits_or_retains_and_clears_owned_
     assert_eq!(status, 200, "restart 后 POST /api/stop 成功: {stop2}");
     assert_eq!(stop2["state"], "stopped", "在线 stop 返回 Stopped: {stop2}");
     assert!(stop2["pid"].is_null());
-    assert!(wait_until(DEFAULT_WAIT, || !pid_alive(pid2)), "第二次 dsh 应退出");
+    assert!(
+        wait_until(DEFAULT_WAIT, || !pid_alive(pid2)),
+        "第二次 dsh 应退出"
+    );
     second_cleanup.disarm();
-    assert!(!record_file(&dir).exists(), "在线 stop 应删除属于当前受管进程的旧保留记录");
+    assert!(
+        !record_file(&dir).exists(),
+        "在线 stop 应删除属于当前受管进程的旧保留记录"
+    );
     assert_no_owned_tmp(&dir);
-    assert_eq!(inner.lifecycle.phase(), LifecyclePhase::Normal, "stop 操作永不退出/进入 Finalizing");
+    assert_eq!(
+        inner.lifecycle.phase(),
+        LifecyclePhase::Normal,
+        "stop 操作永不退出/进入 Finalizing"
+    );
     assert!(inner.exit_report().is_none(), "stop 不得触发退出收尾");
     assert!(!hook.load(Ordering::SeqCst), "stop 不得隐藏窗口");
     let final_status = inner.status();

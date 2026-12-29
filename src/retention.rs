@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -60,9 +60,15 @@ impl ProcessIdentity {
     /// 三个字段均实际存在时才可用于身份判定。
     pub fn is_complete(&self) -> bool {
         !self.platform.is_empty()
-            && !self.platform.chars().any(|c| c.is_whitespace() || c.is_control())
+            && !self
+                .platform
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control())
             && !self.start_token.is_empty()
-            && !self.start_token.chars().any(|c| c.is_whitespace() || c.is_control())
+            && !self
+                .start_token
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control())
             && !self.executable.is_empty()
             && !self.executable.chars().any(|c| c.is_control())
     }
@@ -199,9 +205,7 @@ impl RetainedRecord {
             ("startedAt", self.started_at.as_str()),
             ("retainedAt", self.retained_at.as_str()),
         ] {
-            if value.is_empty()
-                || value.chars().any(|c| c.is_whitespace() || c.is_control())
-            {
+            if value.is_empty() || value.chars().any(|c| c.is_whitespace() || c.is_control()) {
                 return Err(format!("保留记录缺少合法的 {name}"));
             }
         }
@@ -212,20 +216,21 @@ impl RetainedRecord {
             RecordPurpose::LegacyRetained => {
                 if self.transaction_id.is_some() || self.target_version.is_some() {
                     return Err(
-                        "legacy-retained 保留记录不得携带 transactionId/targetVersion"
-                            .to_string(),
+                        "legacy-retained 保留记录不得携带 transactionId/targetVersion".to_string(),
                     );
                 }
             }
             RecordPurpose::Update => {
-                let transaction_id = self.transaction_id.as_deref().ok_or_else(|| {
-                    "update 保留交接记录缺少 transactionId".to_string()
-                })?;
+                let transaction_id = self
+                    .transaction_id
+                    .as_deref()
+                    .ok_or_else(|| "update 保留交接记录缺少 transactionId".to_string())?;
                 crate::update::transaction::validate_transaction_id(transaction_id)
                     .map_err(|err| format!("update 保留交接记录 transactionId 无效：{err}"))?;
-                let target_version = self.target_version.as_deref().ok_or_else(|| {
-                    "update 保留交接记录缺少 targetVersion".to_string()
-                })?;
+                let target_version = self
+                    .target_version
+                    .as_deref()
+                    .ok_or_else(|| "update 保留交接记录缺少 targetVersion".to_string())?;
                 validate_target_version(target_version)?;
             }
         }
@@ -251,10 +256,7 @@ fn validate_target_version(value: &str) -> Result<(), String> {
     if value.is_empty() || value.len() > 256 {
         return Err("update 保留交接记录 targetVersion 长度必须为 1..=256".to_string());
     }
-    if value
-        .chars()
-        .any(|c| c.is_whitespace() || c.is_control())
-    {
+    if value.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err("update 保留交接记录 targetVersion 不能包含空白或控制字符".to_string());
     }
     Ok(())
@@ -266,10 +268,7 @@ fn is_http_url(value: &str) -> bool {
         .or_else(|| value.strip_prefix("https://"));
     match rest {
         Some(rest) => {
-            !rest.is_empty()
-                && !rest
-                    .chars()
-                    .any(|c| c.is_whitespace() || c.is_control())
+            !rest.is_empty() && !rest.chars().any(|c| c.is_whitespace() || c.is_control())
         }
         None => false,
     }
@@ -363,7 +362,7 @@ mod platform {
     use super::{ProcessIdentity, ProcessObserveError};
     use core::ffi::{c_int, c_void};
     use std::io;
-    use std::mem::{size_of, MaybeUninit};
+    use std::mem::{MaybeUninit, size_of};
 
     // 与 SDK <sys/proc_info.h> struct proc_bsdinfo 完全对应（136 字节）。
     #[repr(C)]
@@ -472,10 +471,7 @@ mod platform {
 
         Ok(ProcessIdentity {
             platform: "macos".to_string(),
-            start_token: format!(
-                "{}.{:06}",
-                info.pbi_start_tvsec, info.pbi_start_tvusec
-            ),
+            start_token: format!("{}.{:06}", info.pbi_start_tvsec, info.pbi_start_tvusec),
             executable,
         })
     }
@@ -484,14 +480,13 @@ mod platform {
 #[cfg(windows)]
 mod platform {
     use super::{ProcessIdentity, ProcessObserveError};
-    use core::ffi::c_void;
-    use std::io;
+
     use windows_sys::Win32::Foundation::{
-        CloseHandle, GetLastError, ERROR_INVALID_PARAMETER, FILETIME,
+        CloseHandle, ERROR_INVALID_PARAMETER, FILETIME, GetLastError,
     };
     use windows_sys::Win32::System::Threading::{
-        GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject,
-        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+        QueryFullProcessImageNameW, WaitForSingleObject,
     };
 
     fn classify_os_error(code: u32) -> ProcessObserveError {
@@ -506,7 +501,11 @@ mod platform {
         // SAFETY: 只读查询进程，句柄在每条返回路径关闭。
         unsafe {
             // WaitForSingleObject 还需要 PROCESS_SYNCHRONIZE 权限。
-            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, pid);
+            let handle = OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                0,
+                pid,
+            );
             if handle.is_null() {
                 return Err(classify_os_error(GetLastError()));
             }
@@ -549,13 +548,7 @@ mod platform {
 
             let mut path_buf = vec![0u16; 32768];
             let mut path_len = path_buf.len() as u32;
-            if QueryFullProcessImageNameW(
-                handle,
-                0,
-                path_buf.as_mut_ptr(),
-                &mut path_len,
-            ) == 0
-            {
+            if QueryFullProcessImageNameW(handle, 0, path_buf.as_mut_ptr(), &mut path_len) == 0 {
                 let code = GetLastError();
                 CloseHandle(handle);
                 return Err(classify_os_error(code));
@@ -569,8 +562,7 @@ mod platform {
                     "QueryFullProcessImageNameW 返回空路径".to_string(),
                 ));
             }
-            let filetime =
-                ((creation.dwHighDateTime as u64) << 32) | creation.dwLowDateTime as u64;
+            let filetime = ((creation.dwHighDateTime as u64) << 32) | creation.dwLowDateTime as u64;
             if filetime == 0 {
                 return Err(ProcessObserveError::Inaccessible(
                     "GetProcessTimes 返回空创建时间".to_string(),
@@ -732,10 +724,7 @@ fn lock_io() -> std::sync::MutexGuard<'static, ()> {
 }
 
 fn temp_record_path(config_path: &Path) -> PathBuf {
-    config_dir(config_path).join(format!(
-        "{RECORD_FILE_NAME}.{}.tmp",
-        std::process::id()
-    ))
+    config_dir(config_path).join(format!("{RECORD_FILE_NAME}.{}.tmp", std::process::id()))
 }
 
 fn sync_dir(dir: &Path) -> io::Result<()> {
@@ -768,8 +757,8 @@ pub fn save_record(config_path: &Path, record: &RetainedRecord) -> Result<PathBu
         .map_err(|err| format!("创建配置目录 {} 失败：{err}", parent.display()))?;
 
     let tmp = temp_record_path(config_path);
-    let mut text = serde_json::to_string_pretty(record)
-        .map_err(|err| format!("序列化保留记录失败：{err}"))?;
+    let mut text =
+        serde_json::to_string_pretty(record).map_err(|err| format!("序列化保留记录失败：{err}"))?;
     text.push('\n');
 
     let write_result = (|| -> Result<(), String> {
@@ -794,12 +783,8 @@ pub fn save_record(config_path: &Path, record: &RetainedRecord) -> Result<PathBu
         file.sync_all()
             .map_err(|err| format!("同步临时保留记录失败：{err}"))?;
         drop(file);
-        fs::rename(&tmp, &destination).map_err(|err| {
-            format!(
-                "原子替换保留记录 {} 失败：{err}",
-                destination.display()
-            )
-        })?;
+        fs::rename(&tmp, &destination)
+            .map_err(|err| format!("原子替换保留记录 {} 失败：{err}", destination.display()))?;
         if let Err(err) = sync_dir(&parent) {
             // 目录项尚未确认落盘：撤回刚 rename 的新记录，避免重启后被误当已提交候选。
             remove_file_best_effort(&destination);
@@ -839,10 +824,7 @@ pub fn delete_record(config_path: &Path) -> Result<(), String> {
 /// 删除一条已校验记录的预期运行日志和保留记录（用于清理失效候选）。
 ///
 /// 先重新校验记录与当前配置目录的绑定，绝不删除 logPath 指向的任意路径。
-pub fn delete_record_and_log(
-    config_path: &Path,
-    record: &RetainedRecord,
-) -> Result<(), String> {
+pub fn delete_record_and_log(config_path: &Path, record: &RetainedRecord) -> Result<(), String> {
     record.validate_for_config(config_path)?;
     let _guard = lock_io();
     let log_path = PathBuf::from(&record.log_path);
@@ -850,10 +832,7 @@ pub fn delete_record_and_log(
         Ok(()) => {}
         Err(err) if err.kind() == io::ErrorKind::NotFound => {}
         Err(err) => {
-            return Err(format!(
-                "删除运行日志 {} 失败：{err}",
-                log_path.display()
-            ));
+            return Err(format!("删除运行日志 {} 失败：{err}", log_path.display()));
         }
     }
     delete_record_unlocked(config_path)
@@ -927,7 +906,10 @@ pub fn cleanup_stale_tmp(config_path: &Path) -> Result<Vec<PathBuf>, String> {
             Err(err) if err.kind() == io::ErrorKind::NotFound => {}
             Err(err) => {
                 if first_error.is_none() {
-                    first_error = Some(format!("删除残留临时文件 {} 失败：{err}", entry.path().display()));
+                    first_error = Some(format!(
+                        "删除残留临时文件 {} 失败：{err}",
+                        entry.path().display()
+                    ));
                 }
             }
         }
@@ -1067,14 +1049,32 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(value["version"].as_u64(), Some(1));
         assert_eq!(value["state"].as_str(), Some("retained"));
-        assert_eq!(value["runId"].as_str(), Some("0123456789abcdef0123456789abcdef"));
+        assert_eq!(
+            value["runId"].as_str(),
+            Some("0123456789abcdef0123456789abcdef")
+        );
         assert_eq!(value["pid"].as_u64(), Some(4242));
-        assert_eq!(value["url"].as_str(), Some("https://127.0.0.1:43127/?token=abc"));
+        assert_eq!(
+            value["url"].as_str(),
+            Some("https://127.0.0.1:43127/?token=abc")
+        );
         assert_eq!(value["startedAt"].as_str(), Some("2026-12-24T09:00:00Z"));
-        assert_eq!(value["retainedAt"].as_str(), Some(record.retained_at.as_str()));
-        assert_eq!(value["identity"]["platform"].as_str(), Some(current_platform()));
-        assert_eq!(value["identity"]["startToken"].as_str(), Some("1700000000.123456"));
-        assert_eq!(value["identity"]["executable"].as_str(), Some("/opt/dsh/bin/dsh"));
+        assert_eq!(
+            value["retainedAt"].as_str(),
+            Some(record.retained_at.as_str())
+        );
+        assert_eq!(
+            value["identity"]["platform"].as_str(),
+            Some(current_platform())
+        );
+        assert_eq!(
+            value["identity"]["startToken"].as_str(),
+            Some("1700000000.123456")
+        );
+        assert_eq!(
+            value["identity"]["executable"].as_str(),
+            Some("/opt/dsh/bin/dsh")
+        );
         let expected_log = crate::runlog::log_path(&config, &record.run_id).unwrap();
         assert_eq!(
             value["logPath"].as_str(),
@@ -1178,7 +1178,11 @@ mod tests {
                 "{label}: {candidate:?}"
             );
             assert!(load_record(&config).is_err(), "{label}");
-            assert_eq!(observer.seen_pid.get(), 0, "{label}: must not probe OS for invalid record");
+            assert_eq!(
+                observer.seen_pid.get(),
+                0,
+                "{label}: must not probe OS for invalid record"
+            );
         }
 
         let mut missing_field = valid_value.clone();
@@ -1203,7 +1207,8 @@ mod tests {
         let mut url_with_space = valid_value.clone();
         url_with_space["url"] = serde_json::json!("http://127.0.0.1:43127/a b");
         let mut rewritten_log_path = valid_value.clone();
-        rewritten_log_path["logPath"] = serde_json::json!("runs/0123456789abcdef0123456789abcdef.log");
+        rewritten_log_path["logPath"] =
+            serde_json::json!("runs/0123456789abcdef0123456789abcdef.log");
         let mut foreign_log_path = valid_value.clone();
         foreign_log_path["logPath"] = serde_json::json!("/tmp/foreign.log");
         let mut empty_started_at = valid_value.clone();
@@ -1238,10 +1243,16 @@ mod tests {
         let other_temp = TempDir::new("invalid-other");
         let other_config = other_temp.config();
         let other_record = sample_record(&other_config, 4242);
-        write_raw_record(&other_config, &serde_json::to_string(&other_record).unwrap());
+        write_raw_record(
+            &other_config,
+            &serde_json::to_string(&other_record).unwrap(),
+        );
         let observer = FakeObserver::new(Ok(sample_identity()));
         let candidate = inspect_retained(&config, &observer);
-        assert!(matches!(candidate, RetainedCandidate::Invalid { .. }), "{candidate:?}");
+        assert!(
+            matches!(candidate, RetainedCandidate::Invalid { .. }),
+            "{candidate:?}"
+        );
         assert_eq!(observer.seen_pid.get(), 0);
     }
 
@@ -1255,7 +1266,10 @@ mod tests {
 
         let observer = FakeObserver::new(Ok(recorded_identity.clone()));
         match inspect_retained(&config, &observer) {
-            RetainedCandidate::Matched { record: got, observed } => {
+            RetainedCandidate::Matched {
+                record: got,
+                observed,
+            } => {
                 assert_eq!(got, record);
                 assert_eq!(observed, recorded_identity);
             }
@@ -1268,7 +1282,11 @@ mod tests {
             identity(current_platform(), "1700000000.123457", "/opt/dsh/bin/dsh"),
             identity(current_platform(), "1700000099.123456", "/opt/dsh/bin/dsh"),
             identity(current_platform(), "1700000000.123456", "/opt/other/dsh"),
-            identity(current_platform(), "1700000000.123456", "/opt/dsh/bin/dsh-2"),
+            identity(
+                current_platform(),
+                "1700000000.123456",
+                "/opt/dsh/bin/dsh-2",
+            ),
             identity("another-platform", "1700000000.123456", "/opt/dsh/bin/dsh"),
             ProcessIdentity {
                 platform: current_platform().to_string(),
@@ -1279,16 +1297,21 @@ mod tests {
         for observed in variants {
             let observer = FakeObserver::new(Ok(observed.clone()));
             match inspect_retained(&config, &observer) {
-                RetainedCandidate::Mismatched { record: got, observed: got_observed } => {
+                RetainedCandidate::Mismatched {
+                    record: got,
+                    observed: got_observed,
+                } => {
                     assert_eq!(got, record);
                     assert_eq!(got_observed, observed);
                 }
                 other => panic!("expected Mismatched for {observed:?}, got {other:?}"),
             }
             assert_eq!(observer.seen_pid.get(), 4242);
-            assert!(inspect_retained(&config, &FakeObserver::new(Ok(observed)))
-                .matched_record()
-                .is_none());
+            assert!(
+                inspect_retained(&config, &FakeObserver::new(Ok(observed)))
+                    .matched_record()
+                    .is_none()
+            );
         }
 
         let dead_observer = FakeObserver::dead();
@@ -1300,17 +1323,28 @@ mod tests {
 
         let inaccessible = FakeObserver::new(Err(Inaccessible("EPERM".to_string())));
         match inspect_retained(&config, &inaccessible) {
-            RetainedCandidate::Unverifiable { record: got, reason } => {
+            RetainedCandidate::Unverifiable {
+                record: got,
+                reason,
+            } => {
                 assert_eq!(got, record);
                 assert_eq!(reason, "EPERM");
             }
             other => panic!("expected Unverifiable, got {other:?}"),
         }
         assert_eq!(inaccessible.seen_pid.get(), 4242);
-        assert!(inspect_retained(&config, &inaccessible).matched_record().is_none());
+        assert!(
+            inspect_retained(&config, &inaccessible)
+                .matched_record()
+                .is_none()
+        );
 
         // 即使注入的观察器返回了与记录一致的别平台身份，也不得在当前平台匹配。
-        let foreign_platform = if current_platform() == "windows" { "macos" } else { "windows" };
+        let foreign_platform = if current_platform() == "windows" {
+            "macos"
+        } else {
+            "windows"
+        };
         let foreign_identity = identity(foreign_platform, "1700000000.123456", "/opt/dsh/bin/dsh");
         let mut foreign_record = record.clone();
         foreign_record.identity = foreign_identity.clone();
@@ -1329,7 +1363,10 @@ mod tests {
         let config = temp.config();
         assert!(load_record(&config).unwrap().is_none());
         let observer = FakeObserver::dead();
-        assert_eq!(inspect_retained(&config, &observer), RetainedCandidate::Absent);
+        assert_eq!(
+            inspect_retained(&config, &observer),
+            RetainedCandidate::Absent
+        );
         assert_eq!(observer.seen_pid.get(), 0);
         delete_record(&config).unwrap();
         assert!(cleanup_stale_tmp(&config).unwrap().is_empty());
@@ -1377,7 +1414,10 @@ mod tests {
         assert_eq!(SystemObserver.observe(pid).unwrap(), observed);
         #[cfg(target_os = "macos")]
         {
-            assert!(Path::new(&observed.executable).is_absolute(), "{observed:?}");
+            assert!(
+                Path::new(&observed.executable).is_absolute(),
+                "{observed:?}"
+            );
             let (seconds, micros) = observed
                 .start_token
                 .split_once('.')
@@ -1386,7 +1426,10 @@ mod tests {
             let micros: u64 = micros.parse().unwrap();
             assert!(micros < 1_000_000);
             let now = timefmt::now_unix();
-            assert!(seconds <= now + 60, "start time {seconds} is in the future (now {now})");
+            assert!(
+                seconds <= now + 60,
+                "start time {seconds} is in the future (now {now})"
+            );
             assert!(
                 seconds.saturating_add(7 * 86_400) >= now,
                 "start time {seconds} implausibly old (now {now})"
@@ -1398,7 +1441,10 @@ mod tests {
         let record = record_with_identity(&config, pid, observed.clone());
         save_record(&config, &record).unwrap();
         match inspect_retained_system(&config) {
-            RetainedCandidate::Matched { record: got, observed: got_observed } => {
+            RetainedCandidate::Matched {
+                record: got,
+                observed: got_observed,
+            } => {
                 assert_eq!(got, record);
                 assert_eq!(got_observed, observed);
             }
@@ -1436,7 +1482,10 @@ mod tests {
             );
             let dead_record = record_with_identity(&config, child_pid, live_identity);
             save_record(&config, &dead_record).unwrap();
-            assert!(matches!(inspect_retained_system(&config), RetainedCandidate::Dead { .. }));
+            assert!(matches!(
+                inspect_retained_system(&config),
+                RetainedCandidate::Dead { .. }
+            ));
         }
     }
 

@@ -89,7 +89,13 @@ fn validate_timestamp_utc(value: &str, field: &str) -> Result<(), String> {
     let max_day = match month {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         4 | 6 | 9 | 11 => 30,
-        2 => if leap { 29 } else { 28 },
+        2 => {
+            if leap {
+                29
+            } else {
+                28
+            }
+        }
         _ => 0,
     };
     if year == 0 || day == 0 || day > max_day || hour > 23 || minute > 59 || second > 59 {
@@ -142,13 +148,17 @@ fn sync_dir(dir: &Path) -> io::Result<()> {
 }
 
 fn read_bounded(path: &Path, limit: u64, label: &str) -> Result<Vec<u8>, String> {
-    let file = File::open(path).map_err(|err| format!("读取{label} {} 失败：{err}", path.display()))?;
+    let file =
+        File::open(path).map_err(|err| format!("读取{label} {} 失败：{err}", path.display()))?;
     let mut bytes = Vec::new();
     file.take(limit + 1)
         .read_to_end(&mut bytes)
         .map_err(|err| format!("读取{label} {} 失败：{err}", path.display()))?;
     if bytes.len() as u64 > limit {
-        return Err(format!("{label} {} 超过大小上限 {limit} 字节", path.display()));
+        return Err(format!(
+            "{label} {} 超过大小上限 {limit} 字节",
+            path.display()
+        ));
     }
     Ok(bytes)
 }
@@ -175,7 +185,10 @@ pub fn save_update_restart_marker(
     let mut created = None;
     for _ in 0..16 {
         let nonce = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let temp = parent.join(format!(".restart-marker-{}-{nonce}.tmp", std::process::id()));
+        let temp = parent.join(format!(
+            ".restart-marker-{}-{nonce}.tmp",
+            std::process::id()
+        ));
         let mut options = OpenOptions::new();
         options.read(true).write(true).create_new(true);
         #[cfg(unix)]
@@ -198,7 +211,9 @@ pub fn save_update_restart_marker(
     let (temp, mut file) = created.ok_or_else(|| {
         format!(
             "无法创建唯一的更新重启标记临时文件：{}",
-            last_error.map(|e| e.to_string()).unwrap_or_else(|| "重试耗尽".to_string())
+            last_error
+                .map(|e| e.to_string())
+                .unwrap_or_else(|| "重试耗尽".to_string())
         )
     })?;
     let write_result = (|| -> Result<(), String> {
@@ -207,11 +222,13 @@ pub fn save_update_restart_marker(
         file.sync_all()
             .map_err(|err| format!("同步更新重启标记临时文件失败：{err}"))?;
         drop(file);
-        fs::rename(&temp, &destination).map_err(|err| {
-            format!("原子替换更新重启标记 {} 失败：{err}", destination.display())
-        })?;
+        fs::rename(&temp, &destination)
+            .map_err(|err| format!("原子替换更新重启标记 {} 失败：{err}", destination.display()))?;
         sync_dir(parent).map_err(|err| {
-            format!("更新重启标记已替换但同步父目录 {} 失败：{err}", parent.display())
+            format!(
+                "更新重启标记已替换但同步父目录 {} 失败：{err}",
+                parent.display()
+            )
         })?;
         Ok(())
     })();
@@ -240,15 +257,20 @@ pub fn load_update_restart_marker(
         .map_err(|_| format!("更新重启标记 {} 不是合法 UTF-8", path.display()))?;
     let value: serde_json::Value = serde_json::from_str(text)
         .map_err(|err| format!("更新重启标记 {} 解析失败：{err}", path.display()))?;
-    let object = value.as_object().ok_or_else(|| "更新重启标记必须是 JSON 对象".to_string())?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| "更新重启标记必须是 JSON 对象".to_string())?;
     // deny_unknown_fields 还会在反序列化时拒绝额外字段；这里先保证缺字段/未知键都明确拒绝。
     for key in object.keys() {
-        if !matches!(key.as_str(), "schemaVersion" | "transactionId" | "targetVersion" | "createdAt") {
+        if !matches!(
+            key.as_str(),
+            "schemaVersion" | "transactionId" | "targetVersion" | "createdAt"
+        ) {
             return Err(format!("更新重启标记包含未知字段 {key:?}"));
         }
     }
-    let marker: UpdateRestartMarker = serde_json::from_value(value)
-        .map_err(|err| format!("更新重启标记字段无效：{err}"))?;
+    let marker: UpdateRestartMarker =
+        serde_json::from_value(value).map_err(|err| format!("更新重启标记字段无效：{err}"))?;
     marker.validate()?;
     Ok(Some(marker))
 }
@@ -260,7 +282,10 @@ pub fn clear_update_restart_marker(config_path: &Path) -> Result<bool, String> {
         Ok(()) => {
             if let Some(parent) = path.parent() {
                 sync_dir(parent).map_err(|err| {
-                    format!("更新重启标记已移除但同步父目录 {} 失败：{err}", parent.display())
+                    format!(
+                        "更新重启标记已移除但同步父目录 {} 失败：{err}",
+                        parent.display()
+                    )
                 })?;
             }
             Ok(true)
@@ -287,7 +312,10 @@ pub struct LauncherLeaseRecord {
 impl LauncherLeaseRecord {
     pub fn validate(&self) -> Result<(), String> {
         if self.schema_version != LAUNCHER_LEASE_SCHEMA_VERSION {
-            return Err(format!("不支持的启动器租约 schemaVersion {}", self.schema_version));
+            return Err(format!(
+                "不支持的启动器租约 schemaVersion {}",
+                self.schema_version
+            ));
         }
         if self.pid == 0 || !self.identity.is_complete() {
             return Err("启动器租约缺少完整进程身份或有效 PID".to_string());
@@ -337,9 +365,7 @@ pub enum LauncherLeaseAttempt {
     Held(LauncherLeaseStatus),
 }
 
-fn read_launcher_lease_record(
-    file: &mut File,
-) -> Result<LauncherLeaseRecord, String> {
+fn read_launcher_lease_record(file: &mut File) -> Result<LauncherLeaseRecord, String> {
     let mut bytes = Vec::new();
     file.seek(SeekFrom::Start(0))
         .map_err(|err| format!("定位启动器租约文件失败：{err}"))?;
@@ -349,10 +375,10 @@ fn read_launcher_lease_record(
     if bytes.len() as u64 > MAX_MARKER_BYTES {
         return Err("启动器租约记录超过大小上限".to_string());
     }
-    let text = std::str::from_utf8(&bytes)
-        .map_err(|_| "启动器租约记录不是合法 UTF-8".to_string())?;
-    let record: LauncherLeaseRecord = serde_json::from_str(text)
-        .map_err(|err| format!("启动器租约记录解析失败：{err}"))?;
+    let text =
+        std::str::from_utf8(&bytes).map_err(|_| "启动器租约记录不是合法 UTF-8".to_string())?;
+    let record: LauncherLeaseRecord =
+        serde_json::from_str(text).map_err(|err| format!("启动器租约记录解析失败：{err}"))?;
     record.validate()?;
     Ok(record)
 }
@@ -376,9 +402,7 @@ fn write_launcher_lease_record(
 }
 
 /// 尝试获取启动器 OS 独占锁并用系统进程观察器写入当前完整身份。
-pub fn try_acquire_launcher_lease(
-    config_path: &Path,
-) -> Result<LauncherLeaseAttempt, String> {
+pub fn try_acquire_launcher_lease(config_path: &Path) -> Result<LauncherLeaseAttempt, String> {
     try_acquire_launcher_lease_with_observer(config_path, &retention::SystemObserver)
 }
 
@@ -460,6 +484,7 @@ pub fn try_acquire_launcher_lease_with_observer(
 
 /// 对无效更新交接的清理分类；只用于调用对应 Inner 清理方法，绝不用于发信号。
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
 pub enum HandoffCleanup {
     /// 不存在记录，无需改动文件。
     None,
@@ -509,10 +534,9 @@ fn describe_rejected_handoff(status: &UpdateHandoffStatus) -> String {
             "PID {} 的 OS 进程身份与更新交接记录不匹配（可能已退出并被重用），保持停止且不发送信号",
             record.pid
         ),
-        UpdateHandoffStatus::Dead { record } => format!(
-            "更新交接记录中的 PID {} 已退出，保持停止",
-            record.pid
-        ),
+        UpdateHandoffStatus::Dead { record } => {
+            format!("更新交接记录中的 PID {} 已退出，保持停止", record.pid)
+        }
         UpdateHandoffStatus::Unverifiable { record, reason } => format!(
             "无法确认更新交接 PID {} 的进程身份（{reason}），保持停止且不发送信号",
             record.pid
@@ -564,16 +588,26 @@ fn validate_transaction_for_boot(
                 TransactionOutcome::FirstStartFailedRolledBack
             };
             match state.result.as_ref() {
-                Some(result) if result.outcome == expected && result.outcome.terminal_phase() == state.phase => return Ok(()),
-                _ => return Err(format!(
-                    "更新事务 {} 的回滚终态 {} 缺少匹配的旧版恢复结果，拒绝继续启动",
-                    marker.transaction_id,
-                    state.phase.as_str()
-                )),
+                Some(result)
+                    if result.outcome == expected
+                        && result.outcome.terminal_phase() == state.phase =>
+                {
+                    return Ok(());
+                }
+                _ => {
+                    return Err(format!(
+                        "更新事务 {} 的回滚终态 {} 缺少匹配的旧版恢复结果，拒绝继续启动",
+                        marker.transaction_id,
+                        state.phase.as_str()
+                    ));
+                }
             }
         }
         TransactionPhase::Unknown => {
-            return Err(format!("更新事务 {} 阶段未知，拒绝继续", marker.transaction_id));
+            return Err(format!(
+                "更新事务 {} 阶段未知，拒绝继续",
+                marker.transaction_id
+            ));
         }
         _ => {}
     }
@@ -620,9 +654,11 @@ pub fn decide_update_boot(
         &marker.target_version,
         observer,
     ) {
-        UpdateHandoffStatus::Valid { record, observed } => {
-            Ok(UpdateBootDecision::Adopt { marker, record, observed })
-        }
+        UpdateHandoffStatus::Valid { record, observed } => Ok(UpdateBootDecision::Adopt {
+            marker,
+            record,
+            observed,
+        }),
         UpdateHandoffStatus::Absent => Ok(UpdateBootDecision::KeepStopped {
             reason: describe_rejected_handoff(&UpdateHandoffStatus::Absent),
             marker,

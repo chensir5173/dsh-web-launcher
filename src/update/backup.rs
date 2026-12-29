@@ -190,7 +190,11 @@ pub enum IndexWriteResult {
 
 /// 备份索引写入器。返回 Err 时调用方保证未发生“已替换”，promote 会回滚新备份并保留旧索引。
 pub trait BackupIndexWriter: Send + Sync {
-    fn write_index(&self, destination: &Path, index: &BackupIndex) -> Result<IndexWriteResult, String>;
+    fn write_index(
+        &self,
+        destination: &Path,
+        index: &BackupIndex,
+    ) -> Result<IndexWriteResult, String>;
 }
 
 /// 默认的原子索引写入器：同目录 0600 临时文件 + fsync + rename + 父目录同步。
@@ -198,7 +202,11 @@ pub trait BackupIndexWriter: Send + Sync {
 pub struct AtomicBackupIndexWriter;
 
 impl BackupIndexWriter for AtomicBackupIndexWriter {
-    fn write_index(&self, destination: &Path, index: &BackupIndex) -> Result<IndexWriteResult, String> {
+    fn write_index(
+        &self,
+        destination: &Path,
+        index: &BackupIndex,
+    ) -> Result<IndexWriteResult, String> {
         index.validate()?;
         write_index_atomic(destination, index)
     }
@@ -210,24 +218,33 @@ fn write_index_atomic(destination: &Path, index: &BackupIndex) -> Result<IndexWr
         .ok_or_else(|| format!("备份索引路径没有父目录：{}", destination.display()))?;
     fs::create_dir_all(parent)
         .map_err(|err| format!("创建备份索引目录 {} 失败：{err}", parent.display()))?;
-    let mut text = serde_json::to_string_pretty(index)
-        .map_err(|err| format!("序列化备份索引失败：{err}"))?;
+    let mut text =
+        serde_json::to_string_pretty(index).map_err(|err| format!("序列化备份索引失败：{err}"))?;
     text.push('\n');
     let (tmp, mut file) = create_temp(destination)?;
     if let Err(err) = file.write_all(text.as_bytes()) {
         drop(file);
         let _ = fs::remove_file(&tmp);
-        return Err(format!("写入备份索引临时文件 {} 失败：{err}", tmp.display()));
+        return Err(format!(
+            "写入备份索引临时文件 {} 失败：{err}",
+            tmp.display()
+        ));
     }
     if let Err(err) = file.sync_all() {
         drop(file);
         let _ = fs::remove_file(&tmp);
-        return Err(format!("同步备份索引临时文件 {} 失败：{err}", tmp.display()));
+        return Err(format!(
+            "同步备份索引临时文件 {} 失败：{err}",
+            tmp.display()
+        ));
     }
     drop(file);
     if let Err(err) = fs::rename(&tmp, destination) {
         let _ = fs::remove_file(&tmp);
-        return Err(format!("原子替换备份索引 {} 失败：{err}", destination.display()));
+        return Err(format!(
+            "原子替换备份索引 {} 失败：{err}",
+            destination.display()
+        ));
     }
     match sync_dir(parent) {
         Ok(()) => Ok(IndexWriteResult::Written),
@@ -281,7 +298,10 @@ fn create_temp(destination: &Path) -> Result<(PathBuf, File), String> {
             Ok(file) => return Ok((tmp, file)),
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(err) => {
-                return Err(format!("创建备份索引临时文件 {} 失败：{err}", tmp.display()));
+                return Err(format!(
+                    "创建备份索引临时文件 {} 失败：{err}",
+                    tmp.display()
+                ));
             }
         }
     }
@@ -297,10 +317,7 @@ fn unique_hidden_path(parent: &Path, label: &str) -> PathBuf {
         .map(|duration| duration.as_nanos())
         .unwrap_or(0);
     let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    parent.join(format!(
-        ".{label}.{}.{nanos}.{seq}",
-        std::process::id()
-    ))
+    parent.join(format!(".{label}.{}.{nanos}.{seq}", std::process::id()))
 }
 
 // ---------------------------------------------------------------------------
@@ -535,12 +552,12 @@ fn promote_under_lock<W: BackupIndexWriter + ?Sized>(
     // 索引损坏时保守拒绝，绝不覆盖既有索引或备份目录（保留现场供诊断）。
     let existing = load_backup_index(config_path)
         .map_err(|err| format!("备份索引损坏，拒绝轮换以免覆盖先前成功备份：{err}"))?;
-    if let Some(index) = &existing {
-        if index.previous.source_transaction_id == tx_id {
-            return Ok(PromoteOutcome::AlreadyPromoted {
-                record: index.previous.clone(),
-            });
-        }
+    if let Some(index) = &existing
+        && index.previous.source_transaction_id == tx_id
+    {
+        return Ok(PromoteOutcome::AlreadyPromoted {
+            record: index.previous.clone(),
+        });
     }
 
     let platform = state.launch_context.platform.clone();
@@ -589,14 +606,12 @@ fn promote_under_lock<W: BackupIndexWriter + ?Sized>(
     // 2. 原子换入新备份：旧备份先移走，暂存目录改名到固定的 install-root。
     let had_old = fs::symlink_metadata(&install_root).is_ok();
     let old_path = unique_hidden_path(&prev_root, "old");
-    if had_old {
-        if let Err(err) = fs::rename(&install_root, &old_path) {
-            let _ = fs::remove_dir_all(&staging);
-            return Err(format!(
-                "移走旧备份 {} 失败，未改动原索引：{err}",
-                install_root.display()
-            ));
-        }
+    if had_old && let Err(err) = fs::rename(&install_root, &old_path) {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(format!(
+            "移走旧备份 {} 失败，未改动原索引：{err}",
+            install_root.display()
+        ));
     }
     if let Err(err) = fs::rename(&staging, &install_root) {
         if had_old {
@@ -614,11 +629,7 @@ fn promote_under_lock<W: BackupIndexWriter + ?Sized>(
     let index_path = backup_index_path(config_path);
     match writer.write_index(&index_path, &index) {
         Ok(IndexWriteResult::Written) => Ok(finish_promotion(
-            &prev_root,
-            &old_path,
-            had_old,
-            record,
-            None,
+            &prev_root, &old_path, had_old, record, None,
         )),
         Ok(IndexWriteResult::WrittenWithWarning(warning)) => Ok(finish_promotion(
             &prev_root,
@@ -651,13 +662,11 @@ fn finish_promotion(
     record: BackupRecord,
     mut warning: Option<String>,
 ) -> PromoteOutcome {
-    if had_old {
-        if let Err(err) = fs::remove_dir_all(old_path) {
-            append_warning(
-                &mut warning,
-                format!("旧备份目录 {} 清理失败：{err}", old_path.display()),
-            );
-        }
+    if had_old && let Err(err) = fs::remove_dir_all(old_path) {
+        append_warning(
+            &mut warning,
+            format!("旧备份目录 {} 清理失败：{err}", old_path.display()),
+        );
     }
     if let Err(err) = sync_dir(prev_root) {
         append_warning(
@@ -702,10 +711,7 @@ fn rollback_failed_promotion(
     if had_old {
         if new_cleared {
             if let Err(err) = fs::rename(old_path, install_root) {
-                problems.push(format!(
-                    "恢复原备份目录 {} 失败：{err}",
-                    old_path.display()
-                ));
+                problems.push(format!("恢复原备份目录 {} 失败：{err}", old_path.display()));
             }
         } else {
             problems.push(format!(
@@ -733,11 +739,10 @@ fn copy_tree(src: &Path, dest: &Path) -> Result<(), String> {
     if !src_meta.file_type().is_dir() {
         return Err(format!("备份源 {} 不是目录", src.display()));
     }
-    fs::create_dir(dest)
-        .map_err(|err| format!("创建备份目录 {} 失败：{err}", dest.display()))?;
+    fs::create_dir(dest).map_err(|err| format!("创建备份目录 {} 失败：{err}", dest.display()))?;
     let mut entries: Vec<fs::DirEntry> = Vec::new();
-    for entry in fs::read_dir(src)
-        .map_err(|err| format!("读取备份源目录 {} 失败：{err}", src.display()))?
+    for entry in
+        fs::read_dir(src).map_err(|err| format!("读取备份源目录 {} 失败：{err}", src.display()))?
     {
         entries.push(entry.map_err(|err| format!("读取备份源目录条目失败：{err}"))?);
     }
@@ -759,9 +764,8 @@ fn copy_tree(src: &Path, dest: &Path) -> Result<(), String> {
                     dest_child.display()
                 )
             })?;
-            fs::set_permissions(&dest_child, meta.permissions()).map_err(|err| {
-                format!("恢复备份文件权限 {} 失败：{err}", dest_child.display())
-            })?;
+            fs::set_permissions(&dest_child, meta.permissions())
+                .map_err(|err| format!("恢复备份文件权限 {} 失败：{err}", dest_child.display()))?;
             #[cfg(unix)]
             {
                 if let Ok(file) = File::open(&dest_child) {

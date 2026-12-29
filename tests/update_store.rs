@@ -2,8 +2,8 @@
 #![allow(dead_code)]
 
 use dsh_web_launcher::update::model::{
-    CandidateSnapshot, CheckOutcome, CheckRecord, UpdateManifest, UpdatePackage,
-    UPDATE_MANIFEST_SCHEMA_VERSION,
+    CandidateSnapshot, CheckOutcome, CheckRecord, UPDATE_MANIFEST_SCHEMA_VERSION, UpdateManifest,
+    UpdatePackage,
 };
 use dsh_web_launcher::update::store::{self, StoredUpdateState};
 use serde_json::json;
@@ -21,7 +21,11 @@ fn package(version: &str, platform: &str) -> UpdatePackage {
     UpdatePackage {
         file: format!("dsh-web-launcher-{version}-{platform}.zip"),
         size: 4096 + platform.len() as u64,
-        sha256: if platform == "windows-x64" { "b".repeat(64) } else { "a".repeat(64) },
+        sha256: if platform == "windows-x64" {
+            "b".repeat(64)
+        } else {
+            "a".repeat(64)
+        },
     }
 }
 
@@ -57,7 +61,13 @@ fn make_record(version: &str) -> CheckRecord {
 fn names(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(dir)
         .expect("读取 updater 目录")
-        .map(|entry| entry.expect("目录项").file_name().to_string_lossy().into_owned())
+        .map(|entry| {
+            entry
+                .expect("目录项")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
         .collect();
     names.sort();
     names
@@ -97,7 +107,10 @@ fn three_json_files_roundtrip_with_schema_versions_and_survive_reload() {
     let state = store::load_state(&config_path).expect("重新从磁盘读取状态");
     assert_eq!(state.candidate, Some(candidate.clone()));
     assert_eq!(state.last_check, Some(record.clone()));
-    assert_eq!(state.ignored_versions, vec!["0.4.0".to_string(), "0.5.0".to_string()]);
+    assert_eq!(
+        state.ignored_versions,
+        vec!["0.4.0".to_string(), "0.5.0".to_string()]
+    );
 
     assert_eq!(
         names(&expected_root),
@@ -129,10 +142,17 @@ fn three_json_files_roundtrip_with_schema_versions_and_survive_reload() {
             file.display()
         );
     }
-    assert!(names(&expected_root).iter().all(|name| !name.ends_with(".tmp")));
+    assert!(
+        names(&expected_root)
+            .iter()
+            .all(|name| !name.ends_with(".tmp"))
+    );
 
     // 重新读完整状态与分项读取一致，等价于下一次启动恢复。
-    assert_eq!(store::load_candidate(&config_path).unwrap(), Some(candidate));
+    assert_eq!(
+        store::load_candidate(&config_path).unwrap(),
+        Some(candidate)
+    );
     assert_eq!(store::load_last_check(&config_path).unwrap(), Some(record));
     assert_eq!(
         store::load_ignored_versions(&config_path).unwrap(),
@@ -172,10 +192,17 @@ fn ignore_is_exact_across_newer_candidates_until_explicit_unignore() {
     );
     assert!(store::unignore_version(&config_path, "0.5.0").unwrap());
     assert!(!store::unignore_version(&config_path, "0.5.0").unwrap());
-    assert_eq!(store::load_ignored_versions(&config_path).unwrap(), vec!["0.4.0".to_string()]);
+    assert_eq!(
+        store::load_ignored_versions(&config_path).unwrap(),
+        vec!["0.4.0".to_string()]
+    );
     assert!(store::is_version_ignored(&config_path, "0.4.0").unwrap());
     assert!(store::unignore_version(&config_path, "0.4.0").unwrap());
-    assert!(store::load_ignored_versions(&config_path).unwrap().is_empty());
+    assert!(
+        store::load_ignored_versions(&config_path)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -203,11 +230,23 @@ fn corrupt_or_incompatible_state_is_quarantined_and_rebuildable_without_losing_u
     assert_eq!(state.last_check, None);
     assert!(state.ignored_versions.is_empty());
     assert!(!candidate_path.exists() && !check_path.exists() && !ignored_path.exists());
-    assert_eq!(fs::read(root.join("candidate.json.corrupt")).unwrap(), candidate_raw);
-    assert_eq!(fs::read(root.join("last-check.json.corrupt")).unwrap(), check_raw);
-    assert_eq!(fs::read(root.join("ignored-versions.json.corrupt")).unwrap(), ignored_raw);
+    assert_eq!(
+        fs::read(root.join("candidate.json.corrupt")).unwrap(),
+        candidate_raw
+    );
+    assert_eq!(
+        fs::read(root.join("last-check.json.corrupt")).unwrap(),
+        check_raw
+    );
+    assert_eq!(
+        fs::read(root.join("ignored-versions.json.corrupt")).unwrap(),
+        ignored_raw
+    );
     assert_eq!(fs::read(&unknown).unwrap(), b"keep-me");
-    assert_eq!(fs::read(&stale_temp).unwrap(), b"partial temp must stay untouched");
+    assert_eq!(
+        fs::read(&stale_temp).unwrap(),
+        b"partial temp must stay untouched"
+    );
 
     // 再次读取不会重复隔离，也不会改写未知文件或截断临时文件。
     let before_second_read = names(&root);
@@ -221,11 +260,20 @@ fn corrupt_or_incompatible_state_is_quarantined_and_rebuildable_without_losing_u
     let malformed_schema = serde_json::to_vec_pretty(&candidate_json).unwrap();
     fs::write(&candidate_path, &malformed_schema).unwrap();
     assert_eq!(store::load_candidate(&config_path).unwrap(), None);
-    assert_eq!(fs::read(root.join("candidate.json.corrupt")).unwrap(), candidate_raw);
-    assert_eq!(fs::read(root.join("candidate.json.corrupt.1")).unwrap(), malformed_schema);
+    assert_eq!(
+        fs::read(root.join("candidate.json.corrupt")).unwrap(),
+        candidate_raw
+    );
+    assert_eq!(
+        fs::read(root.join("candidate.json.corrupt.1")).unwrap(),
+        malformed_schema
+    );
     assert_eq!(backup_names(&root, "candidate.json").len(), 2);
     assert_eq!(fs::read(&unknown).unwrap(), b"keep-me");
-    assert_eq!(fs::read(&stale_temp).unwrap(), b"partial temp must stay untouched");
+    assert_eq!(
+        fs::read(&stale_temp).unwrap(),
+        b"partial temp must stay untouched"
+    );
 
     // 隔离后可重建：正常保存与读取新状态，未知文件仍在。
     let rebuilt = make_candidate("0.5.0");
@@ -238,7 +286,10 @@ fn corrupt_or_incompatible_state_is_quarantined_and_rebuildable_without_losing_u
     assert_eq!(rebuilt_state.last_check, Some(rebuilt_record));
     assert_eq!(rebuilt_state.ignored_versions, vec!["0.5.0".to_string()]);
     assert_eq!(fs::read(&unknown).unwrap(), b"keep-me");
-    assert_eq!(fs::read(&stale_temp).unwrap(), b"partial temp must stay untouched");
+    assert_eq!(
+        fs::read(&stale_temp).unwrap(),
+        b"partial temp must stay untouched"
+    );
     assert!(names(&root).contains(&"vendor-note.txt".to_string()));
 }
 
@@ -261,19 +312,40 @@ fn invalid_payload_is_rejected_before_any_existing_state_changes() {
     assert!(err.contains("不一致"), "{}", err);
     let bad_record = CheckRecord {
         checked_at: "2026-12-25T12:00:00Z".to_string(),
-        outcome: CheckOutcome::Failed { message: "   ".to_string() },
+        outcome: CheckOutcome::Failed {
+            message: "   ".to_string(),
+        },
     };
     assert!(store::save_last_check(&config_path, &bad_record).is_err());
     assert!(store::ignore_version(&config_path, "bad version").is_err());
     assert!(store::save_ignored_versions(&config_path, &["bad version".to_string()]).is_err());
 
-    assert_eq!(fs::read(store::candidate_path(&config_path)).unwrap(), candidate_before);
-    assert_eq!(fs::read(store::last_check_path(&config_path)).unwrap(), check_before);
-    assert_eq!(fs::read(store::ignored_versions_path(&config_path)).unwrap(), ignored_before);
-    assert_eq!(store::load_candidate(&config_path).unwrap(), Some(candidate));
+    assert_eq!(
+        fs::read(store::candidate_path(&config_path)).unwrap(),
+        candidate_before
+    );
+    assert_eq!(
+        fs::read(store::last_check_path(&config_path)).unwrap(),
+        check_before
+    );
+    assert_eq!(
+        fs::read(store::ignored_versions_path(&config_path)).unwrap(),
+        ignored_before
+    );
+    assert_eq!(
+        store::load_candidate(&config_path).unwrap(),
+        Some(candidate)
+    );
     assert_eq!(store::load_last_check(&config_path).unwrap(), Some(record));
-    assert_eq!(store::load_ignored_versions(&config_path).unwrap(), vec!["0.4.0".to_string()]);
-    assert!(names(&store::root(&config_path)).iter().all(|name| !name.ends_with(".tmp")));
+    assert_eq!(
+        store::load_ignored_versions(&config_path).unwrap(),
+        vec!["0.4.0".to_string()]
+    );
+    assert!(
+        names(&store::root(&config_path))
+            .iter()
+            .all(|name| !name.ends_with(".tmp"))
+    );
 }
 
 struct RestoreDirMode {
@@ -288,7 +360,10 @@ impl Drop for RestoreDirMode {
 }
 
 fn make_dir_readonly(path: &Path) -> RestoreDirMode {
-    let old_mode = fs::metadata(path).expect("读取目录权限").permissions().mode();
+    let old_mode = fs::metadata(path)
+        .expect("读取目录权限")
+        .permissions()
+        .mode();
     fs::set_permissions(path, fs::Permissions::from_mode(0o555)).expect("设置目录只读");
     RestoreDirMode {
         path: path.to_path_buf(),
@@ -319,6 +394,9 @@ fn failed_atomic_write_keeps_original_bytes_leaves_no_temp_and_can_retry() {
 
     // 恢复目录权限后重试成功，不需要手工清理半写文件。
     store::save_candidate(&config_path, &replacement).unwrap();
-    assert_eq!(store::load_candidate(&config_path).unwrap(), Some(replacement));
+    assert_eq!(
+        store::load_candidate(&config_path).unwrap(),
+        Some(replacement)
+    );
     assert_eq!(names(&root), vec!["candidate.json".to_string()]);
 }

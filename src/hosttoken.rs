@@ -153,7 +153,11 @@ mod tests {
         let a = HostToken::generate().expect("系统随机源应可用");
         let b = HostToken::generate().expect("系统随机源应可用");
         assert_eq!(a.as_str().len(), 32);
-        assert!(a.as_str().bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        assert!(
+            a.as_str()
+                .bytes()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        );
         assert_ne!(a, b);
     }
 

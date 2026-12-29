@@ -20,8 +20,8 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 use support::{
-    ChildGuard, DEFAULT_WAIT, TestDir, events_named, fake_dsh_command, fake_dsh_entry,
-    free_port, http_get, pid_alive, wait_for,
+    ChildGuard, DEFAULT_WAIT, TestDir, events_named, fake_dsh_command, fake_dsh_entry, free_port,
+    http_get, pid_alive, wait_for,
 };
 
 /// Last-resort cleanup for a fake-dsh process group; normally the test exits
@@ -120,13 +120,7 @@ fn start_fake(dir: &TestDir, config_path: &Path) -> StartedFake {
 
     let port = free_port();
     let port_text = port.to_string();
-    let mut command = fake_dsh_command(&[
-        "--host",
-        "127.0.0.1",
-        "--port",
-        &port_text,
-        "--no-open",
-    ]);
+    let mut command = fake_dsh_command(&["--host", "127.0.0.1", "--port", &port_text, "--no-open"]);
     let events = dir.join(&format!("fake-events-{run_id}.jsonl"));
     apply_fake_env(&mut command, &events, &log_path);
     let child = ChildGuard::spawn(command, format!("retention fake dsh {run_id}"));
@@ -173,14 +167,15 @@ fn start_fake(dir: &TestDir, config_path: &Path) -> StartedFake {
 }
 
 fn config_for(fake: &StartedFake, auto_start: bool, log_buffer_size: usize) -> Config {
-    let mut cfg = Config::default();
-    cfg.auto_start = auto_start;
-    cfg.open_window_on_launch = false;
-    cfg.no_open = true;
-    cfg.port = Some(i64::from(fake.port));
-    cfg.dsh_path = Some(fake_dsh_entry().to_string_lossy().into_owned());
-    cfg.log_buffer_size = log_buffer_size;
-    cfg
+    Config {
+        auto_start,
+        open_window_on_launch: false,
+        no_open: true,
+        port: Some(i64::from(fake.port)),
+        dsh_path: Some(fake_dsh_entry().to_string_lossy().into_owned()),
+        log_buffer_size,
+        ..Default::default()
+    }
 }
 
 fn save_config(config_path: &Path, cfg: &Config) {
@@ -266,22 +261,37 @@ fn adopt_retained_dsh_restores_running_state_and_backfills_then_follows_tail() {
     let cfg = config_for(&fake, false, 4);
     save_config(&config_path, &cfg);
 
-    let old = ["custom-21", "custom-22", "custom-23", "custom-24", "custom-25", "custom-26"];
+    let old = [
+        "custom-21",
+        "custom-22",
+        "custom-23",
+        "custom-24",
+        "custom-25",
+        "custom-26",
+    ];
     for text in old {
         append_log(&fake.log_path, &format!("{text}\n"));
     }
-    let before_len = fs::metadata(&fake.log_path).expect("run log metadata").len();
+    let before_len = fs::metadata(&fake.log_path)
+        .expect("run log metadata")
+        .len();
     let record = save_record_for(&fake, &config_path);
 
     let inner = Inner::new(config_path.clone(), cfg.clone(), free_port(), None);
     assert_eq!(inner.status().state, RunState::Stopped);
-    assert!(inner.adopt_retained_dsh(), "matched retained dsh should be adopted");
+    assert!(
+        inner.adopt_retained_dsh(),
+        "matched retained dsh should be adopted"
+    );
 
     let status = inner.status();
     assert_eq!(status.state, RunState::Running);
     assert_eq!(status.pid, Some(fake.pid));
     assert_eq!(status.url.as_deref(), Some(fake.url.as_str()));
-    assert_eq!(status.started_at.as_deref(), Some(record.started_at.as_str()));
+    assert_eq!(
+        status.started_at.as_deref(),
+        Some(record.started_at.as_str())
+    );
     assert_eq!(status.exit_code, None);
 
     let run = inner.dsh_run().expect("adopted run snapshot");
@@ -292,12 +302,19 @@ fn adopt_retained_dsh_restores_running_state_and_backfills_then_follows_tail() {
     assert_eq!(run.url.as_deref(), Some(fake.url.as_str()));
     assert_eq!(run.log_path, fake.log_path);
     assert_eq!(run.log_position, before_len);
-    assert!(run.is_group_isolated(), "POSIX adopted run should retain its process group");
+    assert!(
+        run.is_group_isolated(),
+        "POSIX adopted run should retain its process group"
+    );
 
     // Capacity 4: the takeover notice is evicted and exactly the last four
     // complete pre-existing lines remain, in file order.
     let texts = log_texts(&inner);
-    assert_eq!(texts.len(), 4, "ring should hold exactly logBufferSize=4: {texts:?}");
+    assert_eq!(
+        texts.len(),
+        4,
+        "ring should hold exactly logBufferSize=4: {texts:?}"
+    );
     assert_eq!(
         texts,
         vec!["custom-23", "custom-24", "custom-25", "custom-26"],
@@ -305,7 +322,9 @@ fn adopt_retained_dsh_restores_running_state_and_backfills_then_follows_tail() {
     );
 
     append_log(&fake.log_path, "custom-27\n");
-    let after_len = fs::metadata(&fake.log_path).expect("run log metadata").len();
+    let after_len = fs::metadata(&fake.log_path)
+        .expect("run log metadata")
+        .len();
     assert!(
         wait_for(DEFAULT_WAIT, || {
             (count_text(&log_texts(&inner), "custom-27") == 1).then_some(())
@@ -327,12 +346,27 @@ fn adopt_retained_dsh_restores_running_state_and_backfills_then_follows_tail() {
     // Give a late duplicate poll a chance to show up before asserting.
     std::thread::sleep(Duration::from_millis(150));
     let texts = log_texts(&inner);
-    assert_eq!(texts.len(), 4, "ring must stay within logBufferSize: {texts:?}");
-    assert_eq!(count_text(&texts, "custom-27"), 1, "new line must be appended once: {texts:?}");
+    assert_eq!(
+        texts.len(),
+        4,
+        "ring must stay within logBufferSize: {texts:?}"
+    );
+    assert_eq!(
+        count_text(&texts, "custom-27"),
+        1,
+        "new line must be appended once: {texts:?}"
+    );
     assert_eq!(texts.last().map(String::as_str), Some("custom-27"));
-    assert_eq!(count_text(&texts, "custom-26"), 1, "old line must not repeat: {texts:?}");
+    assert_eq!(
+        count_text(&texts, "custom-26"),
+        1,
+        "old line must not repeat: {texts:?}"
+    );
     assert!(
-        fs::metadata(&fake.log_path).expect("run log metadata").len() >= after_len,
+        fs::metadata(&fake.log_path)
+            .expect("run log metadata")
+            .len()
+            >= after_len,
         "following must never truncate the persistent log"
     );
     let status = inner.status();
@@ -342,7 +376,11 @@ fn adopt_retained_dsh_restores_running_state_and_backfills_then_follows_tail() {
 }
 
 fn assert_cli_startup_adopts(auto_start: bool) {
-    let dir = TestDir::new(if auto_start { "retention-cli-autostart" } else { "retention-cli-normal" });
+    let dir = TestDir::new(if auto_start {
+        "retention-cli-autostart"
+    } else {
+        "retention-cli-normal"
+    });
     let config_path = dir.join("config.json");
     let fake = start_fake(&dir, &config_path);
     let cfg = config_for(&fake, auto_start, 8);
@@ -363,7 +401,10 @@ fn assert_cli_startup_adopts(auto_start: bool) {
     assert_eq!(status["state"].as_str(), Some("running"));
     assert_eq!(status["pid"].as_u64(), Some(u64::from(fake.pid)));
     assert_eq!(status["url"].as_str(), Some(fake.url.as_str()));
-    assert_eq!(status["startedAt"].as_str(), Some(record.started_at.as_str()));
+    assert_eq!(
+        status["startedAt"].as_str(),
+        Some(record.started_at.as_str())
+    );
     assert_eq!(status["exitCode"], Value::Null);
     assert_eq!(status["error"], Value::Null);
     assert!(
@@ -393,9 +434,7 @@ fn assert_cli_startup_adopts(auto_start: bool) {
             .then_some(value)
     })
     .unwrap_or_else(|| {
-        panic!(
-            "GET /api/logs did not expose the offline line (auto_start={auto_start})"
-        )
+        panic!("GET /api/logs did not expose the offline line (auto_start={auto_start})")
     });
     let lines = logs["lines"].as_array().expect("logs.lines array");
     assert!(
@@ -412,7 +451,10 @@ fn assert_cli_startup_adopts(auto_start: bool) {
         starts.is_empty(),
         "startup handoff must not spawn a second dsh (auto_start={auto_start}): {starts:?}"
     );
-    assert!(launcher.is_running(), "launcher must remain running after adoption");
+    assert!(
+        launcher.is_running(),
+        "launcher must remain running after adoption"
+    );
     let health = http_get("127.0.0.1", api_port, "/api/health").expect("launcher health request");
     assert_eq!(health.status, 200);
     let after: Value = serde_json::from_str(
@@ -426,7 +468,9 @@ fn assert_cli_startup_adopts(auto_start: bool) {
     assert_eq!(after["url"].as_str(), Some(fake.url.as_str()));
     assert!(pid_alive(fake.pid), "original fake dsh must still be alive");
     assert_eq!(
-        http_get("127.0.0.1", fake.port, "/health").expect("fake dsh health").status,
+        http_get("127.0.0.1", fake.port, "/health")
+            .expect("fake dsh health")
+            .status,
         200,
         "the adopted dsh should still serve its original URL"
     );
@@ -455,7 +499,9 @@ fn dead_record_is_cleaned_without_port_probe_and_leaves_stopped() {
     save_config(&config_path, &cfg);
 
     let probe = TcpListener::bind(("127.0.0.1", 0)).expect("bind sentinel URL listener");
-    probe.set_nonblocking(true).expect("nonblocking sentinel listener");
+    probe
+        .set_nonblocking(true)
+        .expect("nonblocking sentinel listener");
     let probe_port = probe.local_addr().expect("sentinel local addr").port();
     let record = RetainedRecord::new_retained(
         &config_path,
@@ -484,11 +530,17 @@ fn dead_record_is_cleaned_without_port_probe_and_leaves_stopped() {
     );
 
     let inner = Inner::new(config_path.clone(), cfg, free_port(), None);
-    assert!(!inner.adopt_retained_dsh(), "dead record must not be adopted");
+    assert!(
+        !inner.adopt_retained_dsh(),
+        "dead record must not be adopted"
+    );
     assert_eq!(inner.status().state, RunState::Stopped);
     assert_eq!(inner.status().pid, None);
     assert!(inner.dsh_run().is_none());
-    assert!(!retention::record_path(&config_path).exists(), "dead record must be removed");
+    assert!(
+        !retention::record_path(&config_path).exists(),
+        "dead record must be removed"
+    );
     assert!(!log_path.exists(), "dead record's run log must be removed");
 
     match probe.accept() {
@@ -522,13 +574,25 @@ fn mismatched_identity_is_cleaned_without_signalling_the_live_process() {
         "tampered identity should classify Mismatched"
     );
     let inner = Inner::new(config_path.clone(), cfg, free_port(), None);
-    assert!(!inner.adopt_retained_dsh(), "mismatched record must not be adopted");
+    assert!(
+        !inner.adopt_retained_dsh(),
+        "mismatched record must not be adopted"
+    );
     assert_eq!(inner.status().state, RunState::Stopped);
     assert!(inner.dsh_run().is_none());
-    assert!(!retention::record_path(&config_path).exists(), "mismatched record must be removed");
-    assert!(!log_path.exists(), "mismatched record's run log must be removed");
+    assert!(
+        !retention::record_path(&config_path).exists(),
+        "mismatched record must be removed"
+    );
+    assert!(
+        !log_path.exists(),
+        "mismatched record's run log must be removed"
+    );
 
-    assert!(pid_alive(fake.pid), "the live PID must not be signalled or stopped");
+    assert!(
+        pid_alive(fake.pid),
+        "the live PID must not be signalled or stopped"
+    );
     assert_eq!(
         http_get("127.0.0.1", fake.port, "/health")
             .expect("live fake health")
@@ -561,8 +625,11 @@ fn invalid_record_is_cleaned_without_touching_the_live_process_or_its_log() {
     let mut raw: Value = serde_json::from_slice(&fs::read(&record_path).expect("read record"))
         .expect("parse record JSON");
     raw["version"] = json!(99);
-    fs::write(&record_path, serde_json::to_vec(&raw).expect("serialize invalid record"))
-        .expect("write invalid record");
+    fs::write(
+        &record_path,
+        serde_json::to_vec(&raw).expect("serialize invalid record"),
+    )
+    .expect("write invalid record");
 
     assert!(
         matches!(
@@ -572,13 +639,22 @@ fn invalid_record_is_cleaned_without_touching_the_live_process_or_its_log() {
         "unsupported version should classify Invalid"
     );
     let inner = Inner::new(config_path.clone(), cfg, free_port(), None);
-    assert!(!inner.adopt_retained_dsh(), "invalid record must not be adopted");
+    assert!(
+        !inner.adopt_retained_dsh(),
+        "invalid record must not be adopted"
+    );
     assert_eq!(inner.status().state, RunState::Stopped);
     assert!(inner.dsh_run().is_none());
     assert!(!record_path.exists(), "invalid record must be removed");
-    assert!(!log_path.exists(), "invalid record's locatable run log must be removed");
+    assert!(
+        !log_path.exists(),
+        "invalid record's locatable run log must be removed"
+    );
 
-    assert!(pid_alive(fake.pid), "the live PID must not be signalled or stopped");
+    assert!(
+        pid_alive(fake.pid),
+        "the live PID must not be signalled or stopped"
+    );
     assert_eq!(
         http_get("127.0.0.1", fake.port, "/health")
             .expect("live fake health")

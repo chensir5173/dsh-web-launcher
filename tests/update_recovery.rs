@@ -8,12 +8,12 @@
 #[path = "support/mod.rs"]
 mod support;
 
-use dsh_web_launcher::update::recovery::{
-    self, PersistedUpdateResult, RecoveryReceipt, RecoveryStatus, ABORTED_MESSAGE,
-};
 use dsh_web_launcher::process::AppEvent;
 use dsh_web_launcher::retention::SystemObserver;
 use dsh_web_launcher::update::boot::{self, HandoffCleanup, UpdateBootDecision};
+use dsh_web_launcher::update::recovery::{
+    self, ABORTED_MESSAGE, PersistedUpdateResult, RecoveryReceipt, RecoveryStatus,
+};
 use dsh_web_launcher::update::service::{InstallOutcome, UpdateResultView, UpdateService};
 use dsh_web_launcher::update::switch::{self, StdSwitchFs, SwitchEntryKind, SwitchFs};
 use dsh_web_launcher::update::transaction as tx;
@@ -38,6 +38,8 @@ const WINDOWS_RELS: &[&str] = &["dsh-web-launcher.exe", "launcher-install.json",
 
 /// 目录树快照：相对路径统一用 `/` 连接，值为 (类型, 文件字节)。
 type TreeSnapshot = BTreeMap<String, (char, Vec<u8>)>;
+/// 恢复启动回调记录：(program, args, config_path)。
+type LaunchCalls = Arc<Mutex<Vec<(PathBuf, Vec<String>, PathBuf)>>>;
 
 fn snapshot_tree(root: &Path) -> TreeSnapshot {
     fn walk(root: &Path, current: &Path, out: &mut TreeSnapshot) {
@@ -58,7 +60,13 @@ fn snapshot_tree(root: &Path) -> TreeSnapshot {
             out.insert(rel, ('d', Vec::new()));
             let mut names: Vec<String> = fs::read_dir(current)
                 .unwrap_or_else(|err| panic!("读取目录 {} 失败：{err}", current.display()))
-                .map(|entry| entry.expect("目录项").file_name().into_string().expect("UTF-8 文件名"))
+                .map(|entry| {
+                    entry
+                        .expect("目录项")
+                        .file_name()
+                        .into_string()
+                        .expect("UTF-8 文件名")
+                })
                 .collect();
             names.sort();
             for name in names {
@@ -94,7 +102,8 @@ fn modified(path: &Path) -> SystemTime {
 
 fn write_file(path: &Path, body: &str) {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).unwrap_or_else(|err| panic!("创建目录 {} 失败：{err}", parent.display()));
+        fs::create_dir_all(parent)
+            .unwrap_or_else(|err| panic!("创建目录 {} 失败：{err}", parent.display()));
     }
     fs::write(path, body).unwrap_or_else(|err| panic!("写入 {} 失败：{err}", path.display()));
 }
@@ -113,7 +122,10 @@ fn marker_json(version: &str, platform: &str, managed: bool) -> String {
 
 fn write_macos_app(app_root: &Path, version: &str, platform: &str, managed: bool) {
     let entry = app_root.join("Contents/MacOS/dsh-web-launcher");
-    write_file(&entry, &format!("#!/bin/sh\nprintf '%s\\n' 'launcher-{version}'\n"));
+    write_file(
+        &entry,
+        &format!("#!/bin/sh\nprintf '%s\\n' 'launcher-{version}'\n"),
+    );
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -126,47 +138,80 @@ fn write_macos_app(app_root: &Path, version: &str, platform: &str, managed: bool
     );
     write_file(
         &app_root.join("Contents/Info.plist"),
-        &format!("<plist><dict><key>CFBundleShortVersionString</key><string>{version}</string></dict></plist>"),
+        &format!(
+            "<plist><dict><key>CFBundleShortVersionString</key><string>{version}</string></dict></plist>"
+        ),
     );
     write_file(&app_root.join("Contents/PkgInfo"), "APPL????");
-    write_file(&app_root.join("Contents/Resources/AppIcon.icns"), "icns-dummy");
+    write_file(
+        &app_root.join("Contents/Resources/AppIcon.icns"),
+        "icns-dummy",
+    );
     write_file(&app_root.join("README.md"), &format!("README {version}"));
 }
 
 fn write_windows_install(root: &Path, version: &str, platform: &str, managed: bool) {
     fs::create_dir_all(root).expect("Windows 根目录");
     let entry = root.join("dsh-web-launcher.exe");
-    write_file(&entry, &format!("#!/bin/sh\nprintf '%s\\n' 'launcher-{version}'\n"));
+    write_file(
+        &entry,
+        &format!("#!/bin/sh\nprintf '%s\\n' 'launcher-{version}'\n"),
+    );
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&entry, fs::Permissions::from_mode(0o755)).expect("入口执行位");
     }
-    write_file(&root.join("launcher-install.json"), &marker_json(version, platform, managed));
-    write_file(&root.join("README.md"), &format!("# dsh-web-launcher {version}\n"));
+    write_file(
+        &root.join("launcher-install.json"),
+        &marker_json(version, platform, managed),
+    );
+    write_file(
+        &root.join("README.md"),
+        &format!("# dsh-web-launcher {version}\n"),
+    );
 }
 
 fn assert_macos_version(root: &Path, version: &str) {
     let marker = fs::read_to_string(root.join("Contents/Resources/launcher-install.json"))
         .unwrap_or_else(|err| panic!("读取 macOS marker {} 失败：{err}", root.display()));
-    assert!(marker.contains(&format!("\"version\":\"{version}\"")), "marker version：{marker}");
-    let entry = fs::read_to_string(root.join("Contents/MacOS/dsh-web-launcher")).expect("读取 macOS 入口");
-    assert!(entry.contains(&format!("launcher-{version}")), "入口内容：{entry}");
+    assert!(
+        marker.contains(&format!("\"version\":\"{version}\"")),
+        "marker version：{marker}"
+    );
+    let entry =
+        fs::read_to_string(root.join("Contents/MacOS/dsh-web-launcher")).expect("读取 macOS 入口");
+    assert!(
+        entry.contains(&format!("launcher-{version}")),
+        "入口内容：{entry}"
+    );
 }
 
 fn assert_windows_version(root: &Path, version: &str) {
     let marker = fs::read_to_string(root.join("launcher-install.json"))
         .unwrap_or_else(|err| panic!("读取 Windows marker {} 失败：{err}", root.display()));
-    assert!(marker.contains(&format!("\"version\":\"{version}\"")), "marker version：{marker}");
+    assert!(
+        marker.contains(&format!("\"version\":\"{version}\"")),
+        "marker version：{marker}"
+    );
     let entry = fs::read_to_string(root.join("dsh-web-launcher.exe")).expect("读取 Windows 入口");
-    assert!(entry.contains(&format!("launcher-{version}")), "入口内容：{entry}");
+    assert!(
+        entry.contains(&format!("launcher-{version}")),
+        "入口内容：{entry}"
+    );
     let readme = fs::read_to_string(root.join("README.md")).expect("读取 README");
     assert_eq!(readme, format!("# dsh-web-launcher {version}\n"));
 }
 
 fn write_shared_user_data(root: &Path) {
-    write_file(&root.join("user-notes.txt"), "用户自己的笔记，不属于受管文件\n");
-    write_file(&root.join("dsh-data/session.json"), "{\"session\":\"keep-me\"}\n");
+    write_file(
+        &root.join("user-notes.txt"),
+        "用户自己的笔记，不属于受管文件\n",
+    );
+    write_file(
+        &root.join("dsh-data/session.json"),
+        "{\"session\":\"keep-me\"}\n",
+    );
     write_file(&root.join("debug.log"), "旧版运行日志，不应被恢复覆盖\n");
 }
 
@@ -307,7 +352,12 @@ fn prepare_macos(temp: &TestDir, tx_id: &str) -> (PathBuf, PathBuf, PathBuf) {
     write_file(&config, "{\"port\":12345}\n");
     let (tx_dir, install_root) = begin_macos_tx(temp, tx_id, OLD_VERSION, NEW_VERSION);
     write_macos_app(&install_root, OLD_VERSION, MACOS_PLATFORM, true);
-    write_macos_app(&tx_dir.join("unpacked").join(MAC_APP), NEW_VERSION, MACOS_PLATFORM, true);
+    write_macos_app(
+        &tx_dir.join("unpacked").join(MAC_APP),
+        NEW_VERSION,
+        MACOS_PLATFORM,
+        true,
+    );
     (config, tx_dir, install_root)
 }
 
@@ -325,12 +375,19 @@ fn switched_macos(temp: &TestDir, tx_id: &str) -> (PathBuf, PathBuf, PathBuf) {
 fn switched_windows(temp: &TestDir, tx_id: &str) -> (PathBuf, PathBuf, PathBuf) {
     let config = config_for(temp);
     write_file(&config, "{\"port\":12345}\n");
-    let (tx_dir, install_root) = begin_windows_tx(temp, tx_id, OLD_VERSION, NEW_VERSION, WINDOWS_RELS);
+    let (tx_dir, install_root) =
+        begin_windows_tx(temp, tx_id, OLD_VERSION, NEW_VERSION, WINDOWS_RELS);
     write_windows_install(&install_root, OLD_VERSION, WINDOWS_PLATFORM, true);
     write_shared_user_data(&install_root);
-    write_windows_install(&tx_dir.join("unpacked"), NEW_VERSION, WINDOWS_PLATFORM, true);
+    write_windows_install(
+        &tx_dir.join("unpacked"),
+        NEW_VERSION,
+        WINDOWS_PLATFORM,
+        true,
+    );
     drive_to_switching(&tx_dir);
-    let outcome = switch::switch_managed_install(&config, &tx_dir).expect("Windows 共享根切换应成功");
+    let outcome =
+        switch::switch_managed_install(&config, &tx_dir).expect("Windows 共享根切换应成功");
     assert_eq!(outcome.phase, tx::TransactionPhase::Switched);
     assert_eq!(tx_state(&tx_dir).phase, tx::TransactionPhase::Switched);
     assert_windows_version(&install_root, NEW_VERSION);
@@ -412,10 +469,10 @@ impl FaultFs {
         *count += 1;
         let label = format!("{op}#{count}");
         self.ops.lock().unwrap().push(label.clone());
-        self.targets
-            .lock()
-            .unwrap()
-            .insert(label.clone(), (first.to_path_buf(), second.map(Path::to_path_buf)));
+        self.targets.lock().unwrap().insert(
+            label.clone(),
+            (first.to_path_buf(), second.map(Path::to_path_buf)),
+        );
         if self
             .fail_at
             .iter()
@@ -559,35 +616,77 @@ fn abort_before_commit_persists_aborted_in_every_precommit_phase_without_touchin
         );
 
         // 安装根、完整备份、解包区、dsh 数据与配置一律保持原样；只有事务 state/log 变化。
-        assert_eq!(snapshot_tree(&install_root), install_before, "阶段 {label}：安装根被改动");
-        assert_eq!(snapshot_tree(&tx::backup_dir(&tx_dir)), backup_before, "阶段 {label}：备份被改动");
-        assert_eq!(snapshot_tree(&tx::unpacked_dir(&tx_dir)), unpacked_before, "阶段 {label}：解包区被改动");
-        assert_eq!(snapshot_tree(&dsh_dir), dsh_before, "阶段 {label}：dsh 数据被改动");
-        assert_eq!(fs::read(&config).expect("读取 config"), config_before, "阶段 {label}：配置被改动");
-        assert!(hidden_leftovers(temp.path()).is_empty(), "阶段 {label}：不应创建暂存/隔离目录");
+        assert_eq!(
+            snapshot_tree(&install_root),
+            install_before,
+            "阶段 {label}：安装根被改动"
+        );
+        assert_eq!(
+            snapshot_tree(&tx::backup_dir(&tx_dir)),
+            backup_before,
+            "阶段 {label}：备份被改动"
+        );
+        assert_eq!(
+            snapshot_tree(&tx::unpacked_dir(&tx_dir)),
+            unpacked_before,
+            "阶段 {label}：解包区被改动"
+        );
+        assert_eq!(
+            snapshot_tree(&dsh_dir),
+            dsh_before,
+            "阶段 {label}：dsh 数据被改动"
+        );
+        assert_eq!(
+            fs::read(&config).expect("读取 config"),
+            config_before,
+            "阶段 {label}：配置被改动"
+        );
+        assert!(
+            hidden_leftovers(temp.path()).is_empty(),
+            "阶段 {label}：不应创建暂存/隔离目录"
+        );
         let after_tree = snapshot_tree(temp.path());
         assert_eq!(
             without_state_files(after_tree.clone(), tx_rel),
             without_state_files(before_tree.clone(), tx_rel),
             "阶段 {label}：除 state.json/changes.log 外不应有任何磁盘变化"
         );
-        assert!(!tx::supervisor_log_path(&tx_dir).exists(), "提交前中止不应写 supervisor.log");
-        assert!(!tx::switch_log_path(&tx_dir).exists(), "提交前中止不应写 switch.log");
+        assert!(
+            !tx::supervisor_log_path(&tx_dir).exists(),
+            "提交前中止不应写 supervisor.log"
+        );
+        assert!(
+            !tx::switch_log_path(&tx_dir).exists(),
+            "提交前中止不应写 switch.log"
+        );
 
         let state = tx_state(&tx_dir);
         assert_eq!(state.phase, tx::TransactionPhase::Aborted, "阶段 {label}");
-        assert_eq!(state.rollback_reason, None, "阶段 {label}：提交前中止不属于回滚");
-        assert_eq!(state.revision, before_state.revision + 1, "阶段 {label}：只推进一次修订");
+        assert_eq!(
+            state.rollback_reason, None,
+            "阶段 {label}：提交前中止不属于回滚"
+        );
+        assert_eq!(
+            state.revision,
+            before_state.revision + 1,
+            "阶段 {label}：只推进一次修订"
+        );
         let result = state.result.clone().expect("Aborted 终态必须有持久结果");
         assert_eq!(result.outcome, tx::TransactionOutcome::Aborted);
-        assert_eq!(result.message, expected_message, "阶段 {label}：消息应清理控制字符");
+        assert_eq!(
+            result.message, expected_message,
+            "阶段 {label}：消息应清理控制字符"
+        );
         assert!(!result.at.trim().is_empty(), "result.at 不应为空");
         assert_eq!(state.transaction_id, "tx-precommit");
         assert_eq!(state.version, NEW_VERSION);
         assert_eq!(state.managed_paths, before_state.managed_paths);
         assert_eq!(state.launch_context, before_state.launch_context);
         let log_after = fs::read(tx::changes_log_path(&tx_dir)).expect("读取 changes.log");
-        assert!(log_after.starts_with(&log_before), "阶段 {label}：变化日志只能追加");
+        assert!(
+            log_after.starts_with(&log_before),
+            "阶段 {label}：变化日志只能追加"
+        );
         assert_eq!(
             log_after.iter().filter(|byte| **byte == b'\n').count(),
             log_before.iter().filter(|byte| **byte == b'\n').count() + 1,
@@ -595,14 +694,18 @@ fn abort_before_commit_persists_aborted_in_every_precommit_phase_without_touchin
         );
         let view = tx::load_transaction(&tx_dir).expect("加载事务");
         assert!(!view.is_unknown());
-        assert_eq!(view.state.as_ref().map(|s| s.phase), Some(tx::TransactionPhase::Aborted));
+        assert_eq!(
+            view.state.as_ref().map(|s| s.phase),
+            Some(tx::TransactionPhase::Aborted)
+        );
 
         // 重复 abort：不再重写任何文件，保留第一次持久的结果，不把 Aborted 改成其它终态。
         let state_bytes = fs::read(tx::state_path(&tx_dir)).expect("读取 state.json");
         let state_mtime = modified(&tx::state_path(&tx_dir));
         let log_mtime = modified(&tx::changes_log_path(&tx_dir));
-        let again = recovery::abort_before_commit(&config, &tx_dir, "第二次调用：原因不同也不应改写")
-            .unwrap_or_else(|err| panic!("阶段 {label}：重复 abort 应幂等返回：{err}"));
+        let again =
+            recovery::abort_before_commit(&config, &tx_dir, "第二次调用：原因不同也不应改写")
+                .unwrap_or_else(|err| panic!("阶段 {label}：重复 abort 应幂等返回：{err}"));
         assert_eq!(
             again,
             RecoveryReceipt {
@@ -614,11 +717,29 @@ fn abort_before_commit_persists_aborted_in_every_precommit_phase_without_touchin
             },
             "阶段 {label}：重复 abort 回执"
         );
-        assert_eq!(snapshot_tree(temp.path()), after_tree, "阶段 {label}：重复 abort 不得改写磁盘");
-        assert_eq!(fs::read(tx::state_path(&tx_dir)).expect("读取 state.json"), state_bytes);
-        assert_eq!(fs::read(tx::changes_log_path(&tx_dir)).expect("读取 changes.log"), log_after);
-        assert_eq!(modified(&tx::state_path(&tx_dir)), state_mtime, "阶段 {label}：state.json 不应被重写");
-        assert_eq!(modified(&tx::changes_log_path(&tx_dir)), log_mtime, "阶段 {label}：changes.log 不应被重写");
+        assert_eq!(
+            snapshot_tree(temp.path()),
+            after_tree,
+            "阶段 {label}：重复 abort 不得改写磁盘"
+        );
+        assert_eq!(
+            fs::read(tx::state_path(&tx_dir)).expect("读取 state.json"),
+            state_bytes
+        );
+        assert_eq!(
+            fs::read(tx::changes_log_path(&tx_dir)).expect("读取 changes.log"),
+            log_after
+        );
+        assert_eq!(
+            modified(&tx::state_path(&tx_dir)),
+            state_mtime,
+            "阶段 {label}：state.json 不应被重写"
+        );
+        assert_eq!(
+            modified(&tx::changes_log_path(&tx_dir)),
+            log_mtime,
+            "阶段 {label}：changes.log 不应被重写"
+        );
         assert_eq!(tx_state(&tx_dir), state, "阶段 {label}：事务状态不变");
     }
 }
@@ -629,25 +750,40 @@ fn abort_before_commit_cleans_reason_text_and_bounds_length() {
     let config = config_for(&temp);
 
     let (tx_blank, _) = begin_macos_tx(&temp, "tx-blank", OLD_VERSION, NEW_VERSION);
-    let blank = recovery::abort_before_commit(&config, &tx_blank, " \t\r\n ").expect("空白原因应中止");
+    let blank =
+        recovery::abort_before_commit(&config, &tx_blank, " \t\r\n ").expect("空白原因应中止");
     assert_eq!(blank.message, Some(expected_abort_message("未提供原因")));
     let state = tx_state(&tx_blank);
-    assert_eq!(state.result.as_ref().expect("持久结果").message, expected_abort_message("未提供原因"));
+    assert_eq!(
+        state.result.as_ref().expect("持久结果").message,
+        expected_abort_message("未提供原因")
+    );
 
     let (tx_noisy, _) = begin_macos_tx(&temp, "tx-noisy", OLD_VERSION, NEW_VERSION);
-    let noisy = recovery::abort_before_commit(&config, &tx_noisy, "下载 中断\r\n\t请  \u{0007}重试")
-        .expect("含控制字符的原因应中止");
-    assert_eq!(noisy.message, Some(expected_abort_message("下载 中断 请 重试")));
+    let noisy =
+        recovery::abort_before_commit(&config, &tx_noisy, "下载 中断\r\n\t请  \u{0007}重试")
+            .expect("含控制字符的原因应中止");
+    assert_eq!(
+        noisy.message,
+        Some(expected_abort_message("下载 中断 请 重试"))
+    );
     assert_eq!(noisy.status, RecoveryStatus::Aborted);
     let state = tx_state(&tx_noisy);
-    assert_eq!(state.result.as_ref().expect("持久结果").message, expected_abort_message("下载 中断 请 重试"));
+    assert_eq!(
+        state.result.as_ref().expect("持久结果").message,
+        expected_abort_message("下载 中断 请 重试")
+    );
 
     let (tx_long, _) = begin_macos_tx(&temp, "tx-long", OLD_VERSION, NEW_VERSION);
     let long_reason = "原".repeat(1300);
-    let bounded = recovery::abort_before_commit(&config, &tx_long, &long_reason).expect("超长原因应截断后中止");
+    let bounded = recovery::abort_before_commit(&config, &tx_long, &long_reason)
+        .expect("超长原因应截断后中止");
     let expected = expected_abort_message(&"原".repeat(1200));
     assert_eq!(bounded.message, Some(expected.clone()));
-    assert_eq!(expected.chars().count(), ABORTED_MESSAGE.chars().count() + 1 + 1200);
+    assert_eq!(
+        expected.chars().count(),
+        ABORTED_MESSAGE.chars().count() + 1 + 1200
+    );
     let state = tx_state(&tx_long);
     assert_eq!(state.phase, tx::TransactionPhase::Aborted);
     assert_eq!(state.result.as_ref().expect("持久结果").message, expected);
@@ -659,7 +795,11 @@ fn abort_before_commit_cleans_reason_text_and_bounds_length() {
     assert_eq!(latest.outcome, tx::TransactionOutcome::Aborted);
     assert_eq!(latest.phase, tx::TransactionPhase::Aborted);
     assert_eq!(latest.version, NEW_VERSION);
-    assert!(latest.at.trim().len() >= 20, "at 应为有效时间戳：{}", latest.at);
+    assert!(
+        latest.at.trim().len() >= 20,
+        "at 应为有效时间戳：{}",
+        latest.at
+    );
 }
 
 #[test]
@@ -669,15 +809,29 @@ fn abort_before_commit_refuses_switched_and_health_checking_without_writes() {
     let switched_before = snapshot_tree(temp.path());
     let err = recovery::abort_before_commit(&config, &tx_dir, "不应被接受")
         .expect_err("已切换的新版不得按提交前失败中止");
-    assert_eq!(err, "事务 tx-post 的阶段 switched 可能已经改动安装，拒绝按提交前失败中止");
-    assert_eq!(snapshot_tree(temp.path()), switched_before, "拒绝中止时不得改盘");
+    assert_eq!(
+        err,
+        "事务 tx-post 的阶段 switched 可能已经改动安装，拒绝按提交前失败中止"
+    );
+    assert_eq!(
+        snapshot_tree(temp.path()),
+        switched_before,
+        "拒绝中止时不得改盘"
+    );
 
     advance_plain(&tx_dir, tx::TransactionPhase::HealthChecking);
     let health_before = snapshot_tree(temp.path());
     let err = recovery::abort_before_commit(&config, &tx_dir, "不应被接受")
         .expect_err("健康检查中的新版不得按提交前失败中止");
-    assert_eq!(err, "事务 tx-post 的阶段 health-checking 可能已经改动安装，拒绝按提交前失败中止");
-    assert_eq!(snapshot_tree(temp.path()), health_before, "拒绝中止时不得改盘");
+    assert_eq!(
+        err,
+        "事务 tx-post 的阶段 health-checking 可能已经改动安装，拒绝按提交前失败中止"
+    );
+    assert_eq!(
+        snapshot_tree(temp.path()),
+        health_before,
+        "拒绝中止时不得改盘"
+    );
     let state = tx_state(&tx_dir);
     assert_eq!(state.phase, tx::TransactionPhase::HealthChecking);
     assert!(state.result.is_none());
@@ -711,17 +865,24 @@ fn abort_before_commit_reports_existing_committed_and_rollback_failed_terminals_
             warnings: Vec::new(),
         }
     );
-    assert_eq!(snapshot_tree(temp.path()), committed_before, "Committed 终态不得被改写");
+    assert_eq!(
+        snapshot_tree(temp.path()),
+        committed_before,
+        "Committed 终态不得被改写"
+    );
     let state = tx_state(&tx_dir);
     assert_eq!(state.phase, tx::TransactionPhase::Committed);
-    assert_eq!(state.result.as_ref().expect("成功结果").outcome, tx::TransactionOutcome::Success);
+    assert_eq!(
+        state.result.as_ref().expect("成功结果").outcome,
+        tx::TransactionOutcome::Success
+    );
 
     // RollbackFailed：保留失败状态并返回 RollbackFailed，不允许改成 aborted 或成功。
     let temp = TestDir::new("cr22-abort-terminal-failed");
     let (config, tx_dir, install_root) = switched_macos(&temp, "tx-failed");
     fs::remove_dir_all(tx::backup_dir(&tx_dir).join(MAC_APP)).expect("删除备份以制造回滚失败");
-    let failed = recovery::rollback_after_health_failure(&config, &tx_dir)
-        .expect("回滚失败仍以回执返回");
+    let failed =
+        recovery::rollback_after_health_failure(&config, &tx_dir).expect("回滚失败仍以回执返回");
     assert_eq!(failed.status, RecoveryStatus::RollbackFailed);
     let failed_before = snapshot_tree(temp.path());
     let receipt = recovery::abort_before_commit(&config, &tx_dir, "回滚失败后不得改成 aborted")
@@ -731,7 +892,11 @@ fn abort_before_commit_reports_existing_committed_and_rollback_failed_terminals_
     assert_eq!(receipt.phase, Some(tx::TransactionPhase::RollbackFailed));
     assert_eq!(receipt.message, failed.message);
     assert!(receipt.warnings.is_empty());
-    assert_eq!(snapshot_tree(temp.path()), failed_before, "RollbackFailed 终态不得被改写");
+    assert_eq!(
+        snapshot_tree(temp.path()),
+        failed_before,
+        "RollbackFailed 终态不得被改写"
+    );
     let state = tx_state(&tx_dir);
     assert_eq!(state.phase, tx::TransactionPhase::RollbackFailed);
     let result = state.result.as_ref().expect("回滚失败结果");
@@ -754,15 +919,33 @@ fn abort_and_rollback_refuse_unknown_or_corrupt_transactions_without_writes() {
     ] {
         advance_plain(&tx_dir, step);
     }
-    fs::write(tx::state_path(&tx_dir), b"{\"schemaVersion\":1,\"transactionId\":").expect("写损坏 state.json");
-    fs::write(tx::changes_log_path(&tx_dir), "这不是一条变化日志\n".as_bytes()).expect("写损坏 changes.log");
+    fs::write(
+        tx::state_path(&tx_dir),
+        b"{\"schemaVersion\":1,\"transactionId\":",
+    )
+    .expect("写损坏 state.json");
+    fs::write(
+        tx::changes_log_path(&tx_dir),
+        "这不是一条变化日志\n".as_bytes(),
+    )
+    .expect("写损坏 changes.log");
     let before = snapshot_tree(temp.path());
-    let err = recovery::abort_before_commit(&config, &tx_dir, "中断").expect_err("损坏事务不得持久中止");
+    let err =
+        recovery::abort_before_commit(&config, &tx_dir, "中断").expect_err("损坏事务不得持久中止");
     assert!(err.starts_with("事务状态不完整："), "err = {err}");
-    assert_eq!(snapshot_tree(temp.path()), before, "Unknown 事务拒绝中止时不得写盘");
-    let err = recovery::rollback_after_health_failure(&config, &tx_dir).expect_err("损坏事务不得回滚");
+    assert_eq!(
+        snapshot_tree(temp.path()),
+        before,
+        "Unknown 事务拒绝中止时不得写盘"
+    );
+    let err =
+        recovery::rollback_after_health_failure(&config, &tx_dir).expect_err("损坏事务不得回滚");
     assert!(err.starts_with("事务状态不完整："), "err = {err}");
-    assert_eq!(snapshot_tree(temp.path()), before, "Unknown 事务拒绝回滚时不得写盘");
+    assert_eq!(
+        snapshot_tree(temp.path()),
+        before,
+        "Unknown 事务拒绝回滚时不得写盘"
+    );
     let view = tx::load_transaction(&tx_dir).expect("仍可读取 Unknown 视图");
     assert!(view.is_unknown());
     assert_eq!(view.phase, tx::TransactionPhase::Unknown);
@@ -774,18 +957,42 @@ fn abort_and_rollback_refuse_unknown_or_corrupt_transactions_without_writes() {
     log.extend_from_slice(b"garbage-after-valid-log\n");
     fs::write(tx::changes_log_path(&tx_dir), &log).expect("追加损坏日志行");
     let before = snapshot_tree(temp.path());
-    let err = recovery::rollback_after_health_failure(&config, &tx_dir).expect_err("日志损坏不得按 switched 恢复");
-    assert!(err.starts_with("事务状态不完整：state=None; log=Some("), "err = {err}");
+    let err = recovery::rollback_after_health_failure(&config, &tx_dir)
+        .expect_err("日志损坏不得按 switched 恢复");
+    assert!(
+        err.starts_with("事务状态不完整：state=None; log=Some("),
+        "err = {err}"
+    );
     assert!(err.contains("变化日志"), "err = {err}");
-    assert_eq!(snapshot_tree(temp.path()), before, "损坏日志拒绝恢复时不得写盘");
-    let err = recovery::abort_before_commit(&config, &tx_dir, "中断").expect_err("未知事务不得写 aborted");
+    assert_eq!(
+        snapshot_tree(temp.path()),
+        before,
+        "损坏日志拒绝恢复时不得写盘"
+    );
+    let err = recovery::abort_before_commit(&config, &tx_dir, "中断")
+        .expect_err("未知事务不得写 aborted");
     assert!(err.starts_with("事务状态不完整："), "err = {err}");
-    assert_eq!(snapshot_tree(temp.path()), before, "损坏日志拒绝中止时不得写盘");
+    assert_eq!(
+        snapshot_tree(temp.path()),
+        before,
+        "损坏日志拒绝中止时不得写盘"
+    );
     assert_macos_version(&install_root, NEW_VERSION);
     let view = tx::load_transaction(&tx_dir).expect("读取未知视图");
     assert!(view.is_unknown(), "日志损坏时整体事务必须视为未知");
-    assert!(view.log_problem.as_deref().unwrap_or("").contains("变化日志"), "log_problem: {:?}", view.log_problem);
-    assert!(view.state_problem.is_none(), "state.json 本身仍可解析：{:?}", view.state_problem);
+    assert!(
+        view.log_problem
+            .as_deref()
+            .unwrap_or("")
+            .contains("变化日志"),
+        "log_problem: {:?}",
+        view.log_problem
+    );
+    assert!(
+        view.state_problem.is_none(),
+        "state.json 本身仍可解析：{:?}",
+        view.state_problem
+    );
 
     // C. 事务目录与 config 不匹配（另一配置目录下同名事务）→ 绑定校验拒绝，两个目录都无写入。
     let temp = TestDir::new("cr22-binding-a");
@@ -794,11 +1001,17 @@ fn abort_and_rollback_refuse_unknown_or_corrupt_transactions_without_writes() {
     let (_foreign_config, foreign_dir, _) = prepare_macos(&foreign, "tx-same-id");
     let before_a = snapshot_tree(temp.path());
     let before_b = snapshot_tree(foreign.path());
-    let err = recovery::abort_before_commit(&config, &foreign_dir, "错误绑定").expect_err("错误目录绑定必须拒绝");
+    let err = recovery::abort_before_commit(&config, &foreign_dir, "错误绑定")
+        .expect_err("错误目录绑定必须拒绝");
     assert!(err.starts_with("事务目录绑定不一致："), "err = {err}");
     assert_eq!(snapshot_tree(temp.path()), before_a, "绑定拒绝不得改本目录");
-    assert_eq!(snapshot_tree(foreign.path()), before_b, "绑定拒绝不得改外来事务目录");
-    let err = recovery::rollback_after_health_failure(&config, &foreign_dir).expect_err("错误目录绑定必须拒绝回滚");
+    assert_eq!(
+        snapshot_tree(foreign.path()),
+        before_b,
+        "绑定拒绝不得改外来事务目录"
+    );
+    let err = recovery::rollback_after_health_failure(&config, &foreign_dir)
+        .expect_err("错误目录绑定必须拒绝回滚");
     assert!(err.starts_with("事务目录绑定不一致："), "err = {err}");
     assert_eq!(snapshot_tree(temp.path()), before_a);
     assert_eq!(snapshot_tree(foreign.path()), before_b);
@@ -820,15 +1033,24 @@ fn macos_health_failure_restores_old_bundle_removes_quarantined_new_and_persists
     drive_to_switching(&tx_dir);
     let outcome = switch::switch_managed_install(&config, &tx_dir).expect("macOS 切换应成功");
     assert_eq!(outcome.phase, tx::TransactionPhase::Switched);
-    assert_eq!(snapshot_tree(&install_root), new_tree, "切换后安装根应是新版完整树");
-    assert_eq!(snapshot_tree(&backup_app), old_tree, "切换后备份应是旧版完整树");
+    assert_eq!(
+        snapshot_tree(&install_root),
+        new_tree,
+        "切换后安装根应是新版完整树"
+    );
+    assert_eq!(
+        snapshot_tree(&backup_app),
+        old_tree,
+        "切换后备份应是旧版完整树"
+    );
     advance_plain(&tx_dir, tx::TransactionPhase::HealthChecking);
     let before_recovery = tx_state(&tx_dir);
     assert_eq!(before_recovery.phase, tx::TransactionPhase::HealthChecking);
     assert!(before_recovery.result.is_none());
     let parent = install_root.parent().expect("安装根父目录").to_path_buf();
 
-    let receipt = recovery::rollback_after_health_failure(&config, &tx_dir).expect("macOS 健康失败恢复应成功");
+    let receipt = recovery::rollback_after_health_failure(&config, &tx_dir)
+        .expect("macOS 健康失败恢复应成功");
     let expected_message = expected_healthy_old_message();
     assert_eq!(
         receipt,
@@ -843,21 +1065,47 @@ fn macos_health_failure_restores_old_bundle_removes_quarantined_new_and_persists
 
     let state = tx_state(&tx_dir);
     assert_eq!(state.phase, tx::TransactionPhase::RolledBackHealthFailed);
-    assert_eq!(state.rollback_reason, Some(tx::RollbackReason::HealthFailed));
+    assert_eq!(
+        state.rollback_reason,
+        Some(tx::RollbackReason::HealthFailed)
+    );
     let result = state.result.clone().expect("回滚后必须有持久结果");
-    assert_eq!(result.outcome, tx::TransactionOutcome::FirstStartFailedRolledBack);
-    assert_ne!(result.outcome, tx::TransactionOutcome::Success, "回滚成功绝不等同于更新成功");
+    assert_eq!(
+        result.outcome,
+        tx::TransactionOutcome::FirstStartFailedRolledBack
+    );
+    assert_ne!(
+        result.outcome,
+        tx::TransactionOutcome::Success,
+        "回滚成功绝不等同于更新成功"
+    );
     assert_eq!(result.message, expected_message);
     assert!(!result.at.trim().is_empty());
-    assert_eq!(state.revision, before_recovery.revision + 2, "健康失败恢复先写 rolling-back、再写终态，共推进两次修订");
+    assert_eq!(
+        state.revision,
+        before_recovery.revision + 2,
+        "健康失败恢复先写 rolling-back、再写终态，共推进两次修订"
+    );
     assert_eq!(state.transaction_id, "tx-macos-health");
     assert_eq!(state.version, NEW_VERSION);
 
-    assert_eq!(snapshot_tree(&install_root), old_tree, "旧版应用包应完整回到安装根");
+    assert_eq!(
+        snapshot_tree(&install_root),
+        old_tree,
+        "旧版应用包应完整回到安装根"
+    );
     assert_macos_version(&install_root, OLD_VERSION);
     assert_eq!(snapshot_tree(&backup_app), old_tree, "旧版完整备份必须保留");
-    assert_eq!(snapshot_tree(&new_unpacked), new_tree, "新版解包证据不应被删除或改写");
-    assert_eq!(hidden_leftovers(&parent), Vec::<String>::new(), "恢复暂存/隔离目录不应残留");
+    assert_eq!(
+        snapshot_tree(&new_unpacked),
+        new_tree,
+        "新版解包证据不应被删除或改写"
+    );
+    assert_eq!(
+        hidden_leftovers(&parent),
+        Vec::<String>::new(),
+        "恢复暂存/隔离目录不应残留"
+    );
 
     // 回滚后 switch.log 记录恢复说明；supervisor.log 留下开始与完成的诊断。
     let root_text = install_root.to_string_lossy().into_owned();
@@ -871,9 +1119,16 @@ fn macos_health_failure_restores_old_bundle_removes_quarantined_new_and_persists
     assert_eq!(notes.len(), 1, "应有一条恢复 Note：{notes:?}");
     assert_eq!(notes[0].target, root_text);
     assert_eq!(notes[0].backup.as_deref(), Some(backup_text.as_str()));
-    assert_eq!(notes[0].detail, "首次启动健康失败，已从完整旧版应用备份恢复安装根");
-    let supervisor_log = fs::read_to_string(tx::supervisor_log_path(&tx_dir)).expect("应写 supervisor.log");
-    assert!(supervisor_log.contains("开始仅恢复事务备份中的旧安装"), "{supervisor_log}");
+    assert_eq!(
+        notes[0].detail,
+        "首次启动健康失败，已从完整旧版应用备份恢复安装根"
+    );
+    let supervisor_log =
+        fs::read_to_string(tx::supervisor_log_path(&tx_dir)).expect("应写 supervisor.log");
+    assert!(
+        supervisor_log.contains("开始仅恢复事务备份中的旧安装"),
+        "{supervisor_log}"
+    );
     assert!(supervisor_log.contains("回滚完成"), "{supervisor_log}");
 
     let (latest, warnings) = recovery::latest_persisted_result(&config).expect("读取最新持久结果");
@@ -896,7 +1151,8 @@ fn macos_health_failure_restores_old_bundle_removes_quarantined_new_and_persists
     let log_mtime = modified(&tx::changes_log_path(&tx_dir));
     let switch_mtime = modified(&tx::switch_log_path(&tx_dir));
     let supervisor_mtime = modified(&tx::supervisor_log_path(&tx_dir));
-    let again = recovery::rollback_after_health_failure(&config, &tx_dir).expect("终态再次调用应幂等");
+    let again =
+        recovery::rollback_after_health_failure(&config, &tx_dir).expect("终态再次调用应幂等");
     assert_eq!(
         again,
         RecoveryReceipt {
@@ -907,11 +1163,18 @@ fn macos_health_failure_restores_old_bundle_removes_quarantined_new_and_persists
             warnings: Vec::new(),
         }
     );
-    assert_eq!(snapshot_tree(temp.path()), after_first, "重复调用不得改写任何文件");
+    assert_eq!(
+        snapshot_tree(temp.path()),
+        after_first,
+        "重复调用不得改写任何文件"
+    );
     assert_eq!(modified(&tx::state_path(&tx_dir)), state_mtime);
     assert_eq!(modified(&tx::changes_log_path(&tx_dir)), log_mtime);
     assert_eq!(modified(&tx::switch_log_path(&tx_dir)), switch_mtime);
-    assert_eq!(modified(&tx::supervisor_log_path(&tx_dir)), supervisor_mtime);
+    assert_eq!(
+        modified(&tx::supervisor_log_path(&tx_dir)),
+        supervisor_mtime
+    );
     assert_eq!(tx_state(&tx_dir), state);
     assert_eq!(snapshot_tree(&install_root), old_tree);
     assert_eq!(snapshot_tree(&backup_app), old_tree);
@@ -923,12 +1186,19 @@ fn macos_health_rollback_accepts_switched_and_persisted_rolling_back() {
     let temp = TestDir::new("cr22-macos-from-switched");
     let (config, tx_dir, install_root) = switched_macos(&temp, "tx-from-switched");
     let old_tree = snapshot_tree(&tx::backup_dir(&tx_dir).join(MAC_APP));
-    let receipt = recovery::rollback_after_health_failure(&config, &tx_dir).expect("Switched 可直接恢复");
+    let receipt =
+        recovery::rollback_after_health_failure(&config, &tx_dir).expect("Switched 可直接恢复");
     assert_eq!(receipt.status, RecoveryStatus::RolledBack);
-    assert_eq!(receipt.phase, Some(tx::TransactionPhase::RolledBackHealthFailed));
+    assert_eq!(
+        receipt.phase,
+        Some(tx::TransactionPhase::RolledBackHealthFailed)
+    );
     let state = tx_state(&tx_dir);
     assert_eq!(state.phase, tx::TransactionPhase::RolledBackHealthFailed);
-    assert_eq!(state.rollback_reason, Some(tx::RollbackReason::HealthFailed));
+    assert_eq!(
+        state.rollback_reason,
+        Some(tx::RollbackReason::HealthFailed)
+    );
     assert_eq!(snapshot_tree(&install_root), old_tree);
     assert_macos_version(&install_root, OLD_VERSION);
 
@@ -948,15 +1218,25 @@ fn macos_health_rollback_accepts_switched_and_persisted_rolling_back() {
     let mid = tx_state(&tx_dir);
     assert_eq!(mid.phase, tx::TransactionPhase::RollingBack);
     assert!(mid.result.is_none());
-    let receipt = recovery::rollback_after_health_failure(&config, &tx_dir).expect("从 rolling-back 续做应成功");
+    let receipt = recovery::rollback_after_health_failure(&config, &tx_dir)
+        .expect("从 rolling-back 续做应成功");
     assert_eq!(receipt.status, RecoveryStatus::RolledBack);
-    assert_eq!(receipt.phase, Some(tx::TransactionPhase::RolledBackHealthFailed));
+    assert_eq!(
+        receipt.phase,
+        Some(tx::TransactionPhase::RolledBackHealthFailed)
+    );
     let state = tx_state(&tx_dir);
     assert_eq!(state.phase, tx::TransactionPhase::RolledBackHealthFailed);
-    assert_eq!(state.rollback_reason, Some(tx::RollbackReason::HealthFailed));
+    assert_eq!(
+        state.rollback_reason,
+        Some(tx::RollbackReason::HealthFailed)
+    );
     assert_eq!(state.revision, mid.revision + 1);
     assert_eq!(snapshot_tree(&install_root), old_tree);
-    assert_eq!(tx_state(&tx_dir).result.as_ref().expect("结果").outcome, tx::TransactionOutcome::FirstStartFailedRolledBack);
+    assert_eq!(
+        tx_state(&tx_dir).result.as_ref().expect("结果").outcome,
+        tx::TransactionOutcome::FirstStartFailedRolledBack
+    );
 
     // 已提交事务：不是可再次回滚的终态，拒绝进入恢复流程且不改盘。
     let temp = TestDir::new("cr22-macos-rollback-after-committed");
@@ -973,12 +1253,22 @@ fn macos_health_rollback_accepts_switched_and_persisted_rolling_back() {
     let before = snapshot_tree(temp.path());
     let err = recovery::rollback_after_health_failure(&config, &tx_dir)
         .expect_err("Committed 终态不得按首次启动健康失败回滚");
-    assert_eq!(err, "事务 tx-already-committed 已处于终态 committed，不能按首次启动健康失败再次回滚");
-    assert_eq!(snapshot_tree(temp.path()), before, "已提交事务不得被回滚或改写");
+    assert_eq!(
+        err,
+        "事务 tx-already-committed 已处于终态 committed，不能按首次启动健康失败再次回滚"
+    );
+    assert_eq!(
+        snapshot_tree(temp.path()),
+        before,
+        "已提交事务不得被回滚或改写"
+    );
     assert_macos_version(&install_root, NEW_VERSION);
     let state = tx_state(&tx_dir);
     assert_eq!(state.phase, tx::TransactionPhase::Committed);
-    assert_eq!(state.result.as_ref().expect("成功结果").outcome, tx::TransactionOutcome::Success);
+    assert_eq!(
+        state.result.as_ref().expect("成功结果").outcome,
+        tx::TransactionOutcome::Success
+    );
 
     // 提交前中止终态（Aborted）：同样不属于健康失败恢复可处理的终态，拒绝且零写入。
     let temp = TestDir::new("cr22-macos-rollback-after-aborted");
@@ -987,12 +1277,18 @@ fn macos_health_rollback_accepts_switched_and_persisted_rolling_back() {
     let before = snapshot_tree(temp.path());
     let err = recovery::rollback_after_health_failure(&config, &tx_dir)
         .expect_err("Aborted 终态不得按首次启动健康失败回滚");
-    assert_eq!(err, "事务 tx-already-aborted 已处于终态 aborted，不能按首次启动健康失败再次回滚");
+    assert_eq!(
+        err,
+        "事务 tx-already-aborted 已处于终态 aborted，不能按首次启动健康失败再次回滚"
+    );
     assert_eq!(snapshot_tree(temp.path()), before);
     assert_macos_version(&install_root, OLD_VERSION);
     let state = tx_state(&tx_dir);
     assert_eq!(state.phase, tx::TransactionPhase::Aborted);
-    assert_eq!(state.result.as_ref().expect("中止结果").outcome, tx::TransactionOutcome::Aborted);
+    assert_eq!(
+        state.result.as_ref().expect("中止结果").outcome,
+        tx::TransactionOutcome::Aborted
+    );
 }
 
 #[test]
@@ -1001,8 +1297,12 @@ fn health_rollback_refuses_precommit_and_switch_failed_reason_without_writes() {
     let temp = TestDir::new("cr22-rollback-early");
     let (config, tx_dir, _install_root) = prepare_macos(&temp, "tx-early");
     let before = snapshot_tree(temp.path());
-    let err = recovery::rollback_after_health_failure(&config, &tx_dir).expect_err("created 不允许健康失败恢复");
-    assert_eq!(err, "事务 tx-early 当前阶段 created 不适用于首次启动失败恢复");
+    let err = recovery::rollback_after_health_failure(&config, &tx_dir)
+        .expect_err("created 不允许健康失败恢复");
+    assert_eq!(
+        err,
+        "事务 tx-early 当前阶段 created 不适用于首次启动失败恢复"
+    );
     assert_eq!(snapshot_tree(temp.path()), before);
     for step in [
         tx::TransactionPhase::Downloading,
@@ -1014,8 +1314,12 @@ fn health_rollback_refuses_precommit_and_switch_failed_reason_without_writes() {
         advance_plain(&tx_dir, step);
     }
     let before = snapshot_tree(temp.path());
-    let err = recovery::rollback_after_health_failure(&config, &tx_dir).expect_err("commit-pending 不允许健康失败恢复");
-    assert_eq!(err, "事务 tx-early 当前阶段 commit-pending 不适用于首次启动失败恢复");
+    let err = recovery::rollback_after_health_failure(&config, &tx_dir)
+        .expect_err("commit-pending 不允许健康失败恢复");
+    assert_eq!(
+        err,
+        "事务 tx-early 当前阶段 commit-pending 不适用于首次启动失败恢复"
+    );
     assert_eq!(snapshot_tree(temp.path()), before);
     assert_eq!(tx_state(&tx_dir).phase, tx::TransactionPhase::CommitPending);
 
@@ -1034,12 +1338,18 @@ fn health_rollback_refuses_precommit_and_switch_failed_reason_without_writes() {
     let before = snapshot_tree(temp.path());
     let err = recovery::rollback_after_health_failure(&config, &tx_dir)
         .expect_err("switch-failed 不允许走健康失败恢复");
-    assert_eq!(err, "事务 tx-wrong-reason 当前阶段 rolling-back 不适用于首次启动失败恢复");
+    assert_eq!(
+        err,
+        "事务 tx-wrong-reason 当前阶段 rolling-back 不适用于首次启动失败恢复"
+    );
     assert_eq!(snapshot_tree(temp.path()), before, "拒绝分支不得写盘");
     assert_macos_version(&install_root, NEW_VERSION);
     let state = tx_state(&tx_dir);
     assert_eq!(state.phase, tx::TransactionPhase::RollingBack);
-    assert_eq!(state.rollback_reason, Some(tx::RollbackReason::SwitchFailed));
+    assert_eq!(
+        state.rollback_reason,
+        Some(tx::RollbackReason::SwitchFailed)
+    );
     assert!(state.result.is_none());
 }
 
@@ -1068,7 +1378,10 @@ fn windows_health_failure_restores_each_managed_file_in_reverse_keeps_backup_and
     for rel in WINDOWS_RELS {
         let backup_bytes = fs::read(backup_dir.join(rel)).expect("读取旧版备份字节");
         let new_bytes = fs::read(install_root.join(rel)).expect("读取新版字节");
-        assert_ne!(backup_bytes, new_bytes, "切换后 {rel} 应为新版，旧版在备份中");
+        assert_ne!(
+            backup_bytes, new_bytes,
+            "切换后 {rel} 应为新版，旧版在备份中"
+        );
         assert!(backup_bytes != new_bytes);
         expected_after.insert((*rel).to_string(), ('f', backup_bytes));
     }
@@ -1095,38 +1408,95 @@ fn windows_health_failure_restores_each_managed_file_in_reverse_keeps_backup_and
     );
     let state = tx_state(&tx_dir);
     assert_eq!(state.phase, tx::TransactionPhase::RolledBackHealthFailed);
-    assert_eq!(state.rollback_reason, Some(tx::RollbackReason::HealthFailed));
+    assert_eq!(
+        state.rollback_reason,
+        Some(tx::RollbackReason::HealthFailed)
+    );
     let result = state.result.clone().expect("回滚后必须有持久结果");
-    assert_eq!(result.outcome, tx::TransactionOutcome::FirstStartFailedRolledBack);
+    assert_eq!(
+        result.outcome,
+        tx::TransactionOutcome::FirstStartFailedRolledBack
+    );
     assert_eq!(result.message, expected_message);
     assert!(!result.at.trim().is_empty());
-    assert_eq!(state.revision, before_recovery.revision + 2, "健康失败恢复先写 rolling-back、再写终态，共推进两次修订");
+    assert_eq!(
+        state.revision,
+        before_recovery.revision + 2,
+        "健康失败恢复先写 rolling-back、再写终态，共推进两次修订"
+    );
 
     // 三个受管文件逐字恢复为旧版；用户文件保持；没有残留临时文件或隐藏目录。
-    assert_eq!(snapshot_tree(&install_root), expected_after, "安装根应恰好是新版用户数据 + 旧版受管文件");
+    assert_eq!(
+        snapshot_tree(&install_root),
+        expected_after,
+        "安装根应恰好是新版用户数据 + 旧版受管文件"
+    );
     for rel in WINDOWS_RELS {
-        assert_eq!(fs::read(install_root.join(rel)).expect("读取恢复文件"), fs::read(backup_dir.join(rel)).expect("读取备份"), "{rel} 应与旧版备份逐字一致");
+        assert_eq!(
+            fs::read(install_root.join(rel)).expect("读取恢复文件"),
+            fs::read(backup_dir.join(rel)).expect("读取备份"),
+            "{rel} 应与旧版备份逐字一致"
+        );
     }
     assert_windows_version(&install_root, OLD_VERSION);
-    assert_eq!(fs::read_to_string(install_root.join("user-notes.txt")).expect("用户笔记"), "用户自己的笔记，不属于受管文件\n");
-    assert_eq!(fs::read_to_string(install_root.join("dsh-data/session.json")).expect("dsh 数据"), "{\"session\":\"keep-me\"}\n");
-    assert_eq!(fs::read_to_string(install_root.join("debug.log")).expect("日志"), "旧版运行日志，不应被恢复覆盖\n");
-    assert_eq!(hidden_leftovers(&install_root), Vec::<String>::new(), "不应残留 .dsh-web-launcher-* 临时文件");
-    assert_eq!(snapshot_tree(&backup_dir), backup_snapshot, "完整旧版备份必须保留且不被改写");
-    assert_eq!(snapshot_tree(&tx::unpacked_dir(&tx_dir)), unpacked_before, "新版解包证据不应被删除或改写");
+    assert_eq!(
+        fs::read_to_string(install_root.join("user-notes.txt")).expect("用户笔记"),
+        "用户自己的笔记，不属于受管文件\n"
+    );
+    assert_eq!(
+        fs::read_to_string(install_root.join("dsh-data/session.json")).expect("dsh 数据"),
+        "{\"session\":\"keep-me\"}\n"
+    );
+    assert_eq!(
+        fs::read_to_string(install_root.join("debug.log")).expect("日志"),
+        "旧版运行日志，不应被恢复覆盖\n"
+    );
+    assert_eq!(
+        hidden_leftovers(&install_root),
+        Vec::<String>::new(),
+        "不应残留 .dsh-web-launcher-* 临时文件"
+    );
+    assert_eq!(
+        snapshot_tree(&backup_dir),
+        backup_snapshot,
+        "完整旧版备份必须保留且不被改写"
+    );
+    assert_eq!(
+        snapshot_tree(&tx::unpacked_dir(&tx_dir)),
+        unpacked_before,
+        "新版解包证据不应被删除或改写"
+    );
 
     // switch.log 的 Note 顺序即实际恢复顺序：受管清单逆序 README.md → launcher-install.json → dsh-web-launcher.exe。
     let steps = tx::read_switch_log(&tx_dir).expect("读取 switch.log");
-    let notes: Vec<&tx::SwitchStep> = steps.iter().filter(|step| step.kind == tx::SwitchStepKind::Note).collect();
+    let notes: Vec<&tx::SwitchStep> = steps
+        .iter()
+        .filter(|step| step.kind == tx::SwitchStepKind::Note)
+        .collect();
     let note_targets: Vec<String> = notes.iter().map(|step| step.target.clone()).collect();
-    let expected_targets: Vec<String> = WINDOWS_RELS.iter().rev().map(|rel| install_root.join(rel).to_string_lossy().into_owned()).collect();
-    assert_eq!(note_targets, expected_targets, "必须按受管清单逆序逐个恢复并记录");
+    let expected_targets: Vec<String> = WINDOWS_RELS
+        .iter()
+        .rev()
+        .map(|rel| install_root.join(rel).to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        note_targets, expected_targets,
+        "必须按受管清单逆序逐个恢复并记录"
+    );
     for (step, rel) in notes.iter().zip(WINDOWS_RELS.iter().rev()) {
         let rel = *rel;
-        assert_eq!(step.backup.as_deref(), Some(backup_dir.join(rel).to_string_lossy().as_ref()), "{rel} Note 应指向旧版备份");
-        assert_eq!(step.detail, format!("首次启动健康失败，已从完整旧版备份恢复 {rel}"));
+        assert_eq!(
+            step.backup.as_deref(),
+            Some(backup_dir.join(rel).to_string_lossy().as_ref()),
+            "{rel} Note 应指向旧版备份"
+        );
+        assert_eq!(
+            step.detail,
+            format!("首次启动健康失败，已从完整旧版备份恢复 {rel}")
+        );
     }
-    let supervisor_log = fs::read_to_string(tx::supervisor_log_path(&tx_dir)).expect("应写 supervisor.log");
+    let supervisor_log =
+        fs::read_to_string(tx::supervisor_log_path(&tx_dir)).expect("应写 supervisor.log");
     assert!(supervisor_log.contains("回滚完成"), "{supervisor_log}");
 
     let (latest, warnings) = recovery::latest_persisted_result(&config).expect("读取最新持久结果");
@@ -1149,7 +1519,8 @@ fn windows_health_failure_restores_each_managed_file_in_reverse_keeps_backup_and
     let log_mtime = modified(&tx::changes_log_path(&tx_dir));
     let switch_mtime = modified(&tx::switch_log_path(&tx_dir));
     let supervisor_mtime = modified(&tx::supervisor_log_path(&tx_dir));
-    let again = recovery::rollback_after_health_failure(&config, &tx_dir).expect("终态再次调用应幂等");
+    let again =
+        recovery::rollback_after_health_failure(&config, &tx_dir).expect("终态再次调用应幂等");
     assert_eq!(
         again,
         RecoveryReceipt {
@@ -1160,33 +1531,45 @@ fn windows_health_failure_restores_each_managed_file_in_reverse_keeps_backup_and
             warnings: Vec::new(),
         }
     );
-    assert_eq!(snapshot_tree(temp.path()), after_first, "重复调用不得改写任何文件");
+    assert_eq!(
+        snapshot_tree(temp.path()),
+        after_first,
+        "重复调用不得改写任何文件"
+    );
     assert_eq!(modified(&tx::state_path(&tx_dir)), state_mtime);
     assert_eq!(modified(&tx::changes_log_path(&tx_dir)), log_mtime);
     assert_eq!(modified(&tx::switch_log_path(&tx_dir)), switch_mtime);
-    assert_eq!(modified(&tx::supervisor_log_path(&tx_dir)), supervisor_mtime);
+    assert_eq!(
+        modified(&tx::supervisor_log_path(&tx_dir)),
+        supervisor_mtime
+    );
     assert_eq!(tx_state(&tx_dir), state);
 }
-
 
 // ---------------------------------------------------------------------------
 // 7. latest_persisted_result：忽略损坏/未知/孤儿条目并给 warning，选择最新有效结果
 // ---------------------------------------------------------------------------
 
 #[test]
-fn latest_persisted_result_skips_corrupt_unknown_and_orphan_entries_with_warnings_and_picks_newest() {
+fn latest_persisted_result_skips_corrupt_unknown_and_orphan_entries_with_warnings_and_picks_newest()
+{
     let temp = TestDir::new("cr22-latest-empty");
     let config = config_for(&temp);
     write_file(&config, "{\"port\":12345}\n");
-    let (latest, warnings) = recovery::latest_persisted_result(&config).expect("空历史应返回空结果");
+    let (latest, warnings) =
+        recovery::latest_persisted_result(&config).expect("空历史应返回空结果");
     assert_eq!(latest, None);
     assert!(warnings.is_empty(), "warnings: {warnings:?}");
-    assert!(!tx::transactions_root(&config).exists(), "只读读取不得创建事务目录");
+    assert!(
+        !tx::transactions_root(&config).exists(),
+        "只读读取不得创建事务目录"
+    );
 
     // 仅有一个非终态事务：不展示结果也不告警。
     let temp_pending = TestDir::new("cr22-latest-pending");
     let (config_pending, tx_pending, _) = prepare_macos(&temp_pending, "tx-latest-pending");
-    let (latest, warnings) = recovery::latest_persisted_result(&config_pending).expect("读取非终态事务");
+    let (latest, warnings) =
+        recovery::latest_persisted_result(&config_pending).expect("读取非终态事务");
     assert_eq!(latest, None);
     assert!(warnings.is_empty(), "非终态事务不应告警：{warnings:?}");
     assert_eq!(tx_state(&tx_pending).phase, tx::TransactionPhase::Created);
@@ -1211,7 +1594,10 @@ fn latest_persisted_result_skips_corrupt_unknown_and_orphan_entries_with_warning
         message: "旧的成功结果".to_string(),
         at: "2030-01-01T00:00:00Z".to_string(),
     };
-    assert_eq!(old_state.result.as_ref().expect("旧结果").at, old_expected.at);
+    assert_eq!(
+        old_state.result.as_ref().expect("旧结果").at,
+        old_expected.at
+    );
 
     // 第二个真实提交的新版事务来自独立夹具目录，复制到同一个事务根。
     let temp_new = TestDir::new("cr22-latest-newer");
@@ -1233,13 +1619,18 @@ fn latest_persisted_result_skips_corrupt_unknown_and_orphan_entries_with_warning
     fs::create_dir_all(root.join("tx-orphan")).unwrap();
     fs::create_dir_all(root.join("tx-corrupt")).unwrap();
     fs::write(tx::state_path(&root.join("tx-corrupt")), b"not-json").unwrap();
-    fs::write(tx::changes_log_path(&root.join("tx-corrupt")), b"not-json\n").unwrap();
+    fs::write(
+        tx::changes_log_path(&root.join("tx-corrupt")),
+        b"not-json\n",
+    )
+    .unwrap();
     fs::write(root.join("stray-entry"), b"not a transaction directory").unwrap();
     fs::create_dir_all(root.join("bad name")).unwrap();
     let alias = root.join("tx-alias-old");
     copy_tree(&old_dir, &alias);
 
-    let (latest, mut warnings) = recovery::latest_persisted_result(&config).expect("混合历史仍应可读");
+    let (latest, mut warnings) =
+        recovery::latest_persisted_result(&config).expect("混合历史仍应可读");
     assert_eq!(
         latest,
         Some(PersistedUpdateResult {
@@ -1261,12 +1652,20 @@ fn latest_persisted_result_skips_corrupt_unknown_and_orphan_entries_with_warning
     ];
     expected.sort();
     assert_eq!(warnings, expected);
-    assert_eq!(tx_state(&newer).phase, tx::TransactionPhase::Committed, "读取不得改写历史状态");
+    assert_eq!(
+        tx_state(&newer).phase,
+        tx::TransactionPhase::Committed,
+        "读取不得改写历史状态"
+    );
 
     // 只回退到较旧的有效结果仍然可选；两个有效结果中以 at 优先而非目录名/写入顺序。
     fs::remove_dir_all(&newer).unwrap();
     let (latest, mut warnings) = recovery::latest_persisted_result(&config).expect("仅旧结果可读");
-    assert_eq!(latest, Some(old_expected), "旧结果仍可被选出，且不因 at 与新写入冲突而丢失");
+    assert_eq!(
+        latest,
+        Some(old_expected),
+        "旧结果仍可被选出，且不因 at 与新写入冲突而丢失"
+    );
     warnings.sort();
     assert_eq!(warnings, expected);
 
@@ -1295,10 +1694,18 @@ fn update_service_maps_persisted_results_and_survives_service_restart() {
         );
         let snap = first.snapshot();
         assert_eq!(snap.instance_id, "instance-a");
-        assert_eq!(snap.auto_check_enabled, false);
+        assert!(!snap.auto_check_enabled);
         assert_eq!(snap.current_version, env!("CARGO_PKG_VERSION"));
-        assert_eq!(snap.result.as_ref(), Some(expected), "首次构造 snapshot.result");
-        assert!(snap.warning.is_none(), "unexpected warning: {:?}", snap.warning);
+        assert_eq!(
+            snap.result.as_ref(),
+            Some(expected),
+            "首次构造 snapshot.result"
+        );
+        assert!(
+            snap.warning.is_none(),
+            "unexpected warning: {:?}",
+            snap.warning
+        );
         drop(first);
 
         let (events, _rx) = tokio::sync::broadcast::channel::<AppEvent>(16);
@@ -1310,8 +1717,16 @@ fn update_service_maps_persisted_results_and_survives_service_restart() {
         );
         let snap = second.snapshot();
         assert_eq!(snap.instance_id, "instance-b");
-        assert_eq!(snap.result.as_ref(), Some(expected), "重启后的 snapshot.result 必须原样恢复");
-        assert!(snap.warning.is_none(), "unexpected warning: {:?}", snap.warning);
+        assert_eq!(
+            snap.result.as_ref(),
+            Some(expected),
+            "重启后的 snapshot.result 必须原样恢复"
+        );
+        assert!(
+            snap.warning.is_none(),
+            "unexpected warning: {:?}",
+            snap.warning
+        );
     }
 
     // Success => InstallOutcome::Success
@@ -1365,12 +1780,15 @@ fn update_service_maps_persisted_results_and_survives_service_restart() {
     let temp = TestDir::new("cr22-service-health-rollback");
     let (config, tx_dir, _) = switched_macos(&temp, "tx-svc-health-rollback");
     advance_plain(&tx_dir, tx::TransactionPhase::HealthChecking);
-    let receipt = recovery::rollback_after_health_failure(&config, &tx_dir)
-        .expect("健康失败回滚应成功");
+    let receipt =
+        recovery::rollback_after_health_failure(&config, &tx_dir).expect("健康失败回滚应成功");
     assert_eq!(receipt.status, RecoveryStatus::RolledBack);
     let state = tx_state(&tx_dir);
     let persisted = persisted_from(&state);
-    assert_eq!(persisted.outcome, tx::TransactionOutcome::FirstStartFailedRolledBack);
+    assert_eq!(
+        persisted.outcome,
+        tx::TransactionOutcome::FirstStartFailedRolledBack
+    );
     let expected = UpdateResultView {
         transaction_id: "tx-svc-health-rollback".to_string(),
         version: NEW_VERSION.to_string(),
@@ -1404,7 +1822,10 @@ fn update_service_maps_persisted_results_and_survives_service_restart() {
     );
     let state = tx_state(&tx_dir);
     let persisted = persisted_from(&state);
-    assert_eq!(persisted.outcome, tx::TransactionOutcome::ReplacementFailedRolledBack);
+    assert_eq!(
+        persisted.outcome,
+        tx::TransactionOutcome::ReplacementFailedRolledBack
+    );
     let expected = UpdateResultView {
         transaction_id: "tx-svc-switch-rollback".to_string(),
         version: NEW_VERSION.to_string(),
@@ -1434,7 +1855,11 @@ fn update_service_maps_persisted_results_and_survives_service_restart() {
         message: persisted.message.clone(),
         at: persisted.at.clone(),
     };
-    assert!(expected.message.starts_with("首次启动健康检查失败，且旧安装恢复未完成："));
+    assert!(
+        expected
+            .message
+            .starts_with("首次启动健康检查失败，且旧安装恢复未完成：")
+    );
     assert_roundtrip(&config, &expected);
 
     // 告警透传：根目录有不属于事务的普通文件 + 一个损坏事务，但有效结果仍展示。
@@ -1484,7 +1909,8 @@ fn update_service_maps_persisted_results_and_survives_service_restart() {
     fs::create_dir_all(root.parent().unwrap()).unwrap();
     fs::write(&root, b"not a directory").unwrap();
     let (events, _rx) = tokio::sync::broadcast::channel::<AppEvent>(16);
-    let service = UpdateService::new_with_instance_id(config, events, false, "instance-bad".to_string());
+    let service =
+        UpdateService::new_with_instance_id(config, events, false, "instance-bad".to_string());
     let snap = service.snapshot();
     assert_eq!(snap.result, None);
     let warning = snap.warning.expect("应透传读取失败告警");
@@ -1502,17 +1928,19 @@ fn persist_precommit_abort_if_present_only_aborts_live_precommit_transactions() 
     let config = config_for(&temp);
     write_file(&config, "{\"port\":12345}\n");
     let absent = tx::transaction_dir(&config, "tx-persist-absent").unwrap();
-    let result = recovery::persist_precommit_abort_if_present(&config, "tx-persist-absent", "下载失败")
-        .expect("不存在的事务应安静返回");
+    let result =
+        recovery::persist_precommit_abort_if_present(&config, "tx-persist-absent", "下载失败")
+            .expect("不存在的事务应安静返回");
     assert_eq!(result, None);
     assert!(!absent.exists());
 
     // Created 阶段：持久 Aborted 并返回持久结果；重复调用幂等不重写。
     let temp = TestDir::new("cr22-persist-created");
     let (config, tx_dir, _install_root) = prepare_macos(&temp, "tx-persist-created");
-    let result = recovery::persist_precommit_abort_if_present(&config, "tx-persist-created", "下载失败")
-        .expect("Created 应允许提交前中止")
-        .expect("应返回持久中止结果");
+    let result =
+        recovery::persist_precommit_abort_if_present(&config, "tx-persist-created", "下载失败")
+            .expect("Created 应允许提交前中止")
+            .expect("应返回持久中止结果");
     let state = tx_state(&tx_dir);
     assert_eq!(state.phase, tx::TransactionPhase::Aborted);
     let persisted = persisted_from(&state);
@@ -1525,9 +1953,10 @@ fn persist_precommit_abort_if_present_only_aborts_live_precommit_transactions() 
     let before = snapshot_tree(temp.path());
     let state_mtime = modified(&tx::state_path(&tx_dir));
     let log_mtime = modified(&tx::changes_log_path(&tx_dir));
-    let again = recovery::persist_precommit_abort_if_present(&config, "tx-persist-created", "另一原因")
-        .expect("重复调用应幂等返回")
-        .expect("第二次仍应返回既有持久结果");
+    let again =
+        recovery::persist_precommit_abort_if_present(&config, "tx-persist-created", "另一原因")
+            .expect("重复调用应幂等返回")
+            .expect("第二次仍应返回既有持久结果");
     assert_eq!(again, result, "第二次调用不得重写原因或时间");
     assert_eq!(snapshot_tree(temp.path()), before);
     assert_eq!(modified(&tx::state_path(&tx_dir)), state_mtime);
@@ -1545,9 +1974,13 @@ fn persist_precommit_abort_if_present_only_aborts_live_precommit_transactions() 
     ] {
         advance_plain(&tx_dir, phase);
     }
-    let result = recovery::persist_precommit_abort_if_present(&config, "tx-persist-commit-pending", "替换前中止")
-        .expect("CommitPending 应允许提交前中止")
-        .expect("应返回持久中止结果");
+    let result = recovery::persist_precommit_abort_if_present(
+        &config,
+        "tx-persist-commit-pending",
+        "替换前中止",
+    )
+    .expect("CommitPending 应允许提交前中止")
+    .expect("应返回持久中止结果");
     let state = tx_state(&tx_dir);
     assert_eq!(state.phase, tx::TransactionPhase::Aborted);
     assert_eq!(result.outcome, tx::TransactionOutcome::Aborted);
@@ -1560,9 +1993,13 @@ fn persist_precommit_abort_if_present_only_aborts_live_precommit_transactions() 
     let temp = TestDir::new("cr22-persist-switched");
     let (config, tx_dir, _install_root) = switched_macos(&temp, "tx-persist-switched");
     let before = snapshot_tree(temp.path());
-    let err = recovery::persist_precommit_abort_if_present(&config, "tx-persist-switched", "延迟失败")
-        .expect_err("Switched 必须拒绝提交前中止");
-    assert_eq!(err, "事务 tx-persist-switched 的阶段 switched 可能已经改动安装，拒绝按提交前失败中止");
+    let err =
+        recovery::persist_precommit_abort_if_present(&config, "tx-persist-switched", "延迟失败")
+            .expect_err("Switched 必须拒绝提交前中止");
+    assert_eq!(
+        err,
+        "事务 tx-persist-switched 的阶段 switched 可能已经改动安装，拒绝按提交前失败中止"
+    );
     assert_eq!(snapshot_tree(temp.path()), before);
     assert_eq!(tx_state(&tx_dir).phase, tx::TransactionPhase::Switched);
 
@@ -1580,9 +2017,10 @@ fn persist_precommit_abort_if_present_only_aborts_live_precommit_transactions() 
     );
     let state = tx_state(&tx_dir);
     let before = snapshot_tree(temp.path());
-    let result = recovery::persist_precommit_abort_if_present(&config, "tx-persist-committed", "迟到的失败")
-        .expect("已提交返回既有结果")
-        .expect("既有成功结果应返回");
+    let result =
+        recovery::persist_precommit_abort_if_present(&config, "tx-persist-committed", "迟到的失败")
+            .expect("已提交返回既有结果")
+            .expect("既有成功结果应返回");
     assert_eq!(result, persisted_from(&state));
     assert_eq!(result.outcome, tx::TransactionOutcome::Success);
     assert_eq!(snapshot_tree(temp.path()), before);
@@ -1595,11 +2033,18 @@ fn persist_precommit_abort_if_present_only_aborts_live_precommit_transactions() 
     assert_eq!(receipt.status, RecoveryStatus::RolledBack);
     let state = tx_state(&tx_dir);
     let before = snapshot_tree(temp.path());
-    let result = recovery::persist_precommit_abort_if_present(&config, "tx-persist-health-rolledback", "迟到的失败")
-        .expect("已回滚返回既有结果")
-        .expect("既有回滚结果应返回");
+    let result = recovery::persist_precommit_abort_if_present(
+        &config,
+        "tx-persist-health-rolledback",
+        "迟到的失败",
+    )
+    .expect("已回滚返回既有结果")
+    .expect("既有回滚结果应返回");
     assert_eq!(result, persisted_from(&state));
-    assert_eq!(result.outcome, tx::TransactionOutcome::FirstStartFailedRolledBack);
+    assert_eq!(
+        result.outcome,
+        tx::TransactionOutcome::FirstStartFailedRolledBack
+    );
     assert_eq!(snapshot_tree(temp.path()), before);
 
     // RollbackFailed：已有失败终态，不降级为 aborted，也不改写。
@@ -1610,8 +2055,12 @@ fn persist_precommit_abort_if_present_only_aborts_live_precommit_transactions() 
     let receipt = recovery::rollback_after_health_failure(&config, &tx_dir).unwrap();
     assert_eq!(receipt.status, RecoveryStatus::RollbackFailed);
     let before = snapshot_tree(temp.path());
-    let result = recovery::persist_precommit_abort_if_present(&config, "tx-persist-rollback-failed", "迟到的失败")
-        .expect("RollbackFailed 不报错也不应返回中止结果");
+    let result = recovery::persist_precommit_abort_if_present(
+        &config,
+        "tx-persist-rollback-failed",
+        "迟到的失败",
+    )
+    .expect("RollbackFailed 不报错也不应返回中止结果");
     assert_eq!(result, None);
     assert_eq!(snapshot_tree(temp.path()), before);
 
@@ -1626,7 +2075,6 @@ fn persist_precommit_abort_if_present_only_aborts_live_precommit_transactions() 
     assert_eq!(snapshot_tree(temp.path()), before);
 }
 
-
 // ---------------------------------------------------------------------------
 // 8. decide_update_boot：用公开决策入口间接核验回滚终态与更新重启标记的绑定
 // ---------------------------------------------------------------------------
@@ -1637,8 +2085,8 @@ fn boot_decision_accepts_matching_rollback_terminals_as_keep_stopped_without_han
     let temp = TestDir::new("cr22-boot-health-rolledback");
     let (config, tx_dir, install_root) = switched_macos(&temp, "tx-boot-health");
     advance_plain(&tx_dir, tx::TransactionPhase::HealthChecking);
-    let receipt = recovery::rollback_after_health_failure(&config, &tx_dir)
-        .expect("健康失败回滚应成功");
+    let receipt =
+        recovery::rollback_after_health_failure(&config, &tx_dir).expect("健康失败回滚应成功");
     assert_eq!(receipt.status, RecoveryStatus::RolledBack);
     let state = tx_state(&tx_dir);
     assert_eq!(state.phase, tx::TransactionPhase::RolledBackHealthFailed);
@@ -1671,7 +2119,10 @@ fn boot_decision_accepts_matching_rollback_terminals_as_keep_stopped_without_han
     );
     assert_eq!(snapshot_tree(temp.path()), before, "启动决策必须只读");
     assert_eq!(fs::read(&marker_path).unwrap(), marker_bytes);
-    assert_eq!(tx_state(&tx_dir).phase, tx::TransactionPhase::RolledBackHealthFailed);
+    assert_eq!(
+        tx_state(&tx_dir).phase,
+        tx::TransactionPhase::RolledBackHealthFailed
+    );
 
     // 第二个匹配的合法回滚终态：rolled-back-switch-failed / replacement-failed-rolled-back。
     let temp = TestDir::new("cr22-boot-switch-rolledback");
@@ -1771,7 +2222,11 @@ fn boot_decision_rejects_mismatched_or_missing_result_without_writing() {
         "err: {err}"
     );
     assert!(err.contains("缺少结果"), "err 应指出缺少结果：{err}");
-    assert_eq!(snapshot_tree(temp.path()), before, "拒绝启动决策不得修改 marker 或事务");
+    assert_eq!(
+        snapshot_tree(temp.path()),
+        before,
+        "拒绝启动决策不得修改 marker 或事务"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1783,24 +2238,29 @@ fn launch_recovered_launcher_with_spawns_once_writes_claim_pid_and_rejects_secon
     let temp = TestDir::new("cr22-launch-once");
     let (config, tx_dir, install_root) = switched_macos(&temp, "tx-launch-once");
     advance_plain(&tx_dir, tx::TransactionPhase::HealthChecking);
-    let receipt = recovery::rollback_after_health_failure(&config, &tx_dir)
-        .expect("健康失败回滚应成功");
+    let receipt =
+        recovery::rollback_after_health_failure(&config, &tx_dir).expect("健康失败回滚应成功");
     assert_eq!(receipt.status, RecoveryStatus::RolledBack);
     let state = tx_state(&tx_dir);
     assert_eq!(state.phase, tx::TransactionPhase::RolledBackHealthFailed);
     assert_eq!(state.install_root, install_root.to_string_lossy());
-    assert!(install_root.join("Contents/MacOS/dsh-web-launcher").is_file());
+    assert!(
+        install_root
+            .join("Contents/MacOS/dsh-web-launcher")
+            .is_file()
+    );
 
-    let calls: Arc<Mutex<Vec<(PathBuf, Vec<String>, PathBuf)>>> = Arc::new(Mutex::new(Vec::new()));
+    let calls: LaunchCalls = Arc::new(Mutex::new(Vec::new()));
     let recorded = calls.clone();
     let pid = recovery::launch_recovered_launcher_with(
         &config,
         &tx_dir,
         move |program: &Path, args: &[String], config_path: &Path| -> Result<u32, String> {
-            recorded
-                .lock()
-                .unwrap()
-                .push((program.to_path_buf(), args.to_vec(), config_path.to_path_buf()));
+            recorded.lock().unwrap().push((
+                program.to_path_buf(),
+                args.to_vec(),
+                config_path.to_path_buf(),
+            ));
             Ok(4321)
         },
     )
@@ -1827,9 +2287,16 @@ fn launch_recovered_launcher_with_spawns_once_writes_claim_pid_and_rejects_secon
     assert_eq!(marker.target_version, NEW_VERSION);
     let marker_bytes = fs::read(boot::restart_marker_path(&config)).unwrap();
     let supervisor = fs::read_to_string(tx::supervisor_log_path(&tx_dir)).unwrap();
-    assert!(supervisor.contains("开始唯一一次启动恢复的旧版本 1.2.3"), "{supervisor}");
+    assert!(
+        supervisor.contains("开始唯一一次启动恢复的旧版本 1.2.3"),
+        "{supervisor}"
+    );
     assert!(supervisor.contains("pid=4321"), "{supervisor}");
-    assert!(supervisor.contains("已启动恢复的旧版本 1.2.4") || !supervisor.contains("启动恢复的旧版本失败"), "{supervisor}");
+    assert!(
+        supervisor.contains("已启动恢复的旧版本 1.2.4")
+            || !supervisor.contains("启动恢复的旧版本失败"),
+        "{supervisor}"
+    );
 
     // 连续第二次调用：闭包不得再被调用，不二启，不重写 claim/marker/日志。
     let before_second = snapshot_tree(temp.path());
@@ -1845,11 +2312,21 @@ fn launch_recovered_launcher_with_spawns_once_writes_claim_pid_and_rejects_secon
     )
     .expect_err("第二次恢复启动必须被唯一 claim 拒绝");
     assert_eq!(err, "事务 tx-launch-once 已尝试过恢复启动，本次不重复启动");
-    assert!(!*second_called.lock().unwrap(), "被拒绝的第二次调用不得执行 spawn 闭包");
+    assert!(
+        !*second_called.lock().unwrap(),
+        "被拒绝的第二次调用不得执行 spawn 闭包"
+    );
     assert_eq!(calls.lock().unwrap().len(), 1);
-    assert_eq!(snapshot_tree(temp.path()), before_second, "重复调用不得改写任何文件");
+    assert_eq!(
+        snapshot_tree(temp.path()),
+        before_second,
+        "重复调用不得改写任何文件"
+    );
     assert_eq!(fs::read_to_string(&claim_path).unwrap(), "pid=4321\n");
-    assert_eq!(fs::read(boot::restart_marker_path(&config)).unwrap(), marker_bytes);
+    assert_eq!(
+        fs::read(boot::restart_marker_path(&config)).unwrap(),
+        marker_bytes
+    );
 }
 
 #[test]
@@ -1890,7 +2367,11 @@ fn launch_recovered_launcher_with_failed_spawn_still_consumes_the_only_claim() {
         supervisor.contains("启动恢复的旧版本失败（不再自动重试）：injected spawn failure"),
         "{supervisor}"
     );
-    assert_eq!(fs::read(&marker_path).unwrap(), marker_bytes, "已有匹配 marker 不因失败被改写");
+    assert_eq!(
+        fs::read(&marker_path).unwrap(),
+        marker_bytes,
+        "已有匹配 marker 不因失败被改写"
+    );
     assert_macos_version(&install_root, OLD_VERSION);
 
     let before_second = snapshot_tree(temp.path());
@@ -1904,9 +2385,20 @@ fn launch_recovered_launcher_with_failed_spawn_still_consumes_the_only_claim() {
         },
     )
     .expect_err("失败尝试后的第二次调用也必须被 claim 拒绝");
-    assert_eq!(err, "事务 tx-launch-spawn-error 已尝试过恢复启动，本次不重复启动");
-    assert_eq!(*attempts.lock().unwrap(), 1, "失败尝试已消耗唯一一次机会，不得循环重试");
-    assert_eq!(snapshot_tree(temp.path()), before_second, "第二次调用不得改写任何文件");
+    assert_eq!(
+        err,
+        "事务 tx-launch-spawn-error 已尝试过恢复启动，本次不重复启动"
+    );
+    assert_eq!(
+        *attempts.lock().unwrap(),
+        1,
+        "失败尝试已消耗唯一一次机会，不得循环重试"
+    );
+    assert_eq!(
+        snapshot_tree(temp.path()),
+        before_second,
+        "第二次调用不得改写任何文件"
+    );
     assert_eq!(
         fs::read_to_string(&claim_path).unwrap(),
         "spawn failed: injected spawn failure\n"
@@ -1942,11 +2434,25 @@ fn launch_recovered_launcher_with_refuses_other_transaction_marker_without_touch
         err,
         "已有其它更新的重启标记（事务 tx-launch-other，目标 9.9.9）；不覆盖它来启动恢复的旧版本"
     );
-    assert!(!*called.lock().unwrap(), "被 marker 拒绝时不得调用 spawn 闭包");
-    assert_eq!(fs::read(&marker_path).unwrap(), marker_bytes, "异事务 marker 内容必须原样保留");
-    assert_eq!(snapshot_tree(temp.path()), before, "拒绝时不得创建 claim 或写 supervisor.log");
+    assert!(
+        !*called.lock().unwrap(),
+        "被 marker 拒绝时不得调用 spawn 闭包"
+    );
+    assert_eq!(
+        fs::read(&marker_path).unwrap(),
+        marker_bytes,
+        "异事务 marker 内容必须原样保留"
+    );
+    assert_eq!(
+        snapshot_tree(temp.path()),
+        before,
+        "拒绝时不得创建 claim 或写 supervisor.log"
+    );
     assert!(!tx_dir.join("recovery-relaunch.claimed").exists());
-    assert_eq!(tx_state(&tx_dir).phase, tx::TransactionPhase::RolledBackHealthFailed);
+    assert_eq!(
+        tx_state(&tx_dir).phase,
+        tx::TransactionPhase::RolledBackHealthFailed
+    );
 }
 
 #[test]
@@ -1991,12 +2497,13 @@ fn launch_recovered_launcher_with_accepts_rolled_back_switch_failed_terminal() {
         fs::read_to_string(tx_dir.join("recovery-relaunch.claimed")).unwrap(),
         "pid=2468\n"
     );
-    let marker = boot::load_update_restart_marker(&config).unwrap().expect("应写入 marker");
+    let marker = boot::load_update_restart_marker(&config)
+        .unwrap()
+        .expect("应写入 marker");
     assert_eq!(marker.transaction_id, "tx-launch-switch");
     assert_eq!(marker.target_version, NEW_VERSION);
     assert_macos_version(&install_root, OLD_VERSION);
 }
-
 
 /// 校验“回滚未完成”的统一持久结果：终态、回执、诊断、最新结果和失败审计必须相互一致。
 fn assert_rollback_failed_result(
@@ -2015,7 +2522,10 @@ fn assert_rollback_failed_result(
     assert_eq!(receipt.message.as_deref(), Some(expected_message.as_str()));
     assert_eq!(receipt.warnings, vec![detail.to_string()]);
     assert_eq!(state.phase, tx::TransactionPhase::RollbackFailed);
-    assert_eq!(state.rollback_reason, Some(tx::RollbackReason::HealthFailed));
+    assert_eq!(
+        state.rollback_reason,
+        Some(tx::RollbackReason::HealthFailed)
+    );
     assert_eq!(state.revision, before_revision + 2);
     assert_eq!(result.outcome, tx::TransactionOutcome::RollbackFailed);
     assert_eq!(result.message, expected_message);
@@ -2024,7 +2534,10 @@ fn assert_rollback_failed_result(
     assert!(warnings.is_empty(), "warnings: {warnings:?}");
     assert_eq!(latest, Some(persisted_from(&state)));
     let supervisor = fs::read_to_string(tx::supervisor_log_path(tx_dir)).unwrap();
-    assert!(supervisor.contains("已持久记录 rollback-failed"), "{supervisor}");
+    assert!(
+        supervisor.contains("已持久记录 rollback-failed"),
+        "{supervisor}"
+    );
     state
 }
 
@@ -2064,7 +2577,11 @@ fn macos_health_rollback_rejects_missing_or_non_directory_backup_without_touchin
             "备份校验失败必须早于任何恢复文件操作：{:?}",
             fs.ops()
         );
-        assert_eq!(snapshot_tree(&install_root), new_root_before, "不得把未恢复的新版当旧版");
+        assert_eq!(
+            snapshot_tree(&install_root),
+            new_root_before,
+            "不得把未恢复的新版当旧版"
+        );
         assert_macos_version(&install_root, NEW_VERSION);
         assert_eq!(snapshot_tree(&tx::unpacked_dir(&tx_dir)), unpacked_before);
         if case == "missing" {
@@ -2110,33 +2627,52 @@ fn macos_health_rollback_staging_failures_keep_new_install_and_old_backup_and_cl
                 assert_eq!(src, backup_app.join("Contents/MacOS/dsh-web-launcher"));
                 let stage_parent = fs.target("create_dir#1");
                 assert!(dst.starts_with(&stage_parent), "dst: {}", dst.display());
-                format!("复制 {} 到 {} 失败：injected failure at copy_file#2", src.display(), dst.display())
+                format!(
+                    "复制 {} 到 {} 失败：injected failure at copy_file#2",
+                    src.display(),
+                    dst.display()
+                )
             }
             "create_dir#2" => {
                 let stage_parent = fs.target("create_dir#1");
                 let stage_app = fs.target("create_dir#2");
                 assert!(stage_app.starts_with(&stage_parent));
                 assert_eq!(stage_app.file_name().unwrap(), MAC_APP);
-                format!("创建旧版暂存应用 {} 失败：injected failure at create_dir#2", stage_app.display())
+                format!(
+                    "创建旧版暂存应用 {} 失败：injected failure at create_dir#2",
+                    stage_app.display()
+                )
             }
             "create_dir#3" => {
                 let stage_parent = fs.target("create_dir#1");
                 let dir = fs.target("create_dir#3");
                 assert!(dir.starts_with(&stage_parent));
                 assert_eq!(dir.file_name().unwrap(), "Contents");
-                format!("创建目录 {} 失败：injected failure at create_dir#3", dir.display())
+                format!(
+                    "创建目录 {} 失败：injected failure at create_dir#3",
+                    dir.display()
+                )
             }
             "sync_dir#1" => {
                 let dir = fs.target("sync_dir#1");
                 assert_eq!(dir, fs.target("create_dir#1"));
-                format!("同步恢复暂存目录失败：injected failure at sync_dir#1")
+                "同步恢复暂存目录失败：injected failure at sync_dir#1".to_string()
             }
             "rename#1" => {
                 assert_eq!(fs.target("rename#1"), install_root);
                 let failed_new = fs.target_to("rename#1");
                 assert!(failed_new.starts_with(temp.path()));
-                assert!(failed_new.file_name().unwrap().to_string_lossy().starts_with(".dsh-web-launcher-failed-"));
-                format!("隔离未通过首次启动的新版 {} 失败：injected failure at rename#1", install_root.display())
+                assert!(
+                    failed_new
+                        .file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .starts_with(".dsh-web-launcher-failed-")
+                );
+                format!(
+                    "隔离未通过首次启动的新版 {} 失败：injected failure at rename#1",
+                    install_root.display()
+                )
             }
             other => panic!("未预期的注入点：{other}"),
         };
@@ -2147,16 +2683,38 @@ fn macos_health_rollback_staging_failures_keep_new_install_and_old_backup_and_cl
             "{fail_label}: 暂存/隔离前失败不得改动新版安装根"
         );
         assert_macos_version(&install_root, NEW_VERSION);
-        assert_eq!(snapshot_tree(&backup_app), backup_before, "{fail_label}: 旧版备份必须完整保留");
-        assert_eq!(snapshot_tree(&tx::unpacked_dir(&tx_dir)), unpacked_before);
-        assert_eq!(hidden_leftovers(temp.path()), Vec::<String>::new(), "{fail_label}: 暂存目录必须清理");
-        let ops = fs.ops();
-        let restore_renames: Vec<&String> = ops.iter().filter(|op| op.starts_with("rename#")).collect();
-        let expected_renames: Vec<&str> = if fail_label == "rename#1" { vec!["rename#1"] } else { vec![] };
-        assert_eq!(restore_renames, expected_renames, "{fail_label}: ops={ops:?}");
-        assert_eq!(ops.last().map(String::as_str), Some("remove_dir_all#1"), "{fail_label}: 仅清理暂存根，ops={ops:?}");
         assert_eq!(
-            ops.iter().filter(|op| op.starts_with("remove_dir_all#")).count(),
+            snapshot_tree(&backup_app),
+            backup_before,
+            "{fail_label}: 旧版备份必须完整保留"
+        );
+        assert_eq!(snapshot_tree(&tx::unpacked_dir(&tx_dir)), unpacked_before);
+        assert_eq!(
+            hidden_leftovers(temp.path()),
+            Vec::<String>::new(),
+            "{fail_label}: 暂存目录必须清理"
+        );
+        let ops = fs.ops();
+        let restore_renames: Vec<&String> =
+            ops.iter().filter(|op| op.starts_with("rename#")).collect();
+        let expected_renames: Vec<&str> = if fail_label == "rename#1" {
+            vec!["rename#1"]
+        } else {
+            vec![]
+        };
+        assert_eq!(
+            restore_renames, expected_renames,
+            "{fail_label}: ops={ops:?}"
+        );
+        assert_eq!(
+            ops.last().map(String::as_str),
+            Some("remove_dir_all#1"),
+            "{fail_label}: 仅清理暂存根，ops={ops:?}"
+        );
+        assert_eq!(
+            ops.iter()
+                .filter(|op| op.starts_with("remove_dir_all#"))
+                .count(),
             1,
             "{fail_label}: ops={ops:?}"
         );
@@ -2183,7 +2741,13 @@ fn macos_health_rollback_swap_failures_restore_new_or_preserve_quarantine_eviden
         .expect("原子放回失败应持久回滚失败并执行补偿");
     assert_eq!(fs.target("rename#1"), install_root);
     let failed_new = fs.target_to("rename#1");
-    assert!(failed_new.file_name().unwrap().to_string_lossy().starts_with(".dsh-web-launcher-failed-"));
+    assert!(
+        failed_new
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with(".dsh-web-launcher-failed-")
+    );
     assert_eq!(fs.target("rename#2"), fs.target("create_dir#2"));
     assert_eq!(fs.target_to("rename#2"), install_root);
     assert_eq!(fs.target("rename#3"), failed_new);
@@ -2193,17 +2757,34 @@ fn macos_health_rollback_swap_failures_restore_new_or_preserve_quarantine_eviden
         install_root.display()
     );
     assert_rollback_failed_result(&config, &tx_dir, &receipt, before.revision, &detail);
-    assert_eq!(snapshot_tree(&install_root), new_root_before, "补偿成功后新版应回到安装根原位");
+    assert_eq!(
+        snapshot_tree(&install_root),
+        new_root_before,
+        "补偿成功后新版应回到安装根原位"
+    );
     assert_macos_version(&install_root, NEW_VERSION);
-    assert_eq!(snapshot_tree(&backup_app), backup_before, "旧版完整备份不得被删除或改写");
-    assert_eq!(hidden_leftovers(temp.path()), Vec::<String>::new(), "隔离目录与暂存目录都被清理");
+    assert_eq!(
+        snapshot_tree(&backup_app),
+        backup_before,
+        "旧版完整备份不得被删除或改写"
+    );
+    assert_eq!(
+        hidden_leftovers(temp.path()),
+        Vec::<String>::new(),
+        "隔离目录与暂存目录都被清理"
+    );
     let ops = fs.ops();
     assert_eq!(
         &ops[ops.len() - 4..],
         &["rename#1", "rename#2", "rename#3", "remove_dir_all#1"],
         "ops={ops:?}"
     );
-    assert_eq!(ops.iter().filter(|op| op.starts_with("remove_dir_all#")).count(), 1);
+    assert_eq!(
+        ops.iter()
+            .filter(|op| op.starts_with("remove_dir_all#"))
+            .count(),
+        1
+    );
     let switch_log = fs::read_to_string(tx::switch_log_path(&tx_dir)).unwrap();
     assert!(!switch_log.contains("首次启动健康失败，已从完整旧版应用备份恢复安装根"));
 
@@ -2228,17 +2809,50 @@ fn macos_health_rollback_swap_failures_restore_new_or_preserve_quarantine_eviden
         backup_app.display()
     );
     assert_rollback_failed_result(&config, &tx_dir, &receipt, before.revision, &detail);
-    assert!(!install_root.exists(), "两次放回都失败后安装根必须承认缺失而不是伪造");
-    assert_eq!(snapshot_tree(&failed_new), new_root_before, "隔离目录中必须仍是完整新版证据");
-    assert_eq!(snapshot_tree(&backup_app), backup_before, "回滚失败必须保留完整旧版备份");
-    let expected_leftovers = vec![failed_new.file_name().unwrap().to_string_lossy().into_owned()];
-    assert_eq!(hidden_leftovers(temp.path()), expected_leftovers, "仅隔离的新版保留；恢复暂存必须清理");
+    assert!(
+        !install_root.exists(),
+        "两次放回都失败后安装根必须承认缺失而不是伪造"
+    );
+    assert_eq!(
+        snapshot_tree(&failed_new),
+        new_root_before,
+        "隔离目录中必须仍是完整新版证据"
+    );
+    assert_eq!(
+        snapshot_tree(&backup_app),
+        backup_before,
+        "回滚失败必须保留完整旧版备份"
+    );
+    let expected_leftovers = vec![
+        failed_new
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned(),
+    ];
+    assert_eq!(
+        hidden_leftovers(temp.path()),
+        expected_leftovers,
+        "仅隔离的新版保留；恢复暂存必须清理"
+    );
     assert!(!fs.target("create_dir#1").exists(), "恢复暂存根必须已删除");
     let ops = fs.ops();
-    assert_eq!(ops.last().map(String::as_str), Some("remove_dir_all#1"), "ops={ops:?}");
-    assert_eq!(ops.iter().filter(|op| op.starts_with("remove_dir_all#")).count(), 1);
+    assert_eq!(
+        ops.last().map(String::as_str),
+        Some("remove_dir_all#1"),
+        "ops={ops:?}"
+    );
+    assert_eq!(
+        ops.iter()
+            .filter(|op| op.starts_with("remove_dir_all#"))
+            .count(),
+        1
+    );
     let supervisor = fs::read_to_string(tx::supervisor_log_path(&tx_dir)).unwrap();
-    assert!(supervisor.contains(&failed_new.display().to_string()), "{supervisor}");
+    assert!(
+        supervisor.contains(&failed_new.display().to_string()),
+        "{supervisor}"
+    );
     let switch_log = fs::read_to_string(tx::switch_log_path(&tx_dir)).unwrap();
     assert!(!switch_log.contains("首次启动健康失败，已从完整旧版应用备份恢复安装根"));
 }
@@ -2260,45 +2874,90 @@ fn macos_health_rollback_cleanup_failures_are_warnings_only_after_old_root_resto
             .expect("旧版已恢复后的清理失败只应记告警，不应判 RollbackFailed");
         let warning = match fail_label {
             "sync_dir#2" => {
-                assert_eq!(fs.target("sync_dir#2"), temp.path(), "第二次 sync_dir 应同步安装父目录");
+                assert_eq!(
+                    fs.target("sync_dir#2"),
+                    temp.path(),
+                    "第二次 sync_dir 应同步安装父目录"
+                );
                 "旧版已放回原位，但同步安装父目录失败：injected failure at sync_dir#2".to_string()
             }
             "remove_dir_all#1" => {
                 let failed_new = fs.target("remove_dir_all#1");
                 assert_eq!(failed_new, fs.target_to("rename#1"));
-                assert!(failed_new.file_name().unwrap().to_string_lossy().starts_with(".dsh-web-launcher-failed-"));
-                format!("旧版已恢复，但清理隔离的新版 {} 失败：injected failure at remove_dir_all#1", failed_new.display())
+                assert!(
+                    failed_new
+                        .file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .starts_with(".dsh-web-launcher-failed-")
+                );
+                format!(
+                    "旧版已恢复，但清理隔离的新版 {} 失败：injected failure at remove_dir_all#1",
+                    failed_new.display()
+                )
             }
             "remove_dir_all#2" => {
                 let stage_parent = fs.target("remove_dir_all#2");
                 assert_eq!(stage_parent, fs.target("create_dir#1"));
-                assert!(stage_parent.file_name().unwrap().to_string_lossy().starts_with(".dsh-web-launcher-recovery-"));
-                format!("清理恢复暂存目录 {} 失败：injected failure at remove_dir_all#2", stage_parent.display())
+                assert!(
+                    stage_parent
+                        .file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .starts_with(".dsh-web-launcher-recovery-")
+                );
+                format!(
+                    "清理恢复暂存目录 {} 失败：injected failure at remove_dir_all#2",
+                    stage_parent.display()
+                )
             }
             other => panic!("未预期的注入点：{other}"),
         };
         let expected_message = format!("{}清理告警：{warning}", expected_healthy_old_message());
         assert_eq!(receipt.transaction_id, txid);
-        assert_eq!(receipt.status, RecoveryStatus::RolledBack, "{fail_label}: 清理告警不得判回滚失败");
-        assert_eq!(receipt.phase, Some(tx::TransactionPhase::RolledBackHealthFailed));
+        assert_eq!(
+            receipt.status,
+            RecoveryStatus::RolledBack,
+            "{fail_label}: 清理告警不得判回滚失败"
+        );
+        assert_eq!(
+            receipt.phase,
+            Some(tx::TransactionPhase::RolledBackHealthFailed)
+        );
         assert_eq!(receipt.warnings, vec![warning.clone()]);
         assert_eq!(receipt.message.as_deref(), Some(expected_message.as_str()));
         let state = tx_state(&tx_dir);
         let result = state.result.as_ref().expect("回滚成功应有结果");
         assert_eq!(state.phase, tx::TransactionPhase::RolledBackHealthFailed);
-        assert_eq!(state.rollback_reason, Some(tx::RollbackReason::HealthFailed));
+        assert_eq!(
+            state.rollback_reason,
+            Some(tx::RollbackReason::HealthFailed)
+        );
         assert_eq!(state.revision, before.revision + 2);
-        assert_eq!(result.outcome, tx::TransactionOutcome::FirstStartFailedRolledBack);
+        assert_eq!(
+            result.outcome,
+            tx::TransactionOutcome::FirstStartFailedRolledBack
+        );
         assert_eq!(result.message, expected_message);
         let (latest, warnings) = recovery::latest_persisted_result(&config).unwrap();
         assert!(warnings.is_empty());
         assert_eq!(latest, Some(persisted_from(&state)));
-        assert_eq!(snapshot_tree(&install_root), backup_before, "旧版根必须已从备份完整恢复");
-        assert_eq!(snapshot_tree(&backup_app), backup_before, "成功后也必须保留备份");
+        assert_eq!(
+            snapshot_tree(&install_root),
+            backup_before,
+            "旧版根必须已从备份完整恢复"
+        );
+        assert_eq!(
+            snapshot_tree(&backup_app),
+            backup_before,
+            "成功后也必须保留备份"
+        );
         assert_macos_version(&install_root, OLD_VERSION);
         let switch_log = fs::read_to_string(tx::switch_log_path(&tx_dir)).unwrap();
         assert_eq!(
-            switch_log.matches("首次启动健康失败，已从完整旧版应用备份恢复安装根").count(),
+            switch_log
+                .matches("首次启动健康失败，已从完整旧版应用备份恢复安装根")
+                .count(),
             1,
             "恢复成功日志应恰好一条：{switch_log}"
         );
@@ -2306,28 +2965,47 @@ fn macos_health_rollback_cleanup_failures_are_warnings_only_after_old_root_resto
         assert!(supervisor.contains("已持久化"), "{supervisor}");
         match fail_label {
             "sync_dir#2" => {
-                assert_eq!(hidden_leftovers(temp.path()), Vec::<String>::new(), "两个清理操作均应成功");
+                assert_eq!(
+                    hidden_leftovers(temp.path()),
+                    Vec::<String>::new(),
+                    "两个清理操作均应成功"
+                );
             }
             "remove_dir_all#1" => {
                 let leftover = fs.target("remove_dir_all#1");
-                let expected_leftovers = vec![leftover.file_name().unwrap().to_string_lossy().into_owned()];
+                let expected_leftovers =
+                    vec![leftover.file_name().unwrap().to_string_lossy().into_owned()];
                 assert_eq!(hidden_leftovers(temp.path()), expected_leftovers);
-                assert_eq!(snapshot_tree(&leftover), new_root_before, "隔离清理失败只留下完整新版目录证据");
-                assert!(!fs.target("create_dir#1").exists(), "恢复暂存根 remove_dir_all#2 应成功删除");
+                assert_eq!(
+                    snapshot_tree(&leftover),
+                    new_root_before,
+                    "隔离清理失败只留下完整新版目录证据"
+                );
+                assert!(
+                    !fs.target("create_dir#1").exists(),
+                    "恢复暂存根 remove_dir_all#2 应成功删除"
+                );
             }
             "remove_dir_all#2" => {
                 let leftover = fs.target("remove_dir_all#2");
-                let expected_leftovers = vec![leftover.file_name().unwrap().to_string_lossy().into_owned()];
+                let expected_leftovers =
+                    vec![leftover.file_name().unwrap().to_string_lossy().into_owned()];
                 assert_eq!(hidden_leftovers(temp.path()), expected_leftovers);
                 assert!(leftover.is_dir(), "暂存根清理失败时其路径应仍有诊断价值");
-                assert_eq!(fs::read_dir(&leftover).unwrap().count(), 0, "旧版已换入根，暂存根只剩空目录");
-                assert!(!fs.target_to("rename#1").exists(), "隔离的新版 remove_dir_all#1 应成功删除");
+                assert_eq!(
+                    fs::read_dir(&leftover).unwrap().count(),
+                    0,
+                    "旧版已换入根，暂存根只剩空目录"
+                );
+                assert!(
+                    !fs.target_to("rename#1").exists(),
+                    "隔离的新版 remove_dir_all#1 应成功删除"
+                );
             }
             _ => unreachable!(),
         }
     }
 }
-
 
 fn assert_windows_recovery_notes(
     tx_dir: &Path,
@@ -2340,7 +3018,9 @@ fn assert_windows_recovery_notes(
         .iter()
         .filter(|step| {
             step.kind == tx::SwitchStepKind::Note
-                && step.detail.starts_with("首次启动健康失败，已从完整旧版备份恢复 ")
+                && step
+                    .detail
+                    .starts_with("首次启动健康失败，已从完整旧版备份恢复 ")
         })
         .collect();
     let expected_targets: Vec<String> = expected_rels
@@ -2348,7 +3028,10 @@ fn assert_windows_recovery_notes(
         .map(|rel| install_root.join(rel).to_string_lossy().into_owned())
         .collect();
     assert_eq!(
-        notes.iter().map(|step| step.target.clone()).collect::<Vec<_>>(),
+        notes
+            .iter()
+            .map(|step| step.target.clone())
+            .collect::<Vec<_>>(),
         expected_targets,
         "只允许实际恢复完成的受管文件按逆序写恢复 Note"
     );
@@ -2359,7 +3042,10 @@ fn assert_windows_recovery_notes(
             Some(backup_dir.join(rel).to_string_lossy().as_ref()),
             "{rel} Note 应指向旧版备份"
         );
-        assert_eq!(step.detail, format!("首次启动健康失败，已从完整旧版备份恢复 {rel}"));
+        assert_eq!(
+            step.detail,
+            format!("首次启动健康失败，已从完整旧版备份恢复 {rel}")
+        );
     }
 }
 
@@ -2383,12 +3069,20 @@ fn windows_health_rollback_rejects_missing_or_non_file_backup_before_touching_in
         if case == "directory" || case == "multiple" {
             fs::remove_file(&backup_marker).expect("移除 marker 备份以改放目录");
             fs::create_dir(&backup_marker).expect("以目录占据 marker 备份路径");
-            problems.push(format!("备份 {} 不是普通文件（Directory）", backup_marker.display()));
+            problems.push(format!(
+                "备份 {} 不是普通文件（Directory）",
+                backup_marker.display()
+            ));
         }
         if case == "missing" || case == "multiple" {
             fs::remove_file(&backup_readme).expect("移除 README 备份以注入证据缺失");
-            let missing_error = fs::metadata(&backup_readme).expect_err("缺失备份应产生读取错误").to_string();
-            problems.push(format!("读取旧版备份 {} 失败：{missing_error}", backup_readme.display()));
+            let missing_error = fs::metadata(&backup_readme)
+                .expect_err("缺失备份应产生读取错误")
+                .to_string();
+            problems.push(format!(
+                "读取旧版备份 {} 失败：{missing_error}",
+                backup_readme.display()
+            ));
         }
         let detail = problems.join("；");
         let tampered_backup_snapshot = snapshot_tree(&backup_dir);
@@ -2396,19 +3090,43 @@ fn windows_health_rollback_rejects_missing_or_non_file_backup_before_touching_in
         let receipt = recovery::rollback_after_health_failure_with(&config, &tx_dir, &fs)
             .expect("备份证据异常应持久记录 RollbackFailed 并返回回执");
         assert_rollback_failed_result(&config, &tx_dir, &receipt, before.revision, &detail);
-        assert!(fs.ops().is_empty(), "{case}: 备份预检失败前不得触碰安装/临时文件：{:?}", fs.ops());
-        assert_eq!(snapshot_tree(&install_root), new_root_before, "{case}: 预检失败不得改动新版根及用户数据");
+        assert!(
+            fs.ops().is_empty(),
+            "{case}: 备份预检失败前不得触碰安装/临时文件：{:?}",
+            fs.ops()
+        );
+        assert_eq!(
+            snapshot_tree(&install_root),
+            new_root_before,
+            "{case}: 预检失败不得改动新版根及用户数据"
+        );
         assert_windows_version(&install_root, NEW_VERSION);
         assert_eq!(snapshot_tree(&tx::unpacked_dir(&tx_dir)), unpacked_before);
-        assert_eq!(snapshot_tree(&backup_dir), tampered_backup_snapshot, "{case}: 回滚失败不得改写已有备份证据");
-        assert_eq!(fs::read(backup_dir.join("dsh-web-launcher.exe")).unwrap(), old_exe_backup);
-        assert_eq!(fs::read(&switch_log_path).unwrap(), switch_log_before, "{case}: 不得写恢复成功 Note");
-        assert_eq!(hidden_leftovers(&install_root), Vec::<String>::new(), "{case}: 不得创建临时文件");
+        assert_eq!(
+            snapshot_tree(&backup_dir),
+            tampered_backup_snapshot,
+            "{case}: 回滚失败不得改写已有备份证据"
+        );
+        assert_eq!(
+            fs::read(backup_dir.join("dsh-web-launcher.exe")).unwrap(),
+            old_exe_backup
+        );
+        assert_eq!(
+            fs::read(&switch_log_path).unwrap(),
+            switch_log_before,
+            "{case}: 不得写恢复成功 Note"
+        );
+        assert_eq!(
+            hidden_leftovers(&install_root),
+            Vec::<String>::new(),
+            "{case}: 不得创建临时文件"
+        );
     }
 }
 
 #[test]
-fn windows_health_rollback_injected_item_failures_continue_remaining_files_and_report_failed_ones() {
+fn windows_health_rollback_injected_item_failures_continue_remaining_files_and_report_failed_ones()
+{
     for fail_label in ["create_dir#1", "copy_file#2", "rename#2", "sync_dir#2"] {
         let case_name = fail_label.replace('#', "-");
         let temp = TestDir::new(&format!("cr22-windows-item-{case_name}"));
@@ -2421,10 +3139,11 @@ fn windows_health_rollback_injected_item_failures_continue_remaining_files_and_r
         let backup_before = snapshot_tree(&backup_dir);
         let unpacked_before = snapshot_tree(&unpacked_dir);
         let new_root_before = snapshot_tree(&install_root);
-        let user_before: Vec<(&str, Vec<u8>)> = ["user-notes.txt", "dsh-data/session.json", "debug.log"]
-            .into_iter()
-            .map(|rel| (rel, fs::read(install_root.join(rel)).expect("读取用户文件")))
-            .collect();
+        let user_before: Vec<(&str, Vec<u8>)> =
+            ["user-notes.txt", "dsh-data/session.json", "debug.log"]
+                .into_iter()
+                .map(|rel| (rel, fs::read(install_root.join(rel)).expect("读取用户文件")))
+                .collect();
         let fs = FaultFs::new(&[fail_label]);
         let receipt = recovery::rollback_after_health_failure_with(&config, &tx_dir, &fs)
             .expect("单文件恢复失败后仍应完成其余文件并持久返回 RollbackFailed");
@@ -2432,7 +3151,10 @@ fn windows_health_rollback_injected_item_failures_continue_remaining_files_and_r
             "create_dir#1" => {
                 assert_eq!(fs.target("create_dir#1"), install_root);
                 (
-                    format!("准备目标目录 {} 失败：injected failure at create_dir#1", install_root.display()),
+                    format!(
+                        "准备目标目录 {} 失败：injected failure at create_dir#1",
+                        install_root.display()
+                    ),
                     vec!["launcher-install.json", "dsh-web-launcher.exe"],
                     vec!["launcher-install.json", "dsh-web-launcher.exe"],
                 )
@@ -2443,10 +3165,17 @@ fn windows_health_rollback_injected_item_failures_continue_remaining_files_and_r
                 assert_eq!(src, backup_dir.join("launcher-install.json"));
                 assert_eq!(temp_dst.parent(), Some(install_root.as_path()));
                 let temp_name = temp_dst.file_name().unwrap().to_string_lossy().into_owned();
-                assert!(temp_name.starts_with(&format!(".dsh-web-launcher-tmp-{txid}-")), "temp: {temp_name}");
+                assert!(
+                    temp_name.starts_with(&format!(".dsh-web-launcher-tmp-{txid}-")),
+                    "temp: {temp_name}"
+                );
                 assert!(!temp_dst.exists(), "复制注入失败不得遗留临时文件");
                 (
-                    format!("复制旧版备份 {} 到 {} 失败：injected failure at copy_file#2", src.display(), temp_dst.display()),
+                    format!(
+                        "复制旧版备份 {} 到 {} 失败：injected failure at copy_file#2",
+                        src.display(),
+                        temp_dst.display()
+                    ),
                     vec!["README.md", "dsh-web-launcher.exe"],
                     vec!["README.md", "dsh-web-launcher.exe"],
                 )
@@ -2455,11 +3184,22 @@ fn windows_health_rollback_injected_item_failures_continue_remaining_files_and_r
                 let temp_src = fs.target("rename#2");
                 let dst = fs.target_to("rename#2");
                 assert_eq!(dst, install_root.join("launcher-install.json"));
-                assert_eq!(temp_src, fs.target_to("copy_file#2"), "rename 必须用刚复制出的临时文件");
-                assert_eq!(fs.target("remove_file#1"), temp_src, "原子替换失败必须尝试清理临时文件");
+                assert_eq!(
+                    temp_src,
+                    fs.target_to("copy_file#2"),
+                    "rename 必须用刚复制出的临时文件"
+                );
+                assert_eq!(
+                    fs.target("remove_file#1"),
+                    temp_src,
+                    "原子替换失败必须尝试清理临时文件"
+                );
                 assert!(!temp_src.exists(), "临时文件清理成功后不应残留");
                 (
-                    format!("原子恢复旧版目标 {} 失败：injected failure at rename#2", dst.display()),
+                    format!(
+                        "原子恢复旧版目标 {} 失败：injected failure at rename#2",
+                        dst.display()
+                    ),
                     vec!["README.md", "dsh-web-launcher.exe"],
                     vec!["README.md", "dsh-web-launcher.exe"],
                 )
@@ -2467,7 +3207,10 @@ fn windows_health_rollback_injected_item_failures_continue_remaining_files_and_r
             "sync_dir#2" => {
                 assert_eq!(fs.target("sync_dir#2"), install_root);
                 (
-                    format!("同步恢复目标目录 {} 失败：injected failure at sync_dir#2", install_root.display()),
+                    format!(
+                        "同步恢复目标目录 {} 失败：injected failure at sync_dir#2",
+                        install_root.display()
+                    ),
                     vec!["README.md", "launcher-install.json", "dsh-web-launcher.exe"],
                     vec!["README.md", "dsh-web-launcher.exe"],
                 )
@@ -2492,8 +3235,16 @@ fn windows_health_rollback_injected_item_failures_continue_remaining_files_and_r
                 );
             }
         }
-        assert_eq!(snapshot_tree(&backup_dir), backup_before, "{fail_label}: 完整备份必须保留");
-        assert_eq!(snapshot_tree(&unpacked_dir), unpacked_before, "{fail_label}: 新版解包证据必须保留");
+        assert_eq!(
+            snapshot_tree(&backup_dir),
+            backup_before,
+            "{fail_label}: 完整备份必须保留"
+        );
+        assert_eq!(
+            snapshot_tree(&unpacked_dir),
+            unpacked_before,
+            "{fail_label}: 新版解包证据必须保留"
+        );
         for (rel, expected_bytes) in &user_before {
             assert_eq!(
                 &fs::read(install_root.join(rel)).expect("读取回滚后的用户文件"),
@@ -2501,7 +3252,11 @@ fn windows_health_rollback_injected_item_failures_continue_remaining_files_and_r
                 "{fail_label}: 非受管用户文件 {rel} 不得被触碰"
             );
         }
-        assert_eq!(hidden_leftovers(&install_root), Vec::<String>::new(), "{fail_label}: 不应残留临时文件");
+        assert_eq!(
+            hidden_leftovers(&install_root),
+            Vec::<String>::new(),
+            "{fail_label}: 不应残留临时文件"
+        );
         assert_ne!(snapshot_tree(&install_root), new_root_before);
         assert_windows_recovery_notes(&tx_dir, &install_root, &backup_dir, &recovered_rels);
         // 失败的受管文件没有恢复成功 Note；即使 sync 失败前字节已被替换，也必须判失败。
@@ -2511,7 +3266,8 @@ fn windows_health_rollback_injected_item_failures_continue_remaining_files_and_r
         {
             let steps = tx::read_switch_log(&tx_dir).unwrap();
             assert!(
-                !steps.iter().any(|step| step.detail == format!("首次启动健康失败，已从完整旧版备份恢复 {omitted}")),
+                !steps.iter().any(|step| step.detail
+                    == format!("首次启动健康失败，已从完整旧版备份恢复 {omitted}")),
                 "{fail_label}: 失败项 {omitted} 不得写恢复成功 Note"
             );
         }
@@ -2519,7 +3275,8 @@ fn windows_health_rollback_injected_item_failures_continue_remaining_files_and_r
 }
 
 #[test]
-fn windows_health_rollback_tampered_backup_fails_post_restore_verification_and_persists_rollback_failed() {
+fn windows_health_rollback_tampered_backup_fails_post_restore_verification_and_persists_rollback_failed()
+ {
     let temp = TestDir::new("cr22-windows-tampered-backup");
     let txid = "tx-windows-tampered-backup";
     let (config, tx_dir, install_root) = switched_windows(&temp, txid);
@@ -2531,8 +3288,12 @@ fn windows_health_rollback_tampered_backup_fails_post_restore_verification_and_p
     let new_root_before = snapshot_tree(&install_root);
     let backup_marker = backup_dir.join("launcher-install.json");
     let raw_backup_marker = fs::read_to_string(&backup_marker).expect("读取旧版备份 marker");
-    assert_eq!(raw_backup_marker.matches("\"version\":\"1.2.3\"").count(), 1);
-    let tampered_marker = raw_backup_marker.replacen("\"version\":\"1.2.3\"", "\"version\":\"9.9.9\"", 1);
+    assert_eq!(
+        raw_backup_marker.matches("\"version\":\"1.2.3\"").count(),
+        1
+    );
+    let tampered_marker =
+        raw_backup_marker.replacen("\"version\":\"1.2.3\"", "\"version\":\"9.9.9\"", 1);
     fs::write(&backup_marker, &tampered_marker).expect("改写备份 marker 版本以注入损坏证据");
     let backup_after_tamper = snapshot_tree(&backup_dir);
     let fs = FaultFs::new(&[]);
@@ -2545,7 +3306,11 @@ fn windows_health_rollback_tampered_backup_fails_post_restore_verification_and_p
     );
     assert_rollback_failed_result(&config, &tx_dir, &receipt, before.revision, &detail);
     assert!(!fs.ops().is_empty());
-    assert_eq!(snapshot_tree(&backup_dir), backup_after_tamper, "保留被改写的备份作为原始诊断证据");
+    assert_eq!(
+        snapshot_tree(&backup_dir),
+        backup_after_tamper,
+        "保留被改写的备份作为原始诊断证据"
+    );
     assert_eq!(snapshot_tree(&unpacked_dir), unpacked_before);
     // 旧版可执行文件与 README 已从备份逐字恢复；marker 也确为备份中的篡改字节，但整体不满足旧版约束。
     for rel in ["README.md", "dsh-web-launcher.exe"] {
@@ -2555,7 +3320,10 @@ fn windows_health_rollback_tampered_backup_fails_post_restore_verification_and_p
             "{rel} 应从备份恢复"
         );
     }
-    assert_eq!(fs::read(install_root.join("launcher-install.json")).unwrap(), tampered_marker.as_bytes());
+    assert_eq!(
+        fs::read(install_root.join("launcher-install.json")).unwrap(),
+        tampered_marker.as_bytes()
+    );
     for rel in ["user-notes.txt", "dsh-data/session.json", "debug.log"] {
         assert_eq!(
             snapshot_tree(&install_root).get(rel),
@@ -2564,5 +3332,10 @@ fn windows_health_rollback_tampered_backup_fails_post_restore_verification_and_p
         );
     }
     assert_eq!(hidden_leftovers(&install_root), Vec::<String>::new());
-    assert_windows_recovery_notes(&tx_dir, &install_root, &backup_dir, &["README.md", "launcher-install.json", "dsh-web-launcher.exe"]);
+    assert_windows_recovery_notes(
+        &tx_dir,
+        &install_root,
+        &backup_dir,
+        &["README.md", "launcher-install.json", "dsh-web-launcher.exe"],
+    );
 }

@@ -30,7 +30,9 @@ pub fn update_exit_impact(operations: &[OperationInfo]) -> Option<UpdateExitImpa
     if updates.is_empty() {
         return None;
     }
-    let cancellable = updates.iter().any(|operation| operation.cancellable == Some(true));
+    let cancellable = updates
+        .iter()
+        .any(|operation| operation.cancellable == Some(true));
     if cancellable {
         let phases: Vec<String> = updates
             .iter()
@@ -39,7 +41,12 @@ pub fn update_exit_impact(operations: &[OperationInfo]) -> Option<UpdateExitImpa
                     .phase
                     .clone()
                     .filter(|phase| !phase.trim().is_empty())
-                    .or_else(|| operation.version.as_ref().map(|version| format!("版本 {version}")))
+                    .or_else(|| {
+                        operation
+                            .version
+                            .as_ref()
+                            .map(|version| format!("版本 {version}"))
+                    })
                     .unwrap_or_else(|| "准备中".to_string())
             })
             .collect();
@@ -63,7 +70,11 @@ pub fn update_exit_impact(operations: &[OperationInfo]) -> Option<UpdateExitImpa
 /// 调用方未给原因时使用固定退出取消原因；自定义原因也保留原阶段便于排障。
 pub fn exit_cancel_message(phase: &str, reason: &str) -> String {
     let reason = reason.trim();
-    let base = if reason.is_empty() { EXIT_CANCEL_REASON } else { reason };
+    let base = if reason.is_empty() {
+        EXIT_CANCEL_REASON
+    } else {
+        reason
+    };
     let phase = phase.trim();
     if phase.is_empty() {
         base.to_string()
@@ -87,15 +98,17 @@ mod tests {
 
     #[test]
     fn impact_is_absent_for_non_update_operations() {
-        let (_registry, _handle, info) =
-            registered(NewOperation::upgrade("升级", "进行中"));
+        let (_registry, _handle, info) = registered(NewOperation::upgrade("升级", "进行中"));
         assert!(update_exit_impact(std::slice::from_ref(&info)).is_none());
     }
 
     #[test]
     fn cancellable_update_states_abort_and_stage() {
         let (_registry, _handle, info) = registered(NewOperation::launcher_update(
-            "upd-1", "1.2.3", "downloading", "下载中",
+            "upd-1",
+            "1.2.3",
+            "downloading",
+            "下载中",
         ));
         let impact = update_exit_impact(&[info]).expect("update impact");
         assert!(impact.will_abort);

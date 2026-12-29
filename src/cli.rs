@@ -10,11 +10,11 @@ use crate::lifecycle::{ExitAdmission, ExitSource};
 use crate::logbuf::LogLine;
 use crate::open::OpenResult;
 use crate::process::{ExitCompletion, ExitReport, Inner, RunState, Status, UpgradeStatus};
-use crate::retention::{self, ProcessObserveError, RetainedCandidate, RetainedRecord};
+use crate::retention::{self, RetainedCandidate, RetainedRecord};
 use crate::upgrade::VersionsResponse;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub const DEFAULT_API_PORT: u16 = 17800;
 
@@ -114,10 +114,10 @@ fn resolve_api_port(cli: &Option<u16>) -> Result<u16, String> {
     if let Some(p) = cli {
         return Ok(*p);
     }
-    if let Some(v) = std::env::var_os("DSH_LAUNCHER_API_PORT") {
-        if !v.is_empty() {
-            return parse_port(&v.to_string_lossy());
-        }
+    if let Some(v) = std::env::var_os("DSH_LAUNCHER_API_PORT")
+        && !v.is_empty()
+    {
+        return parse_port(&v.to_string_lossy());
     }
     Ok(DEFAULT_API_PORT)
 }
@@ -398,11 +398,12 @@ fn offline_stop(config_path: &Path) -> i32 {
     }
 }
 
+#[cfg(unix)]
 fn retained_process_alive(record: &RetainedRecord) -> Result<bool, String> {
     match retention::read_process_identity(record.pid) {
         Ok(observed) => Ok(record.identity.matches(&observed)),
-        Err(ProcessObserveError::NotFound) => Ok(false),
-        Err(ProcessObserveError::Inaccessible(reason)) => Err(format!(
+        Err(retention::ProcessObserveError::NotFound) => Ok(false),
+        Err(retention::ProcessObserveError::Inaccessible(reason)) => Err(format!(
             "无法确认保留 dsh（PID {}）的进程身份：{reason}",
             record.pid
         )),
@@ -459,7 +460,9 @@ fn terminate_retained_dsh(record: &RetainedRecord) -> Result<(), String> {
         if error.raw_os_error() == Some(ESRCH) {
             return Ok(());
         }
-        return Err(format!("向保留 dsh 进程组 {pgid} 发送 SIGTERM 失败：{error}"));
+        return Err(format!(
+            "向保留 dsh 进程组 {pgid} 发送 SIGTERM 失败：{error}"
+        ));
     }
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut last_signal = Instant::now();
@@ -665,7 +668,7 @@ async fn cmd_logs(port: u16, follow: bool, line_count: usize) -> i32 {
 }
 
 async fn cmd_config(config_path: PathBuf, port: u16, rest: &[String]) -> i32 {
-    let sub = rest.get(0).map(|s| s.as_str()).unwrap_or("");
+    let sub = rest.first().map(|s| s.as_str()).unwrap_or("");
     match sub {
         "path" => {
             println!("{}", config_path.display());
@@ -736,16 +739,16 @@ async fn cmd_config(config_path: PathBuf, port: u16, rest: &[String]) -> i32 {
                     );
                     // 这两个字段在下一次窗口关闭/启动器退出时直接读取当前有效配置，
                     // 修改不涉及重启 dsh，不能沿用通用配置的 restart 提示误导用户。
-                    match canonical_config_key(key).as_deref() {
-                        Some("closeWindowAction") => println!(
-                            "（配置已保存；将在下一次关闭主窗口时生效，无需重启 dsh）"
-                        ),
-                        Some("keepDshOnExit") => println!(
-                            "（配置已保存；将在下一次退出启动器时生效，无需重启 dsh）"
-                        ),
-                        Some("autoCheckLauncherUpdates") => println!(
-                            "（配置已保存；将在下一次启动器更新检查时生效，无需重启 dsh）"
-                        ),
+                    match canonical_config_key(key) {
+                        Some("closeWindowAction") => {
+                            println!("（配置已保存；将在下一次关闭主窗口时生效，无需重启 dsh）")
+                        }
+                        Some("keepDshOnExit") => {
+                            println!("（配置已保存；将在下一次退出启动器时生效，无需重启 dsh）")
+                        }
+                        Some("autoCheckLauncherUpdates") => {
+                            println!("（配置已保存；将在下一次启动器更新检查时生效，无需重启 dsh）")
+                        }
                         _ => println!(
                             "（配置已保存；若 dsh 正在运行，请执行 dsh-web-launcher restart 使新配置生效）"
                         ),
@@ -952,10 +955,7 @@ fn log_exit_event(inner: &Inner, message: impl AsRef<str>) {
 /// 处理一次显式退出信号。所有实际副作用都交给协调器和收尾任务；本函数只提交退出意向、
 /// 记录状态，绝不直接终止 dsh，也不把重复信号当作确认守卫。
 fn admit_exit_signal(inner: &std::sync::Arc<Inner>, label: &'static str) {
-    log_exit_event(
-        inner,
-        format!("收到退出信号（{}），正在协调退出…", label),
-    );
+    log_exit_event(inner, format!("收到退出信号（{}），正在协调退出…", label));
 
     // 无界面时活动操作造成的守卫不可见、无法确认或取消。只有用户又明确发来信号、
     // 且当时已没有活动操作，才撤下这个已无意义的不可见守卫并按“当前无操作”重新评估；
@@ -997,10 +997,7 @@ fn admit_exit_signal(inner: &std::sync::Arc<Inner>, label: &'static str) {
                 },
             );
         }
-        ExitAdmission::GuardPending {
-            guard_id,
-            created,
-        } => {
+        ExitAdmission::GuardPending { guard_id, created } => {
             let guard = inner
                 .window_state()
                 .exit_guard
@@ -1018,19 +1015,13 @@ fn admit_exit_signal(inner: &std::sync::Arc<Inner>, label: &'static str) {
                     inner,
                     format!("{}（{}，{}）", reason.message, guard_id, suffix),
                 );
-            } else if let Some(reason) = guard
-                .as_ref()
-                .and_then(|guard| guard.reason.as_deref())
-            {
+            } else if let Some(reason) = guard.as_ref().and_then(|guard| guard.reason.as_deref()) {
                 let suffix = if created {
                     "已进入退出守卫；只有明确确认退出才会中止更新，取消守卫则更新继续"
                 } else {
                     "仍是同一个退出守卫；重复信号不会确认或取消更新，更新继续，请明确确认或取消退出"
                 };
-                log_exit_event(
-                    inner,
-                    format!("{}（{}，{}）", reason, guard_id, suffix),
-                );
+                log_exit_event(inner, format!("{}（{}，{}）", reason, guard_id, suffix));
             } else if created {
                 log_exit_event(
                     inner,
@@ -1066,9 +1057,7 @@ fn print_exit_report(inner: &Inner, report: &ExitReport) {
             println!("{}", message);
             inner.add_log("system", message);
         }
-        Ok(ExitCompletion::Stopped {
-            pid: Some(pid), ..
-        }) => {
+        Ok(ExitCompletion::Stopped { pid: Some(pid), .. }) => {
             let message = format!("退出收尾完成：已停止 dsh（PID {}）", pid);
             println!("{}", message);
             inner.add_log("system", message);
@@ -1096,7 +1085,9 @@ async fn supervise_explicit_exits(
     mut signals: ExitSignalListener,
 ) -> i32 {
     let mut finalizer: Option<tokio::sync::watch::Receiver<Option<ExitReport>>> = None;
-    let mut update_restart: Option<tokio::sync::watch::Receiver<Option<crate::update::restart::UpdateRestartReport>>> = None;
+    let mut update_restart: Option<
+        tokio::sync::watch::Receiver<Option<crate::update::restart::UpdateRestartReport>>,
+    > = None;
     let mut update_restart_failure_reported = false;
     let mut tick = tokio::time::interval(Duration::from_millis(20));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -1237,8 +1228,8 @@ async fn run_supervised_health_gate(
         .local_addr()
         .map_err(|err| format!("读取受监看健康临时端口失败：{err}"))?
         .port();
-    let challenge = HealthChallenge::generate()
-        .map_err(|err| format!("生成受监看健康挑战失败：{err}"))?;
+    let challenge =
+        HealthChallenge::generate().map_err(|err| format!("生成受监看健康挑战失败：{err}"))?;
     let (commit_tx, commit_rx) = tokio::sync::oneshot::channel::<()>();
     let router = supervised_health_router(
         challenge.clone(),
@@ -1310,29 +1301,25 @@ async fn cmd_serve(
 
     // 1. 只有无更新重启标记的普通冷启动才通过旧实例 HTTP 健康响应唤醒窗口。
     //    更新重启即使 autoStart=true 也不能拿已有 /api/health 应答当作接管成功。
-    if !restart_pending {
-        if let Ok(resp) = http_client::request(
+    if !restart_pending
+        && let Ok(resp) = http_client::request(
             api_port,
             "GET",
             "/api/health",
             None,
             Duration::from_millis(600),
             Duration::from_millis(1500),
-        ) {
-            if resp.status == 200 {
-                if let Ok(v) = serde_json::from_str::<Value>(&resp.body) {
-                    if v.get("ok").and_then(|x| x.as_bool()) == Some(true)
-                        && v.get("version").is_some()
-                    {
-                        println!("检测到启动器已在运行：{}", launcher_url);
-                        if !no_window {
-                            return show_existing_window(api_port, &launcher_url);
-                        }
-                        return 0;
-                    }
-                }
-            }
+        )
+        && resp.status == 200
+        && let Ok(v) = serde_json::from_str::<Value>(&resp.body)
+        && v.get("ok").and_then(|x| x.as_bool()) == Some(true)
+        && v.get("version").is_some()
+    {
+        println!("检测到启动器已在运行：{}", launcher_url);
+        if !no_window {
+            return show_existing_window(api_port, &launcher_url);
         }
+        return 0;
     }
 
     // 2. 在触碰配置、控制面或 dsh 之前取得 OS 启动器租约。重复实例不修改锁记录；
@@ -1388,12 +1375,14 @@ async fn cmd_serve(
     );
     // 生产组合根：只在这里注入真实安装端口。默认 UnwiredInstall 不变，库消费者与
     // 测试仍显式选择；必须在 HTTP 服务与后台更新调度启动之前完成。
-    inner.update_service().configure_update_install(std::sync::Arc::new(
-        crate::update::install_port::RealInstallPort::new(
-            &inner,
-            std::env::args().skip(1).collect(),
-        ),
-    ));
+    inner
+        .update_service()
+        .configure_update_install(std::sync::Arc::new(
+            crate::update::install_port::RealInstallPort::new(
+                &inner,
+                std::env::args().skip(1).collect(),
+            ),
+        ));
     // 无主窗托管的模式必须显式公布 Unavailable：/api/window/show 返回 409，
     // 托盘/关闭策略不会把不存在的窗口误当作可见主窗。
     let main_window_unavailable = if no_window {
@@ -1424,12 +1413,10 @@ async fn cmd_serve(
 
     // 4. 先判定更新事务/重启标记，再接管。决定的读取和校验都是只读的；只有
     // 有效且身份核验通过的原 dsh 才可接管，普通冷启动才保留 legacy 接管与 autoStart。
-    let mut adopted = false;
     let mut allow_auto_start = false;
     match crate::update::boot::decide_update_boot(&config_path, &retention::SystemObserver) {
         Ok(crate::update::boot::UpdateBootDecision::ColdStart) => {
-            adopted = inner.adopt_retained_dsh();
-            if adopted {
+            if inner.adopt_retained_dsh() {
                 if let Some(pid) = inner.status().pid {
                     println!("已接管保留的 dsh（PID {}）", pid);
                 }
@@ -1454,7 +1441,6 @@ async fn cmd_serve(
                 ),
             );
             if inner.adopt_verified_update_handoff(record, observed) {
-                adopted = true;
                 if let Some(pid) = inner.status().pid {
                     println!("已按更新交接接管原 dsh（PID {}）", pid);
                 }
@@ -1470,22 +1456,17 @@ async fn cmd_serve(
             marker: _,
             reason,
             cleanup,
-        }) => {
-            match cleanup {
-                crate::update::boot::HandoffCleanup::None => {
-                    inner.add_log(
-                        "system",
-                        format!("更新重启保持 dsh 停止：{reason}"),
-                    );
-                }
-                crate::update::boot::HandoffCleanup::Invalid => {
-                    inner.discard_invalid_update_handoff(&reason);
-                }
-                crate::update::boot::HandoffCleanup::Record(record) => {
-                    inner.discard_unusable_update_handoff(&record, &reason);
-                }
+        }) => match cleanup {
+            crate::update::boot::HandoffCleanup::None => {
+                inner.add_log("system", format!("更新重启保持 dsh 停止：{reason}"));
             }
-        }
+            crate::update::boot::HandoffCleanup::Invalid => {
+                inner.discard_invalid_update_handoff(&reason);
+            }
+            crate::update::boot::HandoffCleanup::Record(record) => {
+                inner.discard_unusable_update_handoff(&record, &reason);
+            }
+        },
         Err(error) => {
             eprintln!("更新启动状态无法确认，拒绝继续启动：{error}");
             return 1;
@@ -1612,8 +1593,8 @@ async fn cmd_serve(
         crate::webview::set_gui_enabled(true);
         // 正常退出由 AppKit 在协调器收尾成功后结束进程，run_hosted 不会返回。
         // 若事件循环意外返回，不得把它当成功，也不得在协调器之外直接杀 dsh。
-        let hosted_exit_signals = hosted_exit_signals
-            .expect("macOS 有窗口模式必须在启动服务前安装退出信号监听器");
+        let hosted_exit_signals =
+            hosted_exit_signals.expect("macOS 有窗口模式必须在启动服务前安装退出信号监听器");
         match crate::macos::run_hosted(
             &launcher_url,
             cfg.open_window_on_launch,
@@ -1903,10 +1884,7 @@ mod tests {
     #[test]
     fn help_contains_core_commands() {
         // 仅确保帮助文案结构完整（不捕获 stdout）
-        let text = format!(
-            "{}",
-            "status start stop restart open logs config versions upgrade serve"
-        );
+        let text = "status start stop restart open logs config versions upgrade serve".to_string();
         for c in [
             "status", "start", "stop", "restart", "open", "logs", "config", "versions", "upgrade",
             "serve",

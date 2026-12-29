@@ -20,14 +20,16 @@
 //!   损坏的集成必须在首次退出请求前调用 `set_ui_available(false)`，这样带活动操作的退出会停在
 //!   `GuardPending` 并记录 `BlockedNoUi` 原因；不会自动确认或绕过守卫。
 
-use crate::operations::{NewOperation, OperationHandle, OperationInfo, OperationKind, OperationRegistry};
+use crate::operations::{
+    NewOperation, OperationHandle, OperationInfo, OperationKind, OperationRegistry,
+};
 use crate::process::RunState;
 use crate::update::service::UpdateBlockedReason;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// 无可用主页面时的诊断消息（记录在守卫的 `blocked_reason` 中）。
 pub const BLOCKED_NO_UI_MESSAGE: &str =
@@ -155,7 +157,10 @@ impl ExitAdmission {
 
     /// 本次调用是否新建了守卫（合并到已有守卫或直接收尾时为 false）。
     pub fn created(&self) -> bool {
-        matches!(self, Self::GuardPending { created: true, .. } | Self::UpdateRestart { coalesced: false })
+        matches!(
+            self,
+            Self::GuardPending { created: true, .. } | Self::UpdateRestart { coalesced: false }
+        )
     }
 }
 
@@ -198,12 +203,23 @@ pub struct UpdateCommitView {
 }
 
 impl UpdateCommitView {
-    pub fn is_committed(&self) -> bool { self.stage.is_committed() }
-    pub fn restart_requested(&self) -> bool {
-        matches!(self.stage, UpdateCommitStage::RestartRequested | UpdateCommitStage::RestartRunning | UpdateCommitStage::RestartExited)
+    pub fn is_committed(&self) -> bool {
+        self.stage.is_committed()
     }
-    pub fn restart_running(&self) -> bool { matches!(self.stage, UpdateCommitStage::RestartRunning) }
-    pub fn restart_exited(&self) -> bool { matches!(self.stage, UpdateCommitStage::RestartExited) }
+    pub fn restart_requested(&self) -> bool {
+        matches!(
+            self.stage,
+            UpdateCommitStage::RestartRequested
+                | UpdateCommitStage::RestartRunning
+                | UpdateCommitStage::RestartExited
+        )
+    }
+    pub fn restart_running(&self) -> bool {
+        matches!(self.stage, UpdateCommitStage::RestartRunning)
+    }
+    pub fn restart_exited(&self) -> bool {
+        matches!(self.stage, UpdateCommitStage::RestartExited)
+    }
 }
 
 /// 预备提交/发布提交失败的机器可读原因。
@@ -222,9 +238,15 @@ pub enum CommitGateReject {
 impl fmt::Display for CommitGateReject {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::ExitInProgress(phase) => write!(f, "退出已先确认（当前阶段 {}），更新不提交", phase.as_str()),
-            Self::PrepareInProgress(tx) => write!(f, "事务 {tx} 的提交正在等待监督者确认，不能重复开始"),
-            Self::AlreadyCommitted(tx) => write!(f, "事务 {tx} 已提交且不可取消，不能再次提交或撤销"),
+            Self::ExitInProgress(phase) => {
+                write!(f, "退出已先确认（当前阶段 {}），更新不提交", phase.as_str())
+            }
+            Self::PrepareInProgress(tx) => {
+                write!(f, "事务 {tx} 的提交正在等待监督者确认，不能重复开始")
+            }
+            Self::AlreadyCommitted(tx) => {
+                write!(f, "事务 {tx} 已提交且不可取消，不能再次提交或撤销")
+            }
             Self::NotPreparing(tx) => write!(f, "事务 {tx} 没有匹配的待确认提交预备态"),
         }
     }
@@ -237,7 +259,9 @@ pub struct UpdateCommitLease {
 }
 
 impl UpdateCommitLease {
-    pub fn transaction_id(&self) -> &str { &self.transaction_id }
+    pub fn transaction_id(&self) -> &str {
+        &self.transaction_id
+    }
     /// 仅供提交协议在 `finish_update_commit` 成功发布后构造凭据。
     pub(crate) fn from_published(transaction_id: String) -> Self {
         Self { transaction_id }
@@ -340,7 +364,9 @@ impl RegisterError {
 
     pub fn message(self) -> &'static str {
         match self {
-            Self::LauncherUpdateActive => "启动器更新正在进行，暂时不能开始 DSH 升级或插件写操作，请等待更新完成",
+            Self::LauncherUpdateActive => {
+                "启动器更新正在进行，暂时不能开始 DSH 升级或插件写操作，请等待更新完成"
+            }
             Self::GuardPending => "正在等待退出确认，暂时不能开始新操作",
             Self::Finalizing => "启动器正在退出，不能开始新操作",
             Self::Exited => "启动器已退出，不能开始新操作",
@@ -496,8 +522,10 @@ impl LifecycleCoordinator {
     where
         F: Fn() + Send + Sync + 'static,
     {
-        *self.change_observer.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) =
-            Some(Arc::new(observer));
+        *self
+            .change_observer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::new(observer));
     }
 
     fn notify_changed(&self) {
@@ -532,7 +560,11 @@ impl LifecycleCoordinator {
     /// 在唯一生命周期状态锁内重算全部准入条件并登记启动器更新。
     /// 与启停控制、退出迁移和升级/插件写登记互斥；被拒绝不留下登记条目。
     /// `runtime` 同样为锁外读取的状态；与受许可的启动/停止/重启并发时由许可计数阻断。
-    pub fn admit_launcher_update(&self, runtime: RunState, spec: NewOperation) -> Result<OperationHandle, UpdateBlockedReason> {
+    pub fn admit_launcher_update(
+        &self,
+        runtime: RunState,
+        spec: NewOperation,
+    ) -> Result<OperationHandle, UpdateBlockedReason> {
         if spec.kind != OperationKind::LauncherUpdate {
             return Err(UpdateBlockedReason::operation("无效的启动器更新登记"));
         }
@@ -550,17 +582,23 @@ impl LifecycleCoordinator {
 
     /// 取得一次 dsh 启停/重启的统一控制权。只要持有许可，启动器更新不能登记；
     /// 已登记的启动器更新则在此拒绝，返回 409 的固定原因，不进入队列、不改状态。
-    pub fn acquire_process_control(self: &Arc<Self>) -> Result<ProcessControlPermit, RegisterError> {
+    pub fn acquire_process_control(
+        self: &Arc<Self>,
+    ) -> Result<ProcessControlPermit, RegisterError> {
         let mut inner = self.lock_state();
         if self.registry.has_kind(OperationKind::LauncherUpdate) {
             return Err(RegisterError::LauncherUpdateActive);
         }
         inner.active_process_controls = inner.active_process_controls.saturating_add(1);
-        Ok(ProcessControlPermit { coordinator: Arc::downgrade(self) })
+        Ok(ProcessControlPermit {
+            coordinator: Arc::downgrade(self),
+        })
     }
 
     fn lock_state(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     fn phase_of(inner: &State) -> LifecyclePhase {
@@ -668,8 +706,10 @@ impl LifecycleCoordinator {
     /// 只有 Normal / ClosePrompt 允许登记；GuardPending / Finalizing / Exited 一律拒绝且不留下条目。
     pub fn begin_operation(&self, spec: NewOperation) -> Result<OperationHandle, RegisterError> {
         let inner = self.lock_state();
-        if matches!(spec.kind, OperationKind::Upgrade | OperationKind::PluginWrite)
-            && self.registry.has_kind(OperationKind::LauncherUpdate)
+        if matches!(
+            spec.kind,
+            OperationKind::Upgrade | OperationKind::PluginWrite
+        ) && self.registry.has_kind(OperationKind::LauncherUpdate)
         {
             return Err(RegisterError::LauncherUpdateActive);
         }
@@ -688,8 +728,10 @@ impl LifecycleCoordinator {
         spec: NewOperation,
     ) -> Result<(OperationHandle, Arc<OperationScope>), RegisterError> {
         let inner = self.lock_state();
-        if matches!(spec.kind, OperationKind::Upgrade | OperationKind::PluginWrite)
-            && self.registry.has_kind(OperationKind::LauncherUpdate)
+        if matches!(
+            spec.kind,
+            OperationKind::Upgrade | OperationKind::PluginWrite
+        ) && self.registry.has_kind(OperationKind::LauncherUpdate)
         {
             return Err(RegisterError::LauncherUpdateActive);
         }
@@ -716,7 +758,10 @@ impl LifecycleCoordinator {
             .operation_scopes
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if scopes.get(op_id).is_some_and(|current| Arc::ptr_eq(current, scope)) {
+        if scopes
+            .get(op_id)
+            .is_some_and(|current| Arc::ptr_eq(current, scope))
+        {
             scopes.remove(op_id);
         }
     }
@@ -777,15 +822,19 @@ impl LifecycleCoordinator {
                 MainCloseAction::Minimize => {
                     // 更新已提交或正在重启时，任何旧关闭入口都只并入 UpdateRestart；
                     // 不隐藏窗口、不改 ClosePrompt、不启动普通退出收尾。
-                    if inner.update_commit.as_ref().is_some_and(|c| c.stage.is_committed()) {
+                    if inner
+                        .update_commit
+                        .as_ref()
+                        .is_some_and(|c| c.stage.is_committed())
+                    {
                         MainCloseOutcome::Exit(Self::coalesce_restart_locked(&mut inner))
                     } else {
-                    // 从询问改为直接最小化时，旧的关闭弹框不再适用；最小化本身不产生配置或退出副作用。
-                    if matches!(inner.phase, PhaseState::ClosePrompt { .. }) {
-                        inner.phase = PhaseState::Normal;
-                        changed = true;
-                    }
-                    MainCloseOutcome::Minimize
+                        // 从询问改为直接最小化时，旧的关闭弹框不再适用；最小化本身不产生配置或退出副作用。
+                        if matches!(inner.phase, PhaseState::ClosePrompt { .. }) {
+                            inner.phase = PhaseState::Normal;
+                            changed = true;
+                        }
+                        MainCloseOutcome::Minimize
                     }
                 }
                 MainCloseAction::Quit => {
@@ -799,7 +848,11 @@ impl LifecycleCoordinator {
                     MainCloseOutcome::Exit(admission)
                 }
                 MainCloseAction::Ask => match &inner.phase {
-                    _ if inner.update_commit.as_ref().is_some_and(|c| c.stage.is_committed()) => {
+                    _ if inner
+                        .update_commit
+                        .as_ref()
+                        .is_some_and(|c| c.stage.is_committed()) =>
+                    {
                         MainCloseOutcome::Exit(Self::coalesce_restart_locked(&mut inner))
                     }
                     PhaseState::Normal => {
@@ -824,7 +877,10 @@ impl LifecycleCoordinator {
                 },
             };
             let changed = changed
-                || matches!(&outcome, MainCloseOutcome::Exit(ExitAdmission::UpdateRestart { coalesced: false }));
+                || matches!(
+                    &outcome,
+                    MainCloseOutcome::Exit(ExitAdmission::UpdateRestart { coalesced: false })
+                );
             (outcome, changed)
         };
         if changed {
@@ -843,7 +899,10 @@ impl LifecycleCoordinator {
             let admission =
                 Self::admit_exit_locked(&mut inner, &self.registry, ExitIntent::explicit(source));
             let changed = before != Self::phase_of(&inner)
-                || matches!(&admission, ExitAdmission::UpdateRestart { coalesced: false });
+                || matches!(
+                    &admission,
+                    ExitAdmission::UpdateRestart { coalesced: false }
+                );
             (admission, changed)
         };
         if changed {
@@ -857,7 +916,11 @@ impl LifecycleCoordinator {
         registry: &OperationRegistry,
         intent: ExitIntent,
     ) -> ExitAdmission {
-        if inner.update_commit.as_ref().is_some_and(|c| c.stage.is_committed()) {
+        if inner
+            .update_commit
+            .as_ref()
+            .is_some_and(|c| c.stage.is_committed())
+        {
             return Self::coalesce_restart_locked(inner);
         }
         match &inner.phase {
@@ -930,12 +993,18 @@ impl LifecycleCoordinator {
     {
         let result = {
             let mut inner = self.lock_state();
-            if inner.update_commit.as_ref().is_some_and(|c| c.stage.is_committed()) {
+            if inner
+                .update_commit
+                .as_ref()
+                .is_some_and(|c| c.stage.is_committed())
+            {
                 let admission = Self::coalesce_restart_locked(&mut inner);
                 drop(inner);
                 self.notify_changed();
                 return Ok(match admission {
-                    ExitAdmission::UpdateRestart { coalesced } => CloseOutcome::UpdateRestart { coalesced },
+                    ExitAdmission::UpdateRestart { coalesced } => {
+                        CloseOutcome::UpdateRestart { coalesced }
+                    }
                     _ => unreachable!(),
                 });
             }
@@ -959,7 +1028,9 @@ impl LifecycleCoordinator {
                         }
                     }
                     inner.phase = PhaseState::Normal;
-                    Ok(CloseOutcome::Minimize { remembered: remember })
+                    Ok(CloseOutcome::Minimize {
+                        remembered: remember,
+                    })
                 }
                 CloseAction::Quit => {
                     let intent = ExitIntent {
@@ -968,10 +1039,11 @@ impl LifecycleCoordinator {
                     };
                     // 无活动操作会直接收尾：记住退出必须在 Finalizing 前落盘；失败则弹框保持可重试。
                     // 有活动操作时此刻不写配置，留给 confirm_guard。
-                    if remember && self.registry.is_empty() {
-                        if let Err(message) = persist() {
-                            return Err(LifecycleError::PersistFailed(message));
-                        }
+                    if remember
+                        && self.registry.is_empty()
+                        && let Err(message) = persist()
+                    {
+                        return Err(LifecycleError::PersistFailed(message));
                     }
                     match Self::admit_exit_locked(&mut inner, &self.registry, intent) {
                         ExitAdmission::Finalizing => Ok(CloseOutcome::Finalizing),
@@ -1110,7 +1182,10 @@ impl LifecycleCoordinator {
                 CommitGateReject::PrepareInProgress(existing.transaction_id.clone())
             });
         }
-        if !matches!(inner.phase, PhaseState::Normal | PhaseState::ClosePrompt { .. }) {
+        if !matches!(
+            inner.phase,
+            PhaseState::Normal | PhaseState::ClosePrompt { .. }
+        ) {
             return Err(CommitGateReject::ExitInProgress(Self::phase_of(inner)));
         }
         Ok(())
@@ -1128,19 +1203,27 @@ impl LifecycleCoordinator {
 
     /// 准备完成后、启动监督者前回同一把锁复核：只有本事务仍处于待确认准备态，
     /// 且退出仍停在 Normal/ClosePrompt 才允许继续等待持锁确认。不修改状态。
-    pub fn verify_update_commit_prepared(&self, transaction_id: &str) -> Result<(), CommitGateReject> {
+    pub fn verify_update_commit_prepared(
+        &self,
+        transaction_id: &str,
+    ) -> Result<(), CommitGateReject> {
         let inner = self.lock_state();
         match &inner.update_commit {
             None => return Err(CommitGateReject::NotPreparing(transaction_id.to_string())),
             Some(existing) if existing.stage.is_committed() => {
-                return Err(CommitGateReject::AlreadyCommitted(existing.transaction_id.clone()));
+                return Err(CommitGateReject::AlreadyCommitted(
+                    existing.transaction_id.clone(),
+                ));
             }
             Some(existing) if existing.transaction_id != transaction_id => {
                 return Err(CommitGateReject::NotPreparing(transaction_id.to_string()));
             }
             Some(_) => {}
         }
-        if !matches!(inner.phase, PhaseState::Normal | PhaseState::ClosePrompt { .. }) {
+        if !matches!(
+            inner.phase,
+            PhaseState::Normal | PhaseState::ClosePrompt { .. }
+        ) {
             return Err(CommitGateReject::ExitInProgress(Self::phase_of(&inner)));
         }
         Ok(())
@@ -1149,12 +1232,17 @@ impl LifecycleCoordinator {
     /// 第二步（回到同一把锁）：监督者已确认持锁，重新验证退出没有抢先；通过才发布
     /// 不可取消的提交态。若期间退出已进入 GuardPending/Finalizing 等，则拒绝且保持预备态
     /// 由调用方回滚（本方法不替调用方清除，便于把失败连同事务回滚一起报告）。
-    pub fn finish_update_commit(&self, transaction_id: &str) -> Result<UpdateCommitLease, CommitGateReject> {
+    pub fn finish_update_commit(
+        &self,
+        transaction_id: &str,
+    ) -> Result<UpdateCommitLease, CommitGateReject> {
         let mut inner = self.lock_state();
         match &inner.update_commit {
             None => return Err(CommitGateReject::NotPreparing(transaction_id.to_string())),
             Some(existing) if existing.stage.is_committed() => {
-                return Err(CommitGateReject::AlreadyCommitted(existing.transaction_id.clone()));
+                return Err(CommitGateReject::AlreadyCommitted(
+                    existing.transaction_id.clone(),
+                ));
             }
             Some(existing) if existing.transaction_id != transaction_id => {
                 return Err(CommitGateReject::NotPreparing(transaction_id.to_string()));
@@ -1162,17 +1250,25 @@ impl LifecycleCoordinator {
             Some(_) => {}
         }
         let phase = Self::phase_of(&inner);
-        if !matches!(inner.phase, PhaseState::Normal | PhaseState::ClosePrompt { .. }) {
+        if !matches!(
+            inner.phase,
+            PhaseState::Normal | PhaseState::ClosePrompt { .. }
+        ) {
             return Err(CommitGateReject::ExitInProgress(phase));
         }
         // 提交态与普通退出阶段正交：关闭弹框随提交发布一并失效，phase 回到 Normal，
         // 不进入 GuardPending/Finalizing/Exited。
         inner.phase = PhaseState::Normal;
-        let commit = inner.update_commit.as_mut().expect("awaiting ack gate must exist");
+        let commit = inner
+            .update_commit
+            .as_mut()
+            .expect("awaiting ack gate must exist");
         commit.stage = UpdateCommitStage::Committed;
         drop(inner);
         self.notify_changed();
-        Ok(UpdateCommitLease { transaction_id: transaction_id.to_string() })
+        Ok(UpdateCommitLease {
+            transaction_id: transaction_id.to_string(),
+        })
     }
 
     /// 监督者确认或发布失败时回滚内存预备态。已提交/重启态永不清除，返回 false。
@@ -1190,7 +1286,11 @@ impl LifecycleCoordinator {
     /// 提交后所有退出入口的唯一合流结果；coalesced=false 只代表第一次请求。
     pub fn update_restart_admission(&self) -> Option<ExitAdmission> {
         let mut inner = self.lock_state();
-        if inner.update_commit.as_ref().is_some_and(|c| c.stage.is_committed()) {
+        if inner
+            .update_commit
+            .as_ref()
+            .is_some_and(|c| c.stage.is_committed())
+        {
             Some(Self::coalesce_restart_locked(&mut inner))
         } else {
             None
@@ -1204,10 +1304,16 @@ impl LifecycleCoordinator {
             match inner.update_commit.as_mut() {
                 Some(c) if c.stage == UpdateCommitStage::RestartRequested => {
                     c.stage = UpdateCommitStage::RestartRunning;
-                    UpdateRestartStart::Started { transaction_id: c.transaction_id.clone() }
+                    UpdateRestartStart::Started {
+                        transaction_id: c.transaction_id.clone(),
+                    }
                 }
-                Some(c) if c.stage == UpdateCommitStage::RestartRunning => UpdateRestartStart::InProgress,
-                Some(c) if c.stage == UpdateCommitStage::RestartExited => UpdateRestartStart::Exited,
+                Some(c) if c.stage == UpdateCommitStage::RestartRunning => {
+                    UpdateRestartStart::InProgress
+                }
+                Some(c) if c.stage == UpdateCommitStage::RestartExited => {
+                    UpdateRestartStart::Exited
+                }
                 _ => return UpdateRestartStart::NotRequested,
             }
         };
@@ -1223,7 +1329,10 @@ impl LifecycleCoordinator {
         let updated = {
             let mut inner = self.lock_state();
             match inner.update_commit.as_mut() {
-                Some(c) if c.transaction_id == transaction_id && c.stage == UpdateCommitStage::RestartRunning => {
+                Some(c)
+                    if c.transaction_id == transaction_id
+                        && c.stage == UpdateCommitStage::RestartRunning =>
+                {
                     c.stage = UpdateCommitStage::RestartExited;
                     true
                 }
@@ -1237,6 +1346,7 @@ impl LifecycleCoordinator {
     }
 }
 
+#[cfg(unix)]
 const SCOPE_TERM_GRACE: Duration = Duration::from_millis(600);
 
 /// dsh 启停/重启的临时控制权。仅随实际控制流程存活；异步取消时随 future 释放，
@@ -1253,12 +1363,14 @@ impl Drop for ProcessControlPermit {
         }
     }
 }
+#[cfg(unix)]
 const SCOPE_KILL_WAIT: Duration = Duration::from_millis(1000);
 
 #[derive(Clone, Debug)]
 struct TrackedChildProcess {
     tracking_id: u64,
     pid: u32,
+    #[cfg(unix)]
     process_group: Option<u32>,
     /// Windows：在挂起状态下打开并保留的进程句柄，终止时先核创建时间/路径再枚举其后代。
     #[cfg(windows)]
@@ -1290,6 +1402,7 @@ pub struct OperationChild {
     scope: Arc<OperationScope>,
     tracking_id: Option<u64>,
     pid: u32,
+    #[cfg(unix)]
     process_group: Option<u32>,
     #[cfg(windows)]
     guard: Option<Arc<crate::wintree::ProcessGuard>>,
@@ -1423,38 +1536,32 @@ impl OperationScope {
             use std::os::windows::process::CommandExt;
             // CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP，并以挂起状态创建：
             // 先取得进程句柄，再恢复运行，收尾只终止有句柄/身份证明的后代树。
-            command
-                .as_std_mut()
-                .creation_flags(
-                    crate::args::CREATE_NO_WINDOW
-                        | 0x0000_0200
-                        | crate::wintree::CREATE_SUSPENDED,
-                );
+            command.as_std_mut().creation_flags(
+                crate::args::CREATE_NO_WINDOW | 0x0000_0200 | crate::wintree::CREATE_SUSPENDED,
+            );
         }
         // Windows 在取得身份句柄失败/恢复线程失败时需 start_kill 刚创建的子进程。
         #[allow(unused_mut)]
         let mut child = command.spawn()?;
-        let pid = child.id().ok_or_else(|| {
-            std::io::Error::new(std::io::ErrorKind::Other, "子进程缺少 PID")
-        })?;
+        let pid = child
+            .id()
+            .ok_or_else(|| std::io::Error::other("子进程缺少 PID"))?;
         #[cfg(windows)]
         let guard = {
             let guard = match crate::wintree::ProcessGuard::open(pid) {
                 Ok(guard) => guard,
                 Err(error) => {
                     let _ = child.start_kill();
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::Other,
-                        format!("无法取得操作子进程 {pid} 的身份句柄：{error}"),
-                    ));
+                    return Err(std::io::Error::other(format!(
+                        "无法取得操作子进程 {pid} 的身份句柄：{error}"
+                    )));
                 }
             };
             if let Err(error) = crate::wintree::resume_suspended_process(pid) {
                 let _ = child.start_kill();
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::Other,
-                    format!("恢复挂起的操作子进程 {pid} 失败：{error}"),
-                ));
+                return Err(std::io::Error::other(format!(
+                    "恢复挂起的操作子进程 {pid} 失败：{error}"
+                )));
             }
             Some(Arc::new(guard))
         };
@@ -1462,11 +1569,10 @@ impl OperationScope {
         let tracking_id = state.next_child_id;
         #[cfg(unix)]
         let process_group = Some(pid);
-        #[cfg(not(unix))]
-        let process_group = None;
         state.children.push(TrackedChildProcess {
             tracking_id,
             pid,
+            #[cfg(unix)]
             process_group,
             #[cfg(windows)]
             guard: guard.clone(),
@@ -1476,6 +1582,7 @@ impl OperationScope {
             scope: Arc::clone(self),
             tracking_id: Some(tracking_id),
             pid,
+            #[cfg(unix)]
             process_group,
             #[cfg(windows)]
             guard,
@@ -1610,10 +1717,8 @@ impl OperationScope {
                 let outcome = match child.guard.as_ref() {
                     Some(guard) => {
                         let guard = Arc::clone(guard);
-                        tokio::task::spawn_blocking(move || {
-                            guard.terminate_tree("操作子进程")
-                        })
-                        .await
+                        tokio::task::spawn_blocking(move || guard.terminate_tree("操作子进程"))
+                            .await
                     }
                     None => {
                         errors.push(format!("{}：没有可核验的进程句柄", child.pid));
@@ -1634,7 +1739,9 @@ impl OperationScope {
                 self.untrack(tracking_id);
             }
             if errors.is_empty() {
-                Ok(vec!["Windows 操作子进程已通过核验的身份句柄终止".to_string()])
+                Ok(vec![
+                    "Windows 操作子进程已通过核验的身份句柄终止".to_string(),
+                ])
             } else {
                 Err(format!("未能终止操作子进程：{}", errors.join("；")))
             }
@@ -1678,7 +1785,7 @@ impl OperationChild {
     /// 命令超时/取消时终止该命令自己的整棵进程树并回收根进程。
     /// 失败时保留 scope 登记，后续操作收尾还能继续尝试终止。
     pub async fn terminate_tree(&mut self) -> Result<(), String> {
-        let Some(tracking_id) = self.tracking_id else {
+        let Some(_tracking_id) = self.tracking_id else {
             return Ok(());
         };
         #[cfg(unix)]
@@ -1727,16 +1834,11 @@ impl OperationChild {
             let guard = match self.guard.clone() {
                 Some(guard) => guard,
                 None => {
-                    return Err(format!(
-                        "操作子进程 {} 没有可核验的进程句柄",
-                        self.pid
-                    ));
+                    return Err(format!("操作子进程 {} 没有可核验的进程句柄", self.pid));
                 }
             };
-            let outcome = tokio::task::spawn_blocking(move || {
-                guard.terminate_tree("操作子进程")
-            })
-            .await;
+            let outcome =
+                tokio::task::spawn_blocking(move || guard.terminate_tree("操作子进程")).await;
             match outcome {
                 Ok(Ok(())) => {
                     // 句柄已确认根进程与全部后代终止；回收 tokio 子进程状态。
@@ -1745,14 +1847,8 @@ impl OperationChild {
                     self.guard = None;
                     Ok(())
                 }
-                Ok(Err(error)) => Err(format!(
-                    "未能终止操作子进程 {}：{error}",
-                    self.pid
-                )),
-                Err(error) => Err(format!(
-                    "终止操作子进程 {} 的任务异常：{error}",
-                    self.pid
-                )),
+                Ok(Err(error)) => Err(format!("未能终止操作子进程 {}：{error}", self.pid)),
+                Err(error) => Err(format!("终止操作子进程 {} 的任务异常：{error}", self.pid)),
             }
         }
         #[cfg(all(not(unix), not(windows)))]
@@ -1776,8 +1872,8 @@ mod tests {
     use super::*;
     use crate::operations::OperationKind;
     use std::cell::Cell;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Barrier;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::thread;
 
     fn persist_ok() -> Result<(), String> {
@@ -1845,7 +1941,9 @@ mod tests {
         let normal_op = coord.begin_operation(upgrade_op("a")).expect("normal");
         assert_eq!(normal_op.id(), "op-1");
         coord.request_main_close(MainCloseAction::Ask);
-        let prompt_op = coord.begin_operation(upgrade_op("b")).expect("close prompt");
+        let prompt_op = coord
+            .begin_operation(upgrade_op("b"))
+            .expect("close prompt");
         assert_eq!(prompt_op.id(), "op-2");
         assert!(coord.registry().is_upgrading());
 
@@ -1870,12 +1968,17 @@ mod tests {
         // 取消守卫回到 Normal 后恢复登记。
         assert_eq!(coord.cancel_guard(&guard_id), Ok(()));
         assert_eq!(coord.phase(), LifecyclePhase::Normal);
-        let after_cancel = coord.begin_operation(upgrade_op("c")).expect("normal again");
+        let after_cancel = coord
+            .begin_operation(upgrade_op("c"))
+            .expect("normal again");
         assert_eq!(after_cancel.id(), "op-3");
 
         // 确认守卫后 Finalizing / Exited 均拒绝。
         let guard = match coord.try_admit_exit(ExitSource::Menu) {
-            ExitAdmission::GuardPending { guard_id, created: true } => guard_id,
+            ExitAdmission::GuardPending {
+                guard_id,
+                created: true,
+            } => guard_id,
             other => panic!("expected new guard, got {other:?}"),
         };
         assert_eq!(coord.confirm_guard(&guard, persist_ok), Ok(()));
@@ -1974,7 +2077,10 @@ mod tests {
         assert_eq!(coord.phase(), LifecyclePhase::Finalizing);
 
         // 再次退出请求被合并，不产生第二次收尾。
-        assert_eq!(coord.try_admit_exit(ExitSource::Signal), ExitAdmission::Finalizing);
+        assert_eq!(
+            coord.try_admit_exit(ExitSource::Signal),
+            ExitAdmission::Finalizing
+        );
         assert_eq!(
             coord.request_main_close(MainCloseAction::Quit),
             MainCloseOutcome::Exit(ExitAdmission::Finalizing)
@@ -1984,7 +2090,7 @@ mod tests {
             MainCloseOutcome::AlreadyExiting
         );
         assert_eq!(coord.phase(), LifecyclePhase::Finalizing);
-}
+    }
 
     #[test]
     fn quit_without_remember_does_not_persist() {
@@ -2019,7 +2125,10 @@ mod tests {
         let no_remember = coord.close_response("prompt-2", CloseAction::Minimize, false, || {
             panic!("persist must not run when remember=false");
         });
-        assert_eq!(no_remember, Ok(CloseOutcome::Minimize { remembered: false }));
+        assert_eq!(
+            no_remember,
+            Ok(CloseOutcome::Minimize { remembered: false })
+        );
         assert_eq!(coord.phase(), LifecyclePhase::Normal);
         drop(op);
     }
@@ -2029,7 +2138,10 @@ mod tests {
         let coord = LifecycleCoordinator::new();
         coord.request_main_close(MainCloseAction::Ask);
         let err = coord.close_response("prompt-1", CloseAction::Minimize, true, persist_err);
-        assert_eq!(err, Err(LifecycleError::PersistFailed("disk full".to_string())));
+        assert_eq!(
+            err,
+            Err(LifecycleError::PersistFailed("disk full".to_string()))
+        );
         assert_eq!(err.as_ref().unwrap_err().http_status(), 500);
         assert_eq!(coord.phase(), LifecyclePhase::ClosePrompt);
         assert_eq!(coord.snapshot().prompt_id(), Some("prompt-1"));
@@ -2044,7 +2156,10 @@ mod tests {
         // 无操作选择退出且记住：保存失败保持 ClosePrompt，可重试，之后才 Finalizing。
         coord.request_main_close(MainCloseAction::Ask);
         let err = coord.close_response("prompt-2", CloseAction::Quit, true, persist_err);
-        assert_eq!(err, Err(LifecycleError::PersistFailed("disk full".to_string())));
+        assert_eq!(
+            err,
+            Err(LifecycleError::PersistFailed("disk full".to_string()))
+        );
         assert_eq!(coord.phase(), LifecyclePhase::ClosePrompt);
         assert_eq!(coord.snapshot().prompt_id(), Some("prompt-2"));
         assert_eq!(
@@ -2060,7 +2175,9 @@ mod tests {
         let _op = coord.begin_operation(upgrade_op("up")).unwrap();
         coord.request_main_close(MainCloseAction::Ask);
         assert_eq!(
-            coord.close_response("prompt-1", CloseAction::Quit, true, || panic!("early persist")),
+            coord.close_response("prompt-1", CloseAction::Quit, true, || panic!(
+                "early persist"
+            )),
             Ok(CloseOutcome::GuardPending {
                 guard_id: "guard-1".to_string(),
             })
@@ -2093,8 +2210,14 @@ mod tests {
         assert_eq!(coord.phase(), LifecyclePhase::Finalizing);
 
         // 确认后旧 id 不可重放、取消或再次确认（包括 exit_response 包装）。
-        assert_eq!(coord.confirm_guard("guard-1", persist_ok), Err(LifecycleError::InvalidGuardId));
-        assert_eq!(coord.cancel_guard("guard-1"), Err(LifecycleError::InvalidGuardId));
+        assert_eq!(
+            coord.confirm_guard("guard-1", persist_ok),
+            Err(LifecycleError::InvalidGuardId)
+        );
+        assert_eq!(
+            coord.cancel_guard("guard-1"),
+            Err(LifecycleError::InvalidGuardId)
+        );
         assert_eq!(
             coord.exit_response("guard-1", true, persist_ok),
             Err(LifecycleError::InvalidGuardId)
@@ -2115,14 +2238,23 @@ mod tests {
         let admission = coord.try_admit_exit(ExitSource::Signal);
         let guard_id = admission.guard_id().unwrap().to_string();
 
-        assert_eq!(coord.cancel_guard("guard-x"), Err(LifecycleError::InvalidGuardId));
+        assert_eq!(
+            coord.cancel_guard("guard-x"),
+            Err(LifecycleError::InvalidGuardId)
+        );
         assert_eq!(coord.phase(), LifecyclePhase::GuardPending);
-        assert_eq!(coord.exit_response(&guard_id, false, || panic!("cancel must not persist")), Ok(ExitResponseOutcome::Cancelled));
+        assert_eq!(
+            coord.exit_response(&guard_id, false, || panic!("cancel must not persist")),
+            Ok(ExitResponseOutcome::Cancelled)
+        );
         assert_eq!(coord.phase(), LifecyclePhase::Normal);
         assert_eq!(coord.snapshot().guard_id(), None);
 
         // 已取消的守卫 id 不能重放确认或取消。
-        assert_eq!(coord.cancel_guard(&guard_id), Err(LifecycleError::InvalidGuardId));
+        assert_eq!(
+            coord.cancel_guard(&guard_id),
+            Err(LifecycleError::InvalidGuardId)
+        );
         assert_eq!(
             coord.confirm_guard(&guard_id, || panic!("consumed id")),
             Err(LifecycleError::InvalidGuardId)
@@ -2180,7 +2312,9 @@ mod tests {
     fn operations_finishing_during_guard_do_not_auto_resolve_it() {
         let coord = LifecycleCoordinator::new();
         let first = coord.begin_operation(upgrade_op("first")).unwrap();
-        let second = coord.begin_operation(NewOperation::plugin_write("second", "d")).unwrap();
+        let second = coord
+            .begin_operation(NewOperation::plugin_write("second", "d"))
+            .unwrap();
         let admission = coord.try_admit_exit(ExitSource::Tray);
         assert_eq!(admission.guard_id(), Some("guard-1"));
         assert_eq!(coord.snapshot().exit_guard.unwrap().operations.len(), 2);
@@ -2211,7 +2345,9 @@ mod tests {
 
         // 仍需明确确认，且显式路径不持久化。
         assert_eq!(
-            coord.exit_response("guard-1", true, || panic!("explicit guard must not persist")),
+            coord.exit_response("guard-1", true, || panic!(
+                "explicit guard must not persist"
+            )),
             Ok(ExitResponseOutcome::Finalizing)
         );
         assert_eq!(coord.phase(), LifecyclePhase::Finalizing);
@@ -2234,7 +2370,10 @@ mod tests {
         let reason = coord.blocked_reason().expect("blocked reason");
         assert_eq!(reason.code, ExitBlockCode::BlockedNoUi);
         assert_eq!(reason.message, BLOCKED_NO_UI_MESSAGE);
-        assert_eq!(coord.snapshot().exit_guard.unwrap().blocked_reason, Some(reason));
+        assert_eq!(
+            coord.snapshot().exit_guard.unwrap().blocked_reason,
+            Some(reason)
+        );
 
         // 重复退出/信号合并同一守卫，绝不当成确认。
         for _ in 0..3 {
@@ -2266,7 +2405,10 @@ mod tests {
         assert!(!coord.set_ui_available(false));
         assert_eq!(coord.phase(), LifecyclePhase::GuardPending);
 
-        assert_eq!(coord.exit_response("guard-1", false, persist_ok), Ok(ExitResponseOutcome::Cancelled));
+        assert_eq!(
+            coord.exit_response("guard-1", false, persist_ok),
+            Ok(ExitResponseOutcome::Cancelled)
+        );
         assert_eq!(coord.phase(), LifecyclePhase::Normal);
         assert!(coord.blocked_reason().is_none());
     }
@@ -2274,7 +2416,10 @@ mod tests {
     #[test]
     fn no_ui_without_operations_finalizes_and_ui_flag_updates_before_guard() {
         let coord = LifecycleCoordinator::with_ui_available(false);
-        assert_eq!(coord.try_admit_exit(ExitSource::Tray), ExitAdmission::Finalizing);
+        assert_eq!(
+            coord.try_admit_exit(ExitSource::Tray),
+            ExitAdmission::Finalizing
+        );
         assert_eq!(coord.phase(), LifecyclePhase::Finalizing);
 
         let coord = LifecycleCoordinator::new();
@@ -2297,14 +2442,20 @@ mod tests {
         // Normal + Minimize：仅返回 Minimize，不经过退出准入，不被活动操作拦截。
         let coord = LifecycleCoordinator::new();
         let op = coord.begin_operation(upgrade_op("up")).unwrap();
-        assert_eq!(coord.request_main_close(MainCloseAction::Minimize), MainCloseOutcome::Minimize);
+        assert_eq!(
+            coord.request_main_close(MainCloseAction::Minimize),
+            MainCloseOutcome::Minimize
+        );
         assert_eq!(coord.phase(), LifecyclePhase::Normal);
         assert_eq!(coord.snapshot().prompt_id(), None);
 
         // ClosePrompt + Minimize：清掉待处理弹框后最小化。
         coord.request_main_close(MainCloseAction::Ask);
         assert_eq!(coord.phase(), LifecyclePhase::ClosePrompt);
-        assert_eq!(coord.request_main_close(MainCloseAction::Minimize), MainCloseOutcome::Minimize);
+        assert_eq!(
+            coord.request_main_close(MainCloseAction::Minimize),
+            MainCloseOutcome::Minimize
+        );
         assert_eq!(coord.phase(), LifecyclePhase::Normal);
         assert_eq!(
             coord.close_response("prompt-1", CloseAction::Quit, false, persist_ok),
@@ -2325,7 +2476,10 @@ mod tests {
             coord.request_main_close(MainCloseAction::Ask),
             MainCloseOutcome::AlreadyExiting
         );
-        assert_eq!(coord.request_main_close(MainCloseAction::Minimize), MainCloseOutcome::Minimize);
+        assert_eq!(
+            coord.request_main_close(MainCloseAction::Minimize),
+            MainCloseOutcome::Minimize
+        );
         assert_eq!(coord.phase(), LifecyclePhase::GuardPending);
         assert_eq!(coord.snapshot().guard_id(), Some("guard-1"));
         assert_eq!(
@@ -2353,8 +2507,14 @@ mod tests {
             coord.request_main_close(MainCloseAction::Ask),
             MainCloseOutcome::AlreadyExiting
         );
-        assert_eq!(coord.try_admit_exit(ExitSource::Signal), ExitAdmission::Finalizing);
-        assert_eq!(coord.request_main_close(MainCloseAction::Minimize), MainCloseOutcome::Minimize);
+        assert_eq!(
+            coord.try_admit_exit(ExitSource::Signal),
+            ExitAdmission::Finalizing
+        );
+        assert_eq!(
+            coord.request_main_close(MainCloseAction::Minimize),
+            MainCloseOutcome::Minimize
+        );
         assert_eq!(coord.phase(), LifecyclePhase::Exited);
     }
 
@@ -2375,7 +2535,10 @@ mod tests {
         assert_eq!(coord.abort_finalizing(), Ok(()));
         assert_eq!(coord.phase(), LifecyclePhase::Normal);
         assert_eq!(coord.snapshot().guard_id(), None);
-        assert_eq!(coord.cancel_guard("guard-1"), Err(LifecycleError::InvalidGuardId));
+        assert_eq!(
+            coord.cancel_guard("guard-1"),
+            Err(LifecycleError::InvalidGuardId)
+        );
         assert_eq!(coord.abort_finalizing(), Err(LifecycleError::NotFinalizing));
         assert_eq!(LifecycleError::NotFinalizing.http_status(), 409);
         assert!(!LifecycleError::NotFinalizing.to_string().is_empty());
@@ -2394,7 +2557,10 @@ mod tests {
         assert_eq!(coord.phase(), LifecyclePhase::Exited);
         assert!(!coord.mark_exited());
         assert_eq!(coord.abort_finalizing(), Err(LifecycleError::NotFinalizing));
-        assert_eq!(coord.try_admit_exit(ExitSource::Signal), ExitAdmission::Finalizing);
+        assert_eq!(
+            coord.try_admit_exit(ExitSource::Signal),
+            ExitAdmission::Finalizing
+        );
         assert_eq!(
             coord.exit_response("guard-2", true, persist_ok),
             Err(LifecycleError::InvalidGuardId)
@@ -2424,12 +2590,18 @@ mod tests {
         assert_eq!(coord.snapshot().prompt_id(), Some("prompt-1"));
 
         assert_eq!(
-            coord.close_response("prompt-1", CloseAction::Cancel, true, || panic!("cancel has no persist")),
+            coord.close_response("prompt-1", CloseAction::Cancel, true, || panic!(
+                "cancel has no persist"
+            )),
             Ok(CloseOutcome::Cancelled)
         );
         assert_eq!(coord.phase(), LifecyclePhase::Normal);
         // 取消后重放同一 id 与重放其它动作都无效。
-        for action in [CloseAction::Cancel, CloseAction::Minimize, CloseAction::Quit] {
+        for action in [
+            CloseAction::Cancel,
+            CloseAction::Minimize,
+            CloseAction::Quit,
+        ] {
             assert_eq!(
                 coord.close_response("prompt-1", action, false, persist_ok),
                 Err(LifecycleError::InvalidPromptId)
@@ -2459,7 +2631,10 @@ mod tests {
         let before = coord.snapshot().exit_guard.unwrap();
         assert_eq!(before.operations.len(), 1);
         assert_eq!(before.operations[0].kind, OperationKind::PluginWrite);
-        assert_eq!(before.operations[0].status, crate::operations::OperationStatus::Running);
+        assert_eq!(
+            before.operations[0].status,
+            crate::operations::OperationStatus::Running
+        );
         assert_eq!(before.operations[0].completed, Some(0));
         assert_eq!(before.operations[0].total, Some(4));
 
@@ -2499,7 +2674,9 @@ mod tests {
             })
         );
 
-        let _op = coord.begin_operation(NewOperation::upgrade("升级启动器", "下载中")).unwrap();
+        let _op = coord
+            .begin_operation(NewOperation::upgrade("升级启动器", "下载中"))
+            .unwrap();
         coord.try_admit_exit(ExitSource::Tray);
         let guard = serde_json::to_value(coord.snapshot()).unwrap();
         assert_eq!(
@@ -2547,7 +2724,10 @@ mod tests {
             LifecycleError::PersistFailed("x".into()),
             LifecycleError::NotFinalizing,
         ];
-        assert_eq!(errors.iter().map(|e| e.http_status()).collect::<Vec<_>>(), vec![409, 409, 500, 409]);
+        assert_eq!(
+            errors.iter().map(|e| e.http_status()).collect::<Vec<_>>(),
+            vec![409, 409, 500, 409]
+        );
         for err in &errors {
             assert!(!err.to_string().is_empty());
         }
@@ -2573,10 +2753,8 @@ mod tests {
                     let mut kept = Vec::new();
                     barrier.wait();
                     for i in 0..per_thread {
-                        match coord.begin_operation(NewOperation::upgrade(
-                            format!("t{t}-{i}"),
-                            "d",
-                        )) {
+                        match coord.begin_operation(NewOperation::upgrade(format!("t{t}-{i}"), "d"))
+                        {
                             Ok(handle) => {
                                 registered.fetch_add(1, Ordering::SeqCst);
                                 kept.push(handle);
@@ -2599,11 +2777,16 @@ mod tests {
             assert_eq!(total, all_handles.len());
             match admission {
                 ExitAdmission::UpdateRestart { .. } => {
-                    panic!("round {round}: ordinary exit admission without a committed update must not request UpdateRestart");
+                    panic!(
+                        "round {round}: ordinary exit admission without a committed update must not request UpdateRestart"
+                    );
                 }
                 ExitAdmission::Finalizing => {
                     // 空表才允许直接收尾：不能有任何并发登记在其后“漏进”登记表。
-                    assert_eq!(total, 0, "round {round}: registered {total} ops yet finalized");
+                    assert_eq!(
+                        total, 0,
+                        "round {round}: registered {total} ops yet finalized"
+                    );
                     assert_eq!(
                         coord.begin_operation(upgrade_op("x")).err(),
                         Some(RegisterError::Finalizing)

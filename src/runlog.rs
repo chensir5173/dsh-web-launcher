@@ -101,9 +101,9 @@ impl RunLogFile {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        let file = options.open(&path).map_err(|err| {
-            format!("新建运行日志 {} 失败：{err}", path.display())
-        })?;
+        let file = options
+            .open(&path)
+            .map_err(|err| format!("新建运行日志 {} 失败：{err}", path.display()))?;
         Ok(Self {
             run_id: run_id.to_string(),
             path,
@@ -454,11 +454,12 @@ pub fn backfill_and_follow(path: &Path, capacity: usize) -> FollowStart {
         }
     };
 
-    let initialized = find_tail_range(&mut file, len, capacity).and_then(|(start, complete_end)| {
-        let lines = decode_range(&mut file, start, complete_end)?;
-        file.seek(SeekFrom::Start(complete_end))?;
-        Ok((lines, complete_end))
-    });
+    let initialized =
+        find_tail_range(&mut file, len, capacity).and_then(|(start, complete_end)| {
+            let lines = decode_range(&mut file, start, complete_end)?;
+            file.seek(SeekFrom::Start(complete_end))?;
+            Ok((lines, complete_end))
+        });
     match initialized {
         Ok((lines, follow_offset)) => FollowStart {
             follower: LogFollower {
@@ -549,9 +550,10 @@ mod tests {
         for _ in 0..4 {
             let id = fallback_run_id();
             assert_eq!(id.len(), 32, "{id}");
-            assert!(id
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+            assert!(
+                id.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            );
             assert!(validate_run_id(&id).is_ok());
         }
     }
@@ -646,14 +648,20 @@ mod tests {
 
         let mut follower = start.follower;
         let batch = follower.poll();
-        assert!(batch.lines.is_empty(), "partial line must not be emitted yet");
+        assert!(
+            batch.lines.is_empty(),
+            "partial line must not be emitted yet"
+        );
         assert!(batch.warnings.is_empty());
         assert!(!batch.has_more);
         assert_eq!(follower.pending_len(), "partial".len());
 
         append(&path, b"-rest\nr5\n");
         let batch = follower.poll();
-        assert_eq!(batch.lines, vec!["partial-rest".to_string(), "r5".to_string()]);
+        assert_eq!(
+            batch.lines,
+            vec!["partial-rest".to_string(), "r5".to_string()]
+        );
         assert!(batch.warnings.is_empty());
         assert_eq!(follower.pending_len(), 0);
 
@@ -673,7 +681,12 @@ mod tests {
         assert!(all.warnings.is_empty());
         assert_eq!(
             all.lines,
-            vec!["a".to_string(), "b".to_string(), String::new(), "c".to_string()]
+            vec![
+                "a".to_string(),
+                "b".to_string(),
+                String::new(),
+                "c".to_string()
+            ]
         );
         assert_eq!(all.follow_offset, raw.len() as u64);
         let mut follower = all.follower;
@@ -744,7 +757,11 @@ mod tests {
             assert!(batch.warnings.is_empty(), "{:?}", batch.warnings);
             for line in &batch.lines {
                 ring.push("2026-12-24T09:00:01Z".to_string(), "stdout", line.clone());
-                assert!(ring.len() <= capacity, "ring exceeded capacity: {}", ring.len());
+                assert!(
+                    ring.len() <= capacity,
+                    "ring exceeded capacity: {}",
+                    ring.len()
+                );
                 assert_eq!(ring.capacity(), capacity);
             }
             delivered.extend(batch.lines);
@@ -845,7 +862,11 @@ mod tests {
         assert!(first.warnings[0].contains("缺失") || first.warnings[0].contains("无法打开"));
         let second = follower.poll();
         assert!(second.lines.is_empty());
-        assert!(second.warnings.is_empty(), "missing warning must not repeat: {:?}", second.warnings);
+        assert!(
+            second.warnings.is_empty(),
+            "missing warning must not repeat: {:?}",
+            second.warnings
+        );
 
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, b"appeared\n").unwrap();
@@ -940,7 +961,10 @@ mod tests {
 
         let second = follower.poll();
         assert!(second.warnings.is_empty());
-        assert_eq!(second.lines, vec![format!("{prefix}é"), "second".to_string()]);
+        assert_eq!(
+            second.lines,
+            vec![format!("{prefix}é"), "second".to_string()]
+        );
         assert!(!second.has_more);
         assert_eq!(follower.pending_len(), 0);
         assert!(follower.poll().lines.is_empty());
@@ -1020,7 +1044,10 @@ mod tests {
 
         let batch = follower.poll();
         assert!(batch.warnings.is_empty());
-        assert_eq!(batch.lines, vec!["partial-rest".to_string(), "second".to_string()]);
+        assert_eq!(
+            batch.lines,
+            vec!["partial-rest".to_string(), "second".to_string()]
+        );
         assert!(follower.poll().lines.is_empty());
         drop(follower);
 

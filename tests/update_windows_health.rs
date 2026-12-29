@@ -27,7 +27,9 @@ use win_health_helper::{
 static SCENARIO_LOCK: Mutex<()> = Mutex::new(());
 
 fn scenario_guard() -> std::sync::MutexGuard<'static, ()> {
-    SCENARIO_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    SCENARIO_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 async fn blocking_probe(
@@ -35,9 +37,11 @@ async fn blocking_probe(
     challenge: health::HealthChallenge,
     expected: health::HealthExpectation,
 ) -> Result<health::VerifiedHealth, health::HealthCheckError> {
-    tokio::task::spawn_blocking(move || health::probe_supervised_health(port, &challenge, &expected))
-        .await
-        .expect("join blocking health probe")
+    tokio::task::spawn_blocking(move || {
+        health::probe_supervised_health(port, &challenge, &expected)
+    })
+    .await
+    .expect("join blocking health probe")
 }
 
 async fn blocking_commit(
@@ -54,7 +58,8 @@ fn assert_no_file_contains(root: &Path, needle: &str) {
     let mut pending = vec![root.to_path_buf()];
     let mut scanned = 0usize;
     while let Some(dir) = pending.pop() {
-        let entries = fs::read_dir(&dir).unwrap_or_else(|err| panic!("read dir {}: {err}", dir.display()));
+        let entries =
+            fs::read_dir(&dir).unwrap_or_else(|err| panic!("read dir {}: {err}", dir.display()));
         for entry in entries {
             let entry = entry.expect("dir entry");
             let path = entry.path();
@@ -63,9 +68,12 @@ fn assert_no_file_contains(root: &Path, needle: &str) {
                 pending.push(path);
             } else if file_type.is_file() {
                 scanned += 1;
-                let bytes = fs::read(&path).unwrap_or_else(|err| panic!("read {}: {err}", path.display()));
+                let bytes =
+                    fs::read(&path).unwrap_or_else(|err| panic!("read {}: {err}", path.display()));
                 assert!(
-                    !bytes.windows(needle.len()).any(|window| window == needle.as_bytes()),
+                    !bytes
+                        .windows(needle.len())
+                        .any(|window| window == needle.as_bytes()),
                     "挑战文本不应持久化到 {}",
                     path.display()
                 );
@@ -82,10 +90,13 @@ fn windows_health_tcp_exchange_validates_challenge_identity_and_commit() {
         .build()
         .expect("build runtime for real TCP health exchange");
     runtime.block_on(async {
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.expect("bind real TCP health listener");
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind real TCP health listener");
         let port = listener.local_addr().expect("health listener addr").port();
         let challenge = health::HealthChallenge::generate().expect("generate challenge");
-        let wrong_challenge = health::HealthChallenge::generate().expect("generate wrong challenge");
+        let wrong_challenge =
+            health::HealthChallenge::generate().expect("generate wrong challenge");
         let transaction_id = "upd-win-health-tcp-0001".to_string();
         let instance_id = "win-health-tcp-instance".to_string();
         let pid = std::process::id();
@@ -98,7 +109,9 @@ fn windows_health_tcp_exchange_validates_challenge_identity_and_commit() {
             commit_tx,
         );
         let server = tokio::spawn(async move {
-            axum::serve(listener, router).await.expect("serve production supervised health router");
+            axum::serve(listener, router)
+                .await
+                .expect("serve production supervised health router");
         });
         let expected = health::HealthExpectation {
             target_version: env!("CARGO_PKG_VERSION").to_string(),
@@ -122,7 +135,10 @@ fn windows_health_tcp_exchange_validates_challenge_identity_and_commit() {
         let error = blocking_probe(
             port,
             challenge.clone(),
-            health::HealthExpectation { target_version: "0.0.0-wrong".to_string(), ..expected.clone() },
+            health::HealthExpectation {
+                target_version: "0.0.0-wrong".to_string(),
+                ..expected.clone()
+            },
         )
         .await
         .expect_err("wrong target version must be rejected");
@@ -137,7 +153,10 @@ fn windows_health_tcp_exchange_validates_challenge_identity_and_commit() {
         let error = blocking_probe(
             port,
             challenge.clone(),
-            health::HealthExpectation { transaction_id: "upd-win-health-tcp-other".to_string(), ..expected.clone() },
+            health::HealthExpectation {
+                transaction_id: "upd-win-health-tcp-other".to_string(),
+                ..expected.clone()
+            },
         )
         .await
         .expect_err("wrong transaction must be rejected");
@@ -153,11 +172,20 @@ fn windows_health_tcp_exchange_validates_challenge_identity_and_commit() {
         let error = blocking_probe(
             port,
             challenge.clone(),
-            health::HealthExpectation { pid: other_pid, ..expected.clone() },
+            health::HealthExpectation {
+                pid: other_pid,
+                ..expected.clone()
+            },
         )
         .await
         .expect_err("wrong PID must be rejected");
-        assert_eq!(error, health::HealthCheckError::PidMismatch { expected: other_pid, actual: pid });
+        assert_eq!(
+            error,
+            health::HealthCheckError::PidMismatch {
+                expected: other_pid,
+                actual: pid
+            }
+        );
 
         let error = blocking_probe(port, wrong_challenge.clone(), expected.clone())
             .await
@@ -169,14 +197,22 @@ fn windows_health_tcp_exchange_validates_challenge_identity_and_commit() {
             .expect_err("commit with wrong challenge must be rejected");
         assert_eq!(error, health::HealthCheckError::ChallengeRejected);
         assert!(
-            matches!(commit_rx.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty)),
+            matches!(
+                commit_rx.try_recv(),
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+            ),
             "被拒绝的 commit 不得唤醒受监看实例"
         );
 
         blocking_commit(port, challenge.clone())
             .await
             .expect("authorized real TCP commit accepted");
-        assert_eq!(commit_rx.await.expect("commit signal delivered to instance"), ());
+        assert_eq!(
+            commit_rx
+                .await
+                .expect("commit signal delivered to instance"),
+            ()
+        );
 
         let error = blocking_commit(port, challenge.clone())
             .await
@@ -196,10 +232,17 @@ fn windows_healthy_supervised_first_start_commits_persists_rotates_and_keeps_new
     let mut run = scenario.start_supervisor();
     let supervisor_pid = run.spawn.pid;
     let terminal = wait_supervisor_terminal(&scenario.txdir, Duration::from_secs(35));
-    assert_eq!(terminal.status, tx::SupervisorStatus::Exited, "healthy supervisor terminal detail: {}", terminal.detail);
+    assert_eq!(
+        terminal.status,
+        tx::SupervisorStatus::Exited,
+        "healthy supervisor terminal detail: {}",
+        terminal.detail
+    );
     assert_eq!(terminal.detail, "监督者已完成首次启动健康提交");
     assert!(
-        support::wait_until(Duration::from_secs(5), || !support::pid_alive(supervisor_pid)),
+        support::wait_until(Duration::from_secs(5), || !support::pid_alive(
+            supervisor_pid
+        )),
         "提交完成后监督者应正常退场"
     );
     let exit = run.spawn.child.wait().expect("reap healthy supervisor");
@@ -207,15 +250,24 @@ fn windows_healthy_supervised_first_start_commits_persists_rotates_and_keeps_new
 
     let helper_pid = scenario.wait_helper_pid(Duration::from_secs(5));
     assert_ne!(helper_pid, supervisor_pid, "helper PID 不应等于监督者 PID");
-    assert!(support::pid_alive(helper_pid), "提交后新版受监看实例必须继续存活");
+    assert!(
+        support::pid_alive(helper_pid),
+        "提交后新版受监看实例必须继续存活"
+    );
     assert!(support::pid_alive(scenario.decoy_pid), "无关进程不应被误杀");
     assert_eq!(
-        fs::read_to_string(scenario.marker_dir.join("commit-received.txt")).expect("read commit marker"),
+        fs::read_to_string(scenario.marker_dir.join("commit-received.txt"))
+            .expect("read commit marker"),
         tx_id,
         "新版实例必须真实收到 commit，而非仅持久化成功状态"
     );
-    let challenge_text = fs::read_to_string(scenario.marker_dir.join("challenge.txt")).expect("read helper challenge marker");
-    assert_eq!(challenge_text.len(), 32, "helper 生成的挑战应为 32 位随机十六进制文本");
+    let challenge_text = fs::read_to_string(scenario.marker_dir.join("challenge.txt"))
+        .expect("read helper challenge marker");
+    assert_eq!(
+        challenge_text.len(),
+        32,
+        "helper 生成的挑战应为 32 位随机十六进制文本"
+    );
 
     let view = tx::load_transaction(&scenario.txdir).expect("reload committed transaction");
     let state = view.state.expect("committed transaction state");
@@ -224,44 +276,95 @@ fn windows_healthy_supervised_first_start_commits_persists_rotates_and_keeps_new
     assert_eq!(result.outcome, tx::TransactionOutcome::Success);
     assert_eq!(result.message, "首次启动健康检查通过，更新已提交");
 
-    assert_eq!(fs::read(scenario.install_root.join("dsh-web-launcher.exe")).expect("read new launcher exe"), scenario.new_exe);
     assert_eq!(
-        fs::read_to_string(scenario.install_root.join("launcher-install.json")).expect("read new marker"),
+        fs::read(scenario.install_root.join("dsh-web-launcher.exe"))
+            .expect("read new launcher exe"),
+        scenario.new_exe
+    );
+    assert_eq!(
+        fs::read_to_string(scenario.install_root.join("launcher-install.json"))
+            .expect("read new marker"),
         marker_for(NEW_VERSION)
     );
-    assert_eq!(fs::read_to_string(scenario.install_root.join("README.md")).expect("read new readme"), "new README\n");
     assert_eq!(
-        fs::read_to_string(scenario.install_root.join("unmanaged-user-note.txt")).expect("read unmanaged file"),
+        fs::read_to_string(scenario.install_root.join("README.md")).expect("read new readme"),
+        "new README\n"
+    );
+    assert_eq!(
+        fs::read_to_string(scenario.install_root.join("unmanaged-user-note.txt"))
+            .expect("read unmanaged file"),
         "keep me\n"
     );
 
-    let index = backup::load_backup_index(&scenario.config).expect("load backup index").expect("successful first start must rotate backup index");
+    let index = backup::load_backup_index(&scenario.config)
+        .expect("load backup index")
+        .expect("successful first start must rotate backup index");
     let previous = &index.previous;
     assert_eq!(previous.version, OLD_VERSION);
     assert_eq!(previous.source_transaction_id, tx_id);
-    assert_eq!(Path::new(&previous.install_root), scenario.install_root.as_path());
+    assert_eq!(
+        Path::new(&previous.install_root),
+        scenario.install_root.as_path()
+    );
     let previous_root = backup::previous_install_root(&scenario.config);
     assert_eq!(Path::new(&previous.backup_root), previous_root.as_path());
     assert_eq!(previous.entrypoint, "dsh-web-launcher.exe");
     assert_eq!(previous.platform, "windows-x64");
     assert!(backup::backup_index_path(&scenario.config).is_file());
-    assert_eq!(fs::read(previous_root.join(&previous.entrypoint)).expect("read previous exe"), scenario.old_exe);
     assert_eq!(
-        fs::read_to_string(previous_root.join("launcher-install.json")).expect("read previous marker"),
+        fs::read(previous_root.join(&previous.entrypoint)).expect("read previous exe"),
+        scenario.old_exe
+    );
+    assert_eq!(
+        fs::read_to_string(previous_root.join("launcher-install.json"))
+            .expect("read previous marker"),
         marker_for(OLD_VERSION)
     );
-    assert_eq!(fs::read_to_string(previous_root.join("README.md")).expect("read previous readme"), "old README\n");
+    assert_eq!(
+        fs::read_to_string(previous_root.join("README.md")).expect("read previous readme"),
+        "old README\n"
+    );
 
     let log = scenario.log();
-    assert!(log.contains(&format!("受监看新实例已启动：pid={helper_pid} ")), "log should record real child PID: {log}");
-    assert!(log.contains(&format!("首次启动健康检查通过：version={NEW_VERSION} transactionId={tx_id} instanceId=")), "log should record verified health: {log}");
-    assert!(log.contains(&format!("pid={helper_pid}")), "log should record verified PID: {log}");
-    assert!(log.contains("事务已持久提交为 committed/success"), "log: {log}");
-    assert!(log.contains(&format!("上一版备份索引轮换完成：transactionId={tx_id} alreadyPromoted=false")), "log: {log}");
+    assert!(
+        log.contains(&format!("受监看新实例已启动：pid={helper_pid} ")),
+        "log should record real child PID: {log}"
+    );
+    assert!(
+        log.contains(&format!(
+            "首次启动健康检查通过：version={NEW_VERSION} transactionId={tx_id} instanceId="
+        )),
+        "log should record verified health: {log}"
+    );
+    assert!(
+        log.contains(&format!("pid={helper_pid}")),
+        "log should record verified PID: {log}"
+    );
+    assert!(
+        log.contains("事务已持久提交为 committed/success"),
+        "log: {log}"
+    );
+    assert!(
+        log.contains(&format!(
+            "上一版备份索引轮换完成：transactionId={tx_id} alreadyPromoted=false"
+        )),
+        "log: {log}"
+    );
     assert!(log.contains("已通知新实例结束受监看启动"), "log: {log}");
-    assert!(log.contains("监督者已完成首次启动健康提交并结束驻留"), "log: {log}");
-    assert_eq!(count_occurrences(&log, "首次启动健康检查通过"), 1, "log: {log}");
-    assert_eq!(count_occurrences(&log, "已恢复旧安装并启动旧版本"), 0, "成功路径不得恢复旧版: {log}");
+    assert!(
+        log.contains("监督者已完成首次启动健康提交并结束驻留"),
+        "log: {log}"
+    );
+    assert_eq!(
+        count_occurrences(&log, "首次启动健康检查通过"),
+        1,
+        "log: {log}"
+    );
+    assert_eq!(
+        count_occurrences(&log, "已恢复旧安装并启动旧版本"),
+        0,
+        "成功路径不得恢复旧版: {log}"
+    );
 
     // 挑战只在内存与继承管道中传递：监督者日志、状态与事务目录中的任何落盘文件都不得包含它。
     assert!(!log.contains(&challenge_text), "监督者日志不得泄露挑战");
@@ -275,7 +378,10 @@ fn windows_healthy_supervised_first_start_commits_persists_rotates_and_keeps_new
         support::wait_until(Duration::from_secs(10), || !support::pid_alive(helper_pid)),
         "收到 stop 后测试助手应结束以清理现场"
     );
-    assert!(support::pid_alive(scenario.decoy_pid), "清理新版后无关 decoy 仍应存活");
+    assert!(
+        support::pid_alive(scenario.decoy_pid),
+        "清理新版后无关 decoy 仍应存活"
+    );
 }
 
 fn run_negative_scenario(behavior: &str, tx_id: &str, label: &str, timeout: Duration) -> Duration {
@@ -287,30 +393,51 @@ fn run_negative_scenario(behavior: &str, tx_id: &str, label: &str, timeout: Dura
     let terminal = wait_supervisor_terminal(&scenario.txdir, timeout);
     let elapsed = started.elapsed();
 
-    assert_eq!(terminal.status, tx::SupervisorStatus::Exited, "[{behavior}] 失败场景必须由监督者真实恢复并退出：{}", terminal.detail);
+    assert_eq!(
+        terminal.status,
+        tx::SupervisorStatus::Exited,
+        "[{behavior}] 失败场景必须由监督者真实恢复并退出：{}",
+        terminal.detail
+    );
     assert!(
         terminal.detail.contains("已恢复旧安装并启动旧版本 pid="),
         "[{behavior}] 终态必须说明已恢复旧版：{}",
         terminal.detail
     );
-    assert!(terminal.detail.contains("不是更新成功"), "[{behavior}] 必须明确不是更新成功：{}", terminal.detail);
+    assert!(
+        terminal.detail.contains("不是更新成功"),
+        "[{behavior}] 必须明确不是更新成功：{}",
+        terminal.detail
+    );
     assert!(
         !terminal.detail.contains("监督者已完成首次启动健康提交"),
         "[{behavior}] 不得记录成功终态：{}",
         terminal.detail
     );
     assert!(
-        support::wait_until(Duration::from_secs(5), || !support::pid_alive(supervisor_pid)),
+        support::wait_until(Duration::from_secs(5), || !support::pid_alive(
+            supervisor_pid
+        )),
         "[{behavior}] 监督者写出终态后应退出"
     );
     let exit = run.spawn.child.wait().expect("reap supervisor");
-    assert_eq!(exit.code(), Some(0), "[{behavior}] 监督者恢复并启动后退出码应为 0");
+    assert_eq!(
+        exit.code(),
+        Some(0),
+        "[{behavior}] 监督者恢复并启动后退出码应为 0"
+    );
 
     let claim = scenario.txdir.join("recovery-relaunch.claimed");
     let old_pid = claim_pid(&claim);
-    assert_ne!(old_pid, supervisor_pid, "[{behavior}] 启动的应是恢复的旧版而非监督者自身");
+    assert_ne!(
+        old_pid, supervisor_pid,
+        "[{behavior}] 启动的应是恢复的旧版而非监督者自身"
+    );
     assert_eq!(
-        fs::read_to_string(&claim).expect("read recovery claim").matches("pid=").count(),
+        fs::read_to_string(&claim)
+            .expect("read recovery claim")
+            .matches("pid=")
+            .count(),
         1,
         "[{behavior}] 唯一启动凭据只能记录一次 PID"
     );
@@ -319,61 +446,114 @@ fn run_negative_scenario(behavior: &str, tx_id: &str, label: &str, timeout: Dura
     let helper_pid = scenario.helper_pid();
     if child_started {
         let helper_pid = helper_pid.unwrap_or_else(|| panic!("[{behavior}] helper 应已写出 PID"));
-        assert_ne!(helper_pid, supervisor_pid, "[{behavior}] helper 与监督者不能是同一 PID");
-        assert_ne!(helper_pid, old_pid, "[{behavior}] 恢复的旧 launcher 不能是刚创建的 helper");
+        assert_ne!(
+            helper_pid, supervisor_pid,
+            "[{behavior}] helper 与监督者不能是同一 PID"
+        );
+        assert_ne!(
+            helper_pid, old_pid,
+            "[{behavior}] 恢复的旧 launcher 不能是刚创建的 helper"
+        );
         assert!(
             support::wait_until(Duration::from_secs(10), || !support::pid_alive(helper_pid)),
             "[{behavior}] 监督者创建并已确认身份的新实例必须在回滚前结束，PID {helper_pid}"
         );
-        assert_ne!(old_pid, scenario.decoy_pid, "[{behavior}] 恢复的旧版不能是 decoy");
+        assert_ne!(
+            old_pid, scenario.decoy_pid,
+            "[{behavior}] 恢复的旧版不能是 decoy"
+        );
     } else {
-        assert!(helper_pid.is_none(), "[{behavior}] 子进程创建失败时不应出现 helper PID 标记");
+        assert!(
+            helper_pid.is_none(),
+            "[{behavior}] 子进程创建失败时不应出现 helper PID 标记"
+        );
     }
     assert!(
         support::wait_until(Duration::from_secs(10), || !support::pid_alive(old_pid)),
         "[{behavior}] 恢复启动的真实旧版应快速退出（helper 参数非法退出 2；spawn 失败场景 --version 退出 0）"
     );
-    assert!(support::pid_alive(scenario.decoy_pid), "[{behavior}] 无关 decoy 进程必须全程存活，不能被误杀");
+    assert!(
+        support::pid_alive(scenario.decoy_pid),
+        "[{behavior}] 无关 decoy 进程必须全程存活，不能被误杀"
+    );
 
-    let state = tx::load_transaction(&scenario.txdir).expect("reload rolled-back transaction").state.expect("rollback state");
-    assert_eq!(state.phase, tx::TransactionPhase::RolledBackHealthFailed, "[{behavior}]");
+    let state = tx::load_transaction(&scenario.txdir)
+        .expect("reload rolled-back transaction")
+        .state
+        .expect("rollback state");
+    assert_eq!(
+        state.phase,
+        tx::TransactionPhase::RolledBackHealthFailed,
+        "[{behavior}]"
+    );
     let result = state.result.expect("persisted rollback result");
-    assert_eq!(result.outcome, tx::TransactionOutcome::FirstStartFailedRolledBack, "[{behavior}]");
-    assert!(result.message.contains("首次启动健康检查失败"), "[{behavior}] result: {}", result.message);
-    assert!(!result.message.contains("更新成功"), "[{behavior}] result: {}", result.message);
+    assert_eq!(
+        result.outcome,
+        tx::TransactionOutcome::FirstStartFailedRolledBack,
+        "[{behavior}]"
+    );
+    assert!(
+        result.message.contains("首次启动健康检查失败"),
+        "[{behavior}] result: {}",
+        result.message
+    );
+    assert!(
+        !result.message.contains("更新成功"),
+        "[{behavior}] result: {}",
+        result.message
+    );
 
     assert_eq!(
-        fs::read(scenario.install_root.join("dsh-web-launcher.exe")).expect("read restored real exe"),
+        fs::read(scenario.install_root.join("dsh-web-launcher.exe"))
+            .expect("read restored real exe"),
         scenario.old_exe,
         "[{behavior}] 安装目录必须恢复旧版可执行文件"
     );
     assert_eq!(
-        fs::read_to_string(scenario.install_root.join("launcher-install.json")).expect("read restored marker"),
+        fs::read_to_string(scenario.install_root.join("launcher-install.json"))
+            .expect("read restored marker"),
         marker_for(OLD_VERSION),
         "[{behavior}]"
     );
-    assert_eq!(fs::read_to_string(scenario.install_root.join("README.md")).expect("read restored readme"), "old README\n", "[{behavior}]");
     assert_eq!(
-        fs::read_to_string(scenario.install_root.join("unmanaged-user-note.txt")).expect("read unmanaged file"),
+        fs::read_to_string(scenario.install_root.join("README.md")).expect("read restored readme"),
+        "old README\n",
+        "[{behavior}]"
+    );
+    assert_eq!(
+        fs::read_to_string(scenario.install_root.join("unmanaged-user-note.txt"))
+            .expect("read unmanaged file"),
         "keep me\n",
         "[{behavior}] 回滚不得触碰未管理文件"
     );
     let backup_dir = scenario.txdir.join("backup");
-    assert_eq!(fs::read(backup_dir.join("dsh-web-launcher.exe")).expect("read backup exe"), scenario.old_exe, "[{behavior}]");
+    assert_eq!(
+        fs::read(backup_dir.join("dsh-web-launcher.exe")).expect("read backup exe"),
+        scenario.old_exe,
+        "[{behavior}]"
+    );
     assert_eq!(
         fs::read_to_string(backup_dir.join("launcher-install.json")).expect("read backup marker"),
         marker_for(OLD_VERSION),
         "[{behavior}]"
     );
-    assert_eq!(fs::read_to_string(backup_dir.join("README.md")).expect("read backup readme"), "old README\n", "[{behavior}]");
+    assert_eq!(
+        fs::read_to_string(backup_dir.join("README.md")).expect("read backup readme"),
+        "old README\n",
+        "[{behavior}]"
+    );
     assert!(
-        backup::load_backup_index(&scenario.config).expect("load backup index").is_none(),
+        backup::load_backup_index(&scenario.config)
+            .expect("load backup index")
+            .is_none(),
         "[{behavior}] 未提交成功不得轮换上一版备份索引"
     );
 
     let log = scenario.log();
     let expected_reason = match behavior {
-        "wrong_report_tx" => "受监看启动报告事务编号 upd-other-transaction-0000 与当前事务不符".to_string(),
+        "wrong_report_tx" => {
+            "受监看启动报告事务编号 upd-other-transaction-0000 与当前事务不符".to_string()
+        }
         "wrong_report_pid" => format!(
             "受监看启动报告 PID {} 与刚创建实例 PID {} 不符",
             scenario.decoy_pid,
@@ -382,7 +562,10 @@ fn run_negative_scenario(behavior: &str, tx_id: &str, label: &str, timeout: Dura
         "wrong_version" => format!("健康版本不符：期望 {NEW_VERSION}，实际 {NEW_VERSION}-wrong"),
         "wrong_health_pid" => {
             let helper_pid = helper_pid.expect("helper pid for wrong_health_pid");
-            format!("健康响应 PID 不符：期望 {helper_pid}，实际 {}", helper_pid.wrapping_add(1))
+            format!(
+                "健康响应 PID 不符：期望 {helper_pid}，实际 {}",
+                helper_pid.wrapping_add(1)
+            )
         }
         "wrong_health_challenge" => "健康挑战被拒绝（403）".to_string(),
         "malformed_report" => "受监看启动报告不是合法 JSON：".to_string(),
@@ -395,7 +578,10 @@ fn run_negative_scenario(behavior: &str, tx_id: &str, label: &str, timeout: Dura
         ),
         other => panic!("unexpected negative behavior {other}"),
     };
-    assert!(log.contains(&expected_reason), "[{behavior}] 监督者日志缺少预期失败原因 {expected_reason:?}：\n{log}");
+    assert!(
+        log.contains(&expected_reason),
+        "[{behavior}] 监督者日志缺少预期失败原因 {expected_reason:?}：\n{log}"
+    );
     if child_started {
         assert!(
             log.contains("监督者创建的新实例已确认结束，开始从完整备份恢复旧版"),
@@ -420,8 +606,14 @@ fn run_negative_scenario(behavior: &str, tx_id: &str, label: &str, timeout: Dura
         1,
         "[{behavior}] 只允许一次真实旧版恢复启动：\n{log}"
     );
-    assert!(!log.contains("首次启动健康检查通过"), "[{behavior}] 失败路径不得记录健康通过：\n{log}");
-    assert!(!log.contains("已通知新实例结束受监看启动"), "[{behavior}] 失败路径不得发出 commit：\n{log}");
+    assert!(
+        !log.contains("首次启动健康检查通过"),
+        "[{behavior}] 失败路径不得记录健康通过：\n{log}"
+    );
+    assert!(
+        !log.contains("已通知新实例结束受监看启动"),
+        "[{behavior}] 失败路径不得发出 commit：\n{log}"
+    );
     elapsed
 }
 

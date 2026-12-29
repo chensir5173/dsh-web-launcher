@@ -43,7 +43,13 @@ impl SemVer {
         let major = parse_numeric_core(parts[0], "major")?;
         let minor = parse_numeric_core(parts[1], "minor")?;
         let patch = parse_numeric_core(parts[2], "patch")?;
-        Ok(Self { major, minor, patch, pre, build })
+        Ok(Self {
+            major,
+            minor,
+            patch,
+            pre,
+            build,
+        })
     }
 
     /// 解析严格稳定版本：恰好 `major.minor.patch`，无预发布后缀、无构建元数据。
@@ -172,7 +178,10 @@ fn compare_prerelease(left: &[String], right: &[String]) -> Ordering {
         let a_numeric = is_numeric_identifier(a);
         let b_numeric = is_numeric_identifier(b);
         let ordering = match (a_numeric, b_numeric) {
-            (true, true) => a.len().cmp(&b.len()).then_with(|| a.as_bytes().cmp(b.as_bytes())),
+            (true, true) => a
+                .len()
+                .cmp(&b.len())
+                .then_with(|| a.as_bytes().cmp(b.as_bytes())),
             (true, false) => Ordering::Less,
             (false, true) => Ordering::Greater,
             (false, false) => a.as_bytes().cmp(b.as_bytes()),

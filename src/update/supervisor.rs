@@ -13,7 +13,7 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::retention::{ProcessIdentity, ProcessObserver, ProcessObserveError, SystemObserver};
+use crate::retention::{ProcessIdentity, ProcessObserveError, ProcessObserver, SystemObserver};
 use crate::timefmt;
 use crate::update::backup;
 use crate::update::delivery;
@@ -69,7 +69,12 @@ pub fn internal_supervisor_dir_from_env() -> Option<PathBuf> {
 fn internal_supervisor_id_from_env() -> Option<String> {
     let value = std::env::var_os(INTERNAL_SUPERVISOR_ID_ENV)?;
     let text = value.to_str()?;
-    if text.is_empty() || text.len() > 128 || !text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+    if text.is_empty()
+        || text.len() > 128
+        || !text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
         return None;
     }
     Some(text.to_string())
@@ -90,7 +95,11 @@ pub fn run_from_env() -> Option<i32> {
             }
         },
     };
-    Some(run_supervisor_inner(&dir, requested_id.as_deref(), &SystemObserver))
+    Some(run_supervisor_inner(
+        &dir,
+        requested_id.as_deref(),
+        &SystemObserver,
+    ))
 }
 
 /// 同步执行监督者主流程并返回退出码（内部角色专用，不进入普通 serve 路径）。
@@ -127,11 +136,11 @@ fn run_supervisor_inner(
         Some(id) => id.to_string(),
         None => tx::new_supervisor_id(),
     };
-    if let Some(bad) = requested_supervisor_id {
-        if tx::validate_transaction_id(bad).is_err() {
-            eprintln!("内部监督者：supervisorId 无效");
-            return 2;
-        }
+    if let Some(bad) = requested_supervisor_id
+        && tx::validate_transaction_id(bad).is_err()
+    {
+        eprintln!("内部监督者：supervisorId 无效");
+        return 2;
     }
     let lock = match tx::try_acquire_transaction_lock_with_observer(
         transaction_dir,
@@ -163,7 +172,10 @@ fn run_supervisor_inner(
     // 复制件与身份就绪后再写入包含 SupervisorRecord 的 running 状态。
     state.supervisor = None;
     if let Err(err) = tx::save_supervisor_state(transaction_dir, &state) {
-        let _ = tx::append_supervisor_log(transaction_dir, &format!("保存监督者 starting 状态失败：{err}"));
+        let _ = tx::append_supervisor_log(
+            transaction_dir,
+            &format!("保存监督者 starting 状态失败：{err}"),
+        );
         let _ = lock.release();
         return 5;
     }
@@ -171,14 +183,26 @@ fn run_supervisor_inner(
     let source_exe = match std::env::current_exe() {
         Ok(path) => path,
         Err(err) => {
-            fail_supervisor(transaction_dir, lock, &tx_id, "读取当前可执行文件路径失败", &err.to_string());
+            fail_supervisor(
+                transaction_dir,
+                lock,
+                &tx_id,
+                "读取当前可执行文件路径失败",
+                &err.to_string(),
+            );
             return 6;
         }
     };
     let copied_exe = match copy_supervisor_executable(&source_exe, transaction_dir) {
         Ok(path) => path,
         Err(err) => {
-            fail_supervisor(transaction_dir, lock, &tx_id, "复制监督者可执行文件失败", &err);
+            fail_supervisor(
+                transaction_dir,
+                lock,
+                &tx_id,
+                "复制监督者可执行文件失败",
+                &err,
+            );
             return 7;
         }
     };
@@ -186,17 +210,30 @@ fn run_supervisor_inner(
     let identity: ProcessIdentity = match observer.observe(pid) {
         Ok(identity) => identity,
         Err(err) => {
-            fail_supervisor(transaction_dir, lock, &tx_id, "读取监督者自身进程身份失败", &err.to_string());
+            fail_supervisor(
+                transaction_dir,
+                lock,
+                &tx_id,
+                "读取监督者自身进程身份失败",
+                &err.to_string(),
+            );
             return 8;
         }
     };
-    let mut record = match tx::SupervisorRecord::new(&tx_id, pid, identity, copied_exe.to_string_lossy()) {
-        Ok(record) => record,
-        Err(err) => {
-            fail_supervisor(transaction_dir, lock, &tx_id, "构造监督者身份记录失败", &err);
-            return 9;
-        }
-    };
+    let mut record =
+        match tx::SupervisorRecord::new(&tx_id, pid, identity, copied_exe.to_string_lossy()) {
+            Ok(record) => record,
+            Err(err) => {
+                fail_supervisor(
+                    transaction_dir,
+                    lock,
+                    &tx_id,
+                    "构造监督者身份记录失败",
+                    &err,
+                );
+                return 9;
+            }
+        };
     record.supervisor_id = supervisor_id.clone();
     if let Err(err) = record.validate() {
         fail_supervisor(transaction_dir, lock, &tx_id, "监督者身份记录无效", &err);
@@ -207,7 +244,13 @@ fn run_supervisor_inner(
     state.updated_at = timefmt::now_rfc3339();
     state.detail = format!("监督者已取得事务锁并驻留（PID {pid}）");
     if let Err(err) = tx::save_supervisor_state(transaction_dir, &state) {
-        fail_supervisor(transaction_dir, lock, &tx_id, "保存监督者 running 状态失败", &err);
+        fail_supervisor(
+            transaction_dir,
+            lock,
+            &tx_id,
+            "保存监督者 running 状态失败",
+            &err,
+        );
         return 10;
     }
     if let Err(err) = tx::append_supervisor_log(
@@ -225,14 +268,20 @@ fn run_supervisor_inner(
     let outcome = supervise_transaction(transaction_dir, &record, observer);
     match outcome {
         SuperviseOutcome::Committed => {
-            let _ = tx::append_supervisor_log(transaction_dir, "监督者已完成首次启动健康提交并结束驻留");
+            let _ = tx::append_supervisor_log(
+                transaction_dir,
+                "监督者已完成首次启动健康提交并结束驻留",
+            );
             let mut exited = state;
             exited.status = tx::SupervisorStatus::Exited;
             exited.supervisor = Some(record);
             exited.updated_at = timefmt::now_rfc3339();
             exited.detail = "监督者已完成首次启动健康提交".to_string();
             if let Err(err) = tx::save_supervisor_state(transaction_dir, &exited) {
-                let _ = tx::append_supervisor_log(transaction_dir, &format!("保存监督者 exited 状态失败：{err}"));
+                let _ = tx::append_supervisor_log(
+                    transaction_dir,
+                    &format!("保存监督者 exited 状态失败：{err}"),
+                );
             }
             let _ = lock.release();
             0
@@ -246,7 +295,10 @@ fn run_supervisor_inner(
             failed.updated_at = timefmt::now_rfc3339();
             failed.detail = sanitized;
             if let Err(err) = tx::save_supervisor_state(transaction_dir, &failed) {
-                let _ = tx::append_supervisor_log(transaction_dir, &format!("保存监督者 failed 状态失败：{err}"));
+                let _ = tx::append_supervisor_log(
+                    transaction_dir,
+                    &format!("保存监督者 failed 状态失败：{err}"),
+                );
             }
             let _ = lock.release();
             SUPERVISOR_COMMIT_FAILED_EXIT
@@ -259,7 +311,10 @@ fn run_supervisor_inner(
             exited.updated_at = timefmt::now_rfc3339();
             exited.detail = detail;
             if let Err(err) = tx::save_supervisor_state(transaction_dir, &exited) {
-                let _ = tx::append_supervisor_log(transaction_dir, &format!("保存监督者 exited 状态失败：{err}"));
+                let _ = tx::append_supervisor_log(
+                    transaction_dir,
+                    &format!("保存监督者 exited 状态失败：{err}"),
+                );
             }
             let _ = lock.release();
             0
@@ -272,7 +327,10 @@ fn run_supervisor_inner(
             exited.updated_at = timefmt::now_rfc3339();
             exited.detail = "监督者已退出".to_string();
             if let Err(err) = tx::save_supervisor_state(transaction_dir, &exited) {
-                let _ = tx::append_supervisor_log(transaction_dir, &format!("保存监督者 exited 状态失败：{err}"));
+                let _ = tx::append_supervisor_log(
+                    transaction_dir,
+                    &format!("保存监督者 exited 状态失败：{err}"),
+                );
             }
             let _ = lock.release();
             0
@@ -348,11 +406,17 @@ fn terminate_created_instance(
     let pid = child.id();
     match observer.observe(pid) {
         Ok(current) if created.matches(&current) => {}
-        Ok(_) => return Err(format!("受监看新实例 PID {pid} 的 OS 身份已改变，拒绝发送终止信号")),
+        Ok(_) => {
+            return Err(format!(
+                "受监看新实例 PID {pid} 的 OS 身份已改变，拒绝发送终止信号"
+            ));
+        }
         Err(ProcessObserveError::NotFound) => {
             return match child.try_wait() {
                 Ok(Some(_)) => Ok(()),
-                Ok(None) => Err(format!("进程观察器报告 PID {pid} 已不存在，但已创建子进程句柄仍存活；拒绝发送信号")),
+                Ok(None) => Err(format!(
+                    "进程观察器报告 PID {pid} 已不存在，但已创建子进程句柄仍存活；拒绝发送信号"
+                )),
                 Err(err) => Err(format!("复核已创建子进程状态失败：{err}")),
             };
         }
@@ -363,12 +427,16 @@ fn terminate_created_instance(
         if let Err(err) = child.kill() {
             return match child.try_wait() {
                 Ok(Some(_)) => Ok(()),
-                _ => Err(format!("终止身份已核验的受监看子进程 PID {pid} 失败：{err}")),
+                _ => Err(format!(
+                    "终止身份已核验的受监看子进程 PID {pid} 失败：{err}"
+                )),
             };
         }
         match child.wait() {
             Ok(_) => Ok(()),
-            Err(err) => Err(format!("等待已终止的受监看子进程 PID {pid} 回收失败：{err}")),
+            Err(err) => Err(format!(
+                "等待已终止的受监看子进程 PID {pid} 回收失败：{err}"
+            )),
         }
     }
     #[cfg(windows)]
@@ -389,7 +457,9 @@ fn terminate_created_instance(
                     return Err(format!("等待已受控终止的受监看子进程 PID {pid} 回收超时"));
                 }
                 Err(err) => {
-                    return Err(format!("等待已受控终止的受监看子进程 PID {pid} 回收失败：{err}"));
+                    return Err(format!(
+                        "等待已受控终止的受监看子进程 PID {pid} 回收失败：{err}"
+                    ));
                 }
             }
         }
@@ -450,9 +520,17 @@ fn rollback_and_relaunch_after_health_failure(
     } else {
         "未创建受监看的新实例，无需终止或交接 dsh"
     };
-    let _ = tx::append_supervisor_log(transaction_dir, &format!("{reason}；{phase}，开始从完整备份恢复旧版"));
+    let _ = tx::append_supervisor_log(
+        transaction_dir,
+        &format!("{reason}；{phase}，开始从完整备份恢复旧版"),
+    );
     match recovery::rollback_after_health_failure(config_path, transaction_dir) {
-        Ok(receipt) if matches!(receipt.status, recovery::RecoveryStatus::RolledBack | recovery::RecoveryStatus::AlreadyTerminal) => {
+        Ok(receipt)
+            if matches!(
+                receipt.status,
+                recovery::RecoveryStatus::RolledBack | recovery::RecoveryStatus::AlreadyTerminal
+            ) =>
+        {
             relaunch_recovered_old(config_path, transaction_dir, reason)
         }
         Ok(receipt) => SuperviseOutcome::Failed(format!(
@@ -578,10 +656,7 @@ fn supervise_transaction(
                 return run_health_check_and_commit(transaction_dir, &state, record, observer);
             }
             TransactionPhase::Committed => {
-                let _ = tx::append_supervisor_log(
-                    transaction_dir,
-                    "事务已提交成功，监督者结束",
-                );
+                let _ = tx::append_supervisor_log(transaction_dir, "事务已提交成功，监督者结束");
                 return SuperviseOutcome::Committed;
             }
             TransactionPhase::RollingBack => {
@@ -629,7 +704,13 @@ fn run_health_check_and_commit(
             Ok(path) => path,
             Err(err) => return SuperviseOutcome::Failed(err),
         };
-        rollback_and_relaunch_after_health_failure(&config_path, transaction_dir, state, reason, false)
+        rollback_and_relaunch_after_health_failure(
+            &config_path,
+            transaction_dir,
+            state,
+            reason,
+            false,
+        )
     }
     #[cfg(any(unix, windows))]
     {
@@ -641,7 +722,8 @@ fn run_health_check_and_commit(
             Ok(path) => path,
             Err(err) => return SuperviseOutcome::Failed(err),
         };
-        let Some(relative_entrypoint) = delivery::entrypoint_for_platform(&state.launch_context.platform)
+        let Some(relative_entrypoint) =
+            delivery::entrypoint_for_platform(&state.launch_context.platform)
         else {
             return SuperviseOutcome::Failed(format!(
                 "不支持的启动器平台：{}",
@@ -653,7 +735,7 @@ fn run_health_check_and_commit(
         let (reader, writer) = match std::io::pipe() {
             Ok(pair) => pair,
             Err(err) => {
-                return SuperviseOutcome::Failed(format!("创建继承健康报告管道失败：{err}"))
+                return SuperviseOutcome::Failed(format!("创建继承健康报告管道失败：{err}"));
             }
         };
         #[cfg(unix)]
@@ -684,9 +766,7 @@ fn run_health_check_and_commit(
         };
         let log_err = match log.try_clone() {
             Ok(file) => file,
-            Err(err) => {
-                return SuperviseOutcome::Failed(format!("克隆监督者日志句柄失败：{err}"))
-            }
+            Err(err) => return SuperviseOutcome::Failed(format!("克隆监督者日志句柄失败：{err}")),
         };
         let mut command = Command::new(&program);
         command
@@ -706,7 +786,11 @@ fn run_health_check_and_commit(
                 // spawn 失败说明尚未创建任何受监看子进程：无需终止/交接 dsh，
                 // 但必须走同一健康失败恢复路径回滚已切换的安装并启动旧版，不能停在半途。
                 return rollback_and_relaunch_after_health_failure(
-                    &config_path, transaction_dir, state, &reason, false,
+                    &config_path,
+                    transaction_dir,
+                    state,
+                    &reason,
+                    false,
                 );
             }
         };
@@ -716,7 +800,11 @@ fn run_health_check_and_commit(
                 let detail = format!("无法读取受监看新实例 PID {} 的 OS 身份：{err}", child.id());
                 if wait_child_exit_grace(&mut child, Duration::from_millis(200)).is_some() {
                     return rollback_and_relaunch_after_health_failure(
-                        &config_path, transaction_dir, state, &detail, true,
+                        &config_path,
+                        transaction_dir,
+                        state,
+                        &detail,
+                        true,
                     );
                 }
                 return SuperviseOutcome::Failed(format!(
@@ -737,67 +825,130 @@ fn run_health_check_and_commit(
         });
         let report_line = loop {
             if platform::supervisor_shutdown_requested() {
-                if let Err(err) = terminate_created_instance(&mut child, &created_identity, observer) {
-                    return SuperviseOutcome::Failed(format!("收到退出请求，但无法确认结束新实例：{err}"));
+                if let Err(err) =
+                    terminate_created_instance(&mut child, &created_identity, observer)
+                {
+                    return SuperviseOutcome::Failed(format!(
+                        "收到退出请求，但无法确认结束新实例：{err}"
+                    ));
                 }
                 return SuperviseOutcome::Shutdown;
             }
             match child.try_wait() {
                 Ok(Some(status)) => {
-                    let reason = format!("新版首次启动在健康检查前退出（退出码 {:?}）", status.code());
-                    return rollback_and_relaunch_after_health_failure(&config_path, transaction_dir, state, &reason, true);
+                    let reason =
+                        format!("新版首次启动在健康检查前退出（退出码 {:?}）", status.code());
+                    return rollback_and_relaunch_after_health_failure(
+                        &config_path,
+                        transaction_dir,
+                        state,
+                        &reason,
+                        true,
+                    );
                 }
                 Ok(None) => {}
                 Err(err) => {
                     let reason = format!("无法查询受管子进程状态：{err}");
-                    if let Err(stop) = terminate_created_instance(&mut child, &created_identity, observer) {
-                        return SuperviseOutcome::Failed(format!("{reason}；{stop}；不回滚或启动旧版"));
+                    if let Err(stop) =
+                        terminate_created_instance(&mut child, &created_identity, observer)
+                    {
+                        return SuperviseOutcome::Failed(format!(
+                            "{reason}；{stop}；不回滚或启动旧版"
+                        ));
                     }
-                    return rollback_and_relaunch_after_health_failure(&config_path, transaction_dir, state, &reason, true);
+                    return rollback_and_relaunch_after_health_failure(
+                        &config_path,
+                        transaction_dir,
+                        state,
+                        &reason,
+                        true,
+                    );
                 }
             }
             if Instant::now() >= deadline {
                 let reason = "首次启动健康检查超时：等待受监看启动报告".to_string();
-                if let Err(stop) = terminate_created_instance(&mut child, &created_identity, observer) {
+                if let Err(stop) =
+                    terminate_created_instance(&mut child, &created_identity, observer)
+                {
                     return SuperviseOutcome::Failed(format!("{reason}；{stop}；不回滚或启动旧版"));
                 }
-                return rollback_and_relaunch_after_health_failure(&config_path, transaction_dir, state, &reason, true);
+                return rollback_and_relaunch_after_health_failure(
+                    &config_path,
+                    transaction_dir,
+                    state,
+                    &reason,
+                    true,
+                );
             }
             match report_rx.recv_timeout(Duration::from_millis(50)) {
                 Ok(Ok(line)) => {
-                    if line.trim().is_empty() {
-                        if let Some(status) =
+                    if line.trim().is_empty()
+                        && let Some(status) =
                             wait_child_exit_grace(&mut child, Duration::from_millis(200))
-                        {
-                            let reason = format!("新版首次启动在健康检查前退出（退出码 {:?}）", status.code());
-                            return rollback_and_relaunch_after_health_failure(&config_path, transaction_dir, state, &reason, true);
-                        }
+                    {
+                        let reason =
+                            format!("新版首次启动在健康检查前退出（退出码 {:?}）", status.code());
+                        return rollback_and_relaunch_after_health_failure(
+                            &config_path,
+                            transaction_dir,
+                            state,
+                            &reason,
+                            true,
+                        );
                     }
                     break line;
                 }
                 Ok(Err(err)) => {
-                    if let Err(stop) = terminate_created_instance(&mut child, &created_identity, observer) {
-                        return SuperviseOutcome::Failed(format!("{err}；{stop}；不回滚或启动旧版"));
+                    if let Err(stop) =
+                        terminate_created_instance(&mut child, &created_identity, observer)
+                    {
+                        return SuperviseOutcome::Failed(format!(
+                            "{err}；{stop}；不回滚或启动旧版"
+                        ));
                     }
-                    return rollback_and_relaunch_after_health_failure(&config_path, transaction_dir, state, &err, true);
+                    return rollback_and_relaunch_after_health_failure(
+                        &config_path,
+                        transaction_dir,
+                        state,
+                        &err,
+                        true,
+                    );
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     let reason = "受监看启动报告管道提前关闭".to_string();
-                    if let Err(stop) = terminate_created_instance(&mut child, &created_identity, observer) {
-                        return SuperviseOutcome::Failed(format!("{reason}；{stop}；不回滚或启动旧版"));
+                    if let Err(stop) =
+                        terminate_created_instance(&mut child, &created_identity, observer)
+                    {
+                        return SuperviseOutcome::Failed(format!(
+                            "{reason}；{stop}；不回滚或启动旧版"
+                        ));
                     }
-                    return rollback_and_relaunch_after_health_failure(&config_path, transaction_dir, state, &reason, true);
+                    return rollback_and_relaunch_after_health_failure(
+                        &config_path,
+                        transaction_dir,
+                        state,
+                        &reason,
+                        true,
+                    );
                 }
             }
         };
         let report = match health::SupervisedReport::parse_line(&report_line) {
             Ok(report) => report,
             Err(err) => {
-                if let Err(stop) = terminate_created_instance(&mut child, &created_identity, observer) {
+                if let Err(stop) =
+                    terminate_created_instance(&mut child, &created_identity, observer)
+                {
                     return SuperviseOutcome::Failed(format!("{err}；{stop}；不回滚或启动旧版"));
                 }
-                return rollback_and_relaunch_after_health_failure(&config_path, transaction_dir, state, &err, true);
+                return rollback_and_relaunch_after_health_failure(
+                    &config_path,
+                    transaction_dir,
+                    state,
+                    &err,
+                    true,
+                );
             }
         };
         let child_pid = child.id();
@@ -809,7 +960,13 @@ fn run_health_check_and_commit(
             if let Err(stop) = terminate_created_instance(&mut child, &created_identity, observer) {
                 return SuperviseOutcome::Failed(format!("{reason}；{stop}；不回滚或启动旧版"));
             }
-            return rollback_and_relaunch_after_health_failure(&config_path, transaction_dir, state, &reason, true);
+            return rollback_and_relaunch_after_health_failure(
+                &config_path,
+                transaction_dir,
+                state,
+                &reason,
+                true,
+            );
         }
         if report.transaction_id != state.transaction_id {
             let reason = format!(
@@ -819,7 +976,13 @@ fn run_health_check_and_commit(
             if let Err(stop) = terminate_created_instance(&mut child, &created_identity, observer) {
                 return SuperviseOutcome::Failed(format!("{reason}；{stop}；不回滚或启动旧版"));
             }
-            return rollback_and_relaunch_after_health_failure(&config_path, transaction_dir, state, &reason, true);
+            return rollback_and_relaunch_after_health_failure(
+                &config_path,
+                transaction_dir,
+                state,
+                &reason,
+                true,
+            );
         }
         let _ = tx::append_supervisor_log(
             transaction_dir,
@@ -844,14 +1007,19 @@ fn run_health_check_and_commit(
         ) {
             Ok(verified) => verified,
             Err(err) => {
-                let _ = tx::append_supervisor_log(
-                    transaction_dir,
-                    &format!("{err}"),
-                );
-                if let Err(stop) = terminate_created_instance(&mut child, &created_identity, observer) {
+                let _ = tx::append_supervisor_log(transaction_dir, &format!("{err}"));
+                if let Err(stop) =
+                    terminate_created_instance(&mut child, &created_identity, observer)
+                {
                     return SuperviseOutcome::Failed(format!("{err}；{stop}；不回滚或启动旧版"));
                 }
-                return rollback_and_relaunch_after_health_failure(&config_path, transaction_dir, state, &format!("{err}"), true);
+                return rollback_and_relaunch_after_health_failure(
+                    &config_path,
+                    transaction_dir,
+                    state,
+                    &format!("{err}"),
+                    true,
+                );
             }
         };
         let _ = tx::append_supervisor_log(
@@ -875,14 +1043,17 @@ fn run_health_check_and_commit(
         ) {
             let reason = format!("持久提交事务成功状态失败：{err}");
             match terminate_created_instance(&mut child, &created_identity, observer) {
-                Ok(()) => return SuperviseOutcome::Failed(format!("{reason}；已确认结束受监看新实例；提交状态未确认，不执行回滚或启动旧版")),
-                Err(stop) => return SuperviseOutcome::Failed(format!("{reason}；{stop}；不回滚或启动旧版")),
+                Ok(()) => {
+                    return SuperviseOutcome::Failed(format!(
+                        "{reason}；已确认结束受监看新实例；提交状态未确认，不执行回滚或启动旧版"
+                    ));
+                }
+                Err(stop) => {
+                    return SuperviseOutcome::Failed(format!("{reason}；{stop}；不回滚或启动旧版"));
+                }
             }
         }
-        let _ = tx::append_supervisor_log(
-            transaction_dir,
-            "事务已持久提交为 committed/success",
-        );
+        let _ = tx::append_supervisor_log(transaction_dir, "事务已持久提交为 committed/success");
         match backup::promote_successful_backup(&config_path, transaction_dir) {
             Ok(outcome) => {
                 let _ = tx::append_supervisor_log(
@@ -903,10 +1074,7 @@ fn run_health_check_and_commit(
         }
         match health::request_supervised_commit(report.port, &report.challenge) {
             Ok(()) => {
-                let _ = tx::append_supervisor_log(
-                    transaction_dir,
-                    "已通知新实例结束受监看启动",
-                );
+                let _ = tx::append_supervisor_log(transaction_dir, "已通知新实例结束受监看启动");
             }
             Err(err) => {
                 let _ = tx::append_supervisor_log(
@@ -946,7 +1114,10 @@ fn fail_supervisor(
 
 /// 把当前可执行文件复制到事务目录并核验 SHA-256 与 Unix 可执行权限。
 /// 采用临时文件 + fsync + rename，目标已存在时覆盖。
-pub fn copy_supervisor_executable(source: &Path, transaction_dir: &Path) -> Result<PathBuf, String> {
+pub fn copy_supervisor_executable(
+    source: &Path,
+    transaction_dir: &Path,
+) -> Result<PathBuf, String> {
     let destination = transaction_dir.join(SUPERVISOR_EXECUTABLE_FILE);
     let bytes = fs::read(source)
         .map_err(|err| format!("读取当前可执行文件 {} 失败：{err}", source.display()))?;
@@ -958,7 +1129,11 @@ pub fn copy_supervisor_executable(source: &Path, transaction_dir: &Path) -> Resu
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let tmp = transaction_dir.join(format!(".supervisor-bin.{}.{}.tmp", std::process::id(), nanos));
+    let tmp = transaction_dir.join(format!(
+        ".supervisor-bin.{}.{}.tmp",
+        std::process::id(),
+        nanos
+    ));
     {
         use std::io::Write;
         let mut options = fs::OpenOptions::new();
@@ -968,9 +1143,9 @@ pub fn copy_supervisor_executable(source: &Path, transaction_dir: &Path) -> Resu
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o700);
         }
-        let mut file = options.open(&tmp).map_err(|err| {
-            format!("创建监督者复制件临时文件 {} 失败：{err}", tmp.display())
-        })?;
+        let mut file = options
+            .open(&tmp)
+            .map_err(|err| format!("创建监督者复制件临时文件 {} 失败：{err}", tmp.display()))?;
         file.write_all(&bytes)
             .map_err(|err| format!("写监督者复制件失败：{err}"))?;
         file.sync_all()
@@ -984,7 +1159,10 @@ pub fn copy_supervisor_executable(source: &Path, transaction_dir: &Path) -> Resu
     }
     if let Err(err) = fs::rename(&tmp, &destination) {
         let _ = fs::remove_file(&tmp);
-        return Err(format!("落盘监督者复制件 {} 失败：{err}", destination.display()));
+        return Err(format!(
+            "落盘监督者复制件 {} 失败：{err}",
+            destination.display()
+        ));
     }
     let copied = fs::read(&destination)
         .map_err(|err| format!("回读监督者复制件 {} 失败：{err}", destination.display()))?;
@@ -1008,8 +1186,8 @@ fn sha256_hex(bytes: &[u8]) -> String {
 
 /// 由旧启动器调用：复制当前可执行文件到事务目录（供监督者自核验），返回复制件路径。
 pub fn prepare_supervisor_executable(transaction_dir: &Path) -> Result<PathBuf, String> {
-    let current = std::env::current_exe()
-        .map_err(|err| format!("读取当前可执行文件路径失败：{err}"))?;
+    let current =
+        std::env::current_exe().map_err(|err| format!("读取当前可执行文件路径失败：{err}"))?;
     copy_supervisor_executable(&current, transaction_dir)
 }
 
@@ -1039,8 +1217,8 @@ pub fn build_supervisor_command(
 /// 由旧启动器调用：以脱离方式拉起监督者进程（不等待、不 join、不 kill）。
 /// 返回 `{pid, supervisor_id}`；调用方随后用 `wait_for_supervisor_running` 确认就绪。
 pub fn spawn_supervisor(transaction_dir: &Path) -> Result<SupervisorSpawn, String> {
-    let current = std::env::current_exe()
-        .map_err(|err| format!("读取当前可执行文件路径失败：{err}"))?;
+    let current =
+        std::env::current_exe().map_err(|err| format!("读取当前可执行文件路径失败：{err}"))?;
     spawn_supervisor_from(&current, transaction_dir)
 }
 
@@ -1054,7 +1232,11 @@ pub fn spawn_supervisor_from(
     let child = platform::spawn_detached_supervisor(&mut cmd)
         .map_err(|err| format!("启动监督者进程失败：{err}"))?;
     let pid = child.id();
-    Ok(SupervisorSpawn { pid, supervisor_id, child })
+    Ok(SupervisorSpawn {
+        pid,
+        supervisor_id,
+        child,
+    })
 }
 
 /// 轮询等待监督者取得锁并报告 running。
@@ -1068,10 +1250,10 @@ pub fn wait_for_supervisor_running(
         match tx::load_supervisor_state(transaction_dir) {
             Ok(Some(state)) => {
                 last = format!("status={} detail={}", state.status.as_str(), state.detail);
-                if state.status == tx::SupervisorStatus::Running {
-                    if let Some(record) = state.supervisor {
-                        return Ok(record);
-                    }
+                if state.status == tx::SupervisorStatus::Running
+                    && let Some(record) = state.supervisor
+                {
+                    return Ok(record);
                 }
                 if state.status == tx::SupervisorStatus::Failed {
                     return Err(format!("监督者报告失败：{}", state.detail));
@@ -1124,7 +1306,9 @@ pub fn wait_for_supervisor_commit_ack(
     }
 }
 
-fn check_supervisor_commit_ack(transaction_dir: &Path) -> Result<Option<tx::SupervisorRecord>, String> {
+fn check_supervisor_commit_ack(
+    transaction_dir: &Path,
+) -> Result<Option<tx::SupervisorRecord>, String> {
     let Some(state) = tx::load_supervisor_state(transaction_dir)? else {
         return Ok(None);
     };
@@ -1138,7 +1322,10 @@ fn check_supervisor_commit_ack(transaction_dir: &Path) -> Result<Option<tx::Supe
         }
         tx::SupervisorStatus::NotStarted | tx::SupervisorStatus::Starting => return Ok(None),
     }
-    let record = state.supervisor.as_ref().ok_or_else(|| "监督者 running 记录缺少身份".to_string())?;
+    let record = state
+        .supervisor
+        .as_ref()
+        .ok_or_else(|| "监督者 running 记录缺少身份".to_string())?;
     record.validate()?;
     if record.transaction_id != state.transaction_id {
         return Err("supervisor.json 的监督者与事务归属不一致".to_string());
@@ -1151,10 +1338,16 @@ fn check_supervisor_commit_ack(transaction_dir: &Path) -> Result<Option<tx::Supe
     if !lock.held {
         return Ok(None);
     }
-    let holder = lock.record.as_ref().ok_or_else(|| "事务锁被占用但没有可读的持有者记录".to_string())?;
+    let holder = lock
+        .record
+        .as_ref()
+        .ok_or_else(|| "事务锁被占用但没有可读的持有者记录".to_string())?;
     holder.validate()?;
     if holder.role != tx::TransactionLockRole::Supervisor {
-        return Err(format!("事务锁并非由监督者持有：role={}", holder.role.as_str()));
+        return Err(format!(
+            "事务锁并非由监督者持有：role={}",
+            holder.role.as_str()
+        ));
     }
     if holder.supervisor_id.as_deref() != Some(record.supervisor_id.as_str())
         || holder.pid != record.pid
@@ -1163,7 +1356,10 @@ fn check_supervisor_commit_ack(transaction_dir: &Path) -> Result<Option<tx::Supe
         return Err("事务锁持有者与已核验的监督者记录不一致".to_string());
     }
     if lock.verification != tx::LockHolderVerification::Verified {
-        return Err(format!("事务锁持有者身份尚未核验通过：{:?}", lock.verification));
+        return Err(format!(
+            "事务锁持有者身份尚未核验通过：{:?}",
+            lock.verification
+        ));
     }
     Ok(Some(record.clone()))
 }
@@ -1183,6 +1379,9 @@ mod tests {
     #[test]
     fn sha256_hex_is_lowercase_64_chars() {
         let digest = sha256_hex(b"abc");
-        assert_eq!(digest, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert_eq!(
+            digest,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
     }
 }

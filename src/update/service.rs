@@ -14,9 +14,11 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use tokio::task::JoinHandle;
 
+use super::commit::{
+    LauncherSupervisor, ProductionPreparation, UpdateCommitPreparation, UpdateCommitSupervisor,
+};
 use super::model::{CandidateSnapshot, CheckOutcome, CheckRecord, UpdatePackage};
-use super::commit::{LauncherSupervisor, ProductionPreparation, UpdateCommitPreparation, UpdateCommitSupervisor};
-use super::release::{ReleaseClient, DownloadTarget};
+use super::release::{DownloadTarget, ReleaseClient};
 use super::schedule::{CheckJob, CheckScheduler, CheckTrigger, ManualAdmission};
 use super::store;
 use super::transport::{HttpTransport, ReqwestTransport};
@@ -40,7 +42,10 @@ pub struct UpdateBlockedReason {
 
 impl UpdateBlockedReason {
     pub fn operation(message: impl Into<String>) -> Self {
-        Self { kind: "blocked-op".to_string(), message: message.into() }
+        Self {
+            kind: "blocked-op".to_string(),
+            message: message.into(),
+        }
     }
     pub fn dsh_transition() -> Self {
         Self {
@@ -49,7 +54,10 @@ impl UpdateBlockedReason {
         }
     }
     pub fn lifecycle(message: impl Into<String>) -> Self {
-        Self { kind: "lifecycle".to_string(), message: message.into() }
+        Self {
+            kind: "lifecycle".to_string(),
+            message: message.into(),
+        }
     }
 }
 
@@ -140,16 +148,32 @@ pub struct UpdateActionError {
 
 impl UpdateActionError {
     pub fn invalid(message: impl Into<String>) -> Self {
-        Self { status: 422, code: "invalid_request", message: message.into() }
+        Self {
+            status: 422,
+            code: "invalid_request",
+            message: message.into(),
+        }
     }
     pub fn conflict(code: &'static str, message: impl Into<String>) -> Self {
-        Self { status: 409, code, message: message.into() }
+        Self {
+            status: 409,
+            code,
+            message: message.into(),
+        }
     }
     pub fn storage(message: impl Into<String>) -> Self {
-        Self { status: 500, code: "storage_error", message: message.into() }
+        Self {
+            status: 500,
+            code: "storage_error",
+            message: message.into(),
+        }
     }
     pub fn unavailable(message: impl Into<String>) -> Self {
-        Self { status: 503, code: "update_unavailable", message: message.into() }
+        Self {
+            status: 503,
+            code: "update_unavailable",
+            message: message.into(),
+        }
     }
 }
 
@@ -295,15 +319,28 @@ impl UpdateService {
     ) -> Arc<Self> {
         let loaded = store::load_state(&config_path);
         let (candidate, last_check, ignored, warning) = match loaded {
-            Ok(state) => (state.candidate, state.last_check, state.ignored_versions, None),
-            Err(error) => (None, None, Vec::new(), Some(format!("读取启动器更新状态失败：{error}"))),
+            Ok(state) => (
+                state.candidate,
+                state.last_check,
+                state.ignored_versions,
+                None,
+            ),
+            Err(error) => (
+                None,
+                None,
+                Vec::new(),
+                Some(format!("读取启动器更新状态失败：{error}")),
+            ),
         };
         // 重启后的结果只能来自严格校验过的事务终态，绝不从内存旧快照或锁残留猜测。
         let mut warning = warning;
         let persisted_result = match super::recovery::latest_persisted_result(&config_path) {
             Ok((result, warnings)) => {
                 if !warnings.is_empty() {
-                    append_service_warning(&mut warning, format!("读取更新结果告警：{}", warnings.join("；")));
+                    append_service_warning(
+                        &mut warning,
+                        format!("读取更新结果告警：{}", warnings.join("；")),
+                    );
                 }
                 result.map(result_view_from_persisted)
             }
@@ -312,7 +349,9 @@ impl UpdateService {
                 None
             }
         };
-        let platform = super::release::host_platform().unwrap_or("unsupported").to_string();
+        let platform = super::release::host_platform()
+            .unwrap_or("unsupported")
+            .to_string();
         Arc::new(Self {
             config_path,
             current_version: env!("CARGO_PKG_VERSION").to_string(),
@@ -348,7 +387,9 @@ impl UpdateService {
     }
 
     fn lock_state(&self) -> std::sync::MutexGuard<'_, ServiceState> {
-        self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// 由 Inner 构造时绑定同一个协调器；所有提交后的取消/快照判断都读这一权威。
@@ -357,11 +398,16 @@ impl UpdateService {
     }
 
     fn lifecycle(&self) -> Option<Arc<LifecycleCoordinator>> {
-        self.lifecycle.lock().unwrap_or_else(|p| p.into_inner()).as_ref().and_then(Weak::upgrade)
+        self.lifecycle
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .and_then(Weak::upgrade)
     }
 
     fn is_commit_published(&self, transaction_id: &str) -> bool {
-        self.lifecycle().and_then(|lc| lc.update_commit_view())
+        self.lifecycle()
+            .and_then(|lc| lc.update_commit_view())
             .is_some_and(|view| view.is_committed() && view.transaction_id == transaction_id)
     }
 
@@ -375,16 +421,28 @@ impl UpdateService {
     }
 
     fn log_message(&self, message: &str) {
-        let sink = { self.log_sink.lock().unwrap_or_else(|p| p.into_inner()).clone() };
-        if let Some(sink) = sink { sink("system", message.to_string()); }
+        let sink = {
+            self.log_sink
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone()
+        };
+        if let Some(sink) = sink {
+            sink("system", message.to_string());
+        }
     }
 
-    fn send_changed(&self) { let _ = self.events.send(AppEvent::LauncherUpdate); }
+    fn send_changed(&self) {
+        let _ = self.events.send(AppEvent::LauncherUpdate);
+    }
 
     /// 在测试/组合根构造时注入发现传输；重置换缓存。只允许在启动后台调度前使用。
     pub fn configure_update_transport(&self, transport: Arc<dyn HttpTransport>) {
         *self.transport.lock().unwrap_or_else(|p| p.into_inner()) = Some(transport);
-        *self.release_client.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        *self
+            .release_client
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = None;
     }
 
     /// 组合根注入真实安装端口；默认 UnwiredInstall 显式拒绝而不是假装开始。
@@ -393,11 +451,18 @@ impl UpdateService {
     }
 
     fn release_client(&self) -> Result<Arc<ReleaseClient>, String> {
-        let mut cache = self.release_client.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(client) = cache.as_ref() { return Ok(Arc::clone(client)); }
+        let mut cache = self
+            .release_client
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some(client) = cache.as_ref() {
+            return Ok(Arc::clone(client));
+        }
         let transport = {
             let mut slot = self.transport.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(existing) = slot.as_ref() { Arc::clone(existing) } else {
+            if let Some(existing) = slot.as_ref() {
+                Arc::clone(existing)
+            } else {
                 let created: Arc<dyn HttpTransport> = Arc::new(ReqwestTransport::new()?);
                 *slot = Some(Arc::clone(&created));
                 created
@@ -408,21 +473,34 @@ impl UpdateService {
         Ok(client)
     }
 
-    fn age(&self) -> Duration { self.origin.elapsed() }
+    fn age(&self) -> Duration {
+        self.origin.elapsed()
+    }
 
     fn trigger_name(trigger: CheckTrigger) -> &'static str {
-        match trigger { CheckTrigger::Automatic => "automatic", CheckTrigger::Manual => "manual" }
+        match trigger {
+            CheckTrigger::Automatic => "automatic",
+            CheckTrigger::Manual => "manual",
+        }
     }
 
     fn build_snapshot(&self, st: &ServiceState) -> LauncherUpdateSnapshot {
         let candidate = st.candidate.as_ref().map(|candidate| {
             let package = candidate.manifest.packages.get(&self.platform).cloned();
-            let ignored = st.ignored.iter().any(|version| version == &candidate.version);
+            let ignored = st
+                .ignored
+                .iter()
+                .any(|version| version == &candidate.version);
             let missing_platform_reason = if package.is_none() {
                 Some(st.missing_platform_reason.clone().unwrap_or_else(|| {
-                    format!("该版本没有供 {} 使用的安装包，请在发布页查看其它平台的下载。", self.platform)
+                    format!(
+                        "该版本没有供 {} 使用的安装包，请在发布页查看其它平台的下载。",
+                        self.platform
+                    )
                 }))
-            } else { None };
+            } else {
+                None
+            };
             UpdateCandidateView {
                 version: candidate.version.clone(),
                 tag: candidate.tag.clone(),
@@ -448,7 +526,10 @@ impl UpdateService {
             check: UpdateCheckView {
                 in_progress,
                 trigger,
-                last_checked_at: st.last_check.as_ref().map(|record| record.checked_at.clone()),
+                last_checked_at: st
+                    .last_check
+                    .as_ref()
+                    .map(|record| record.checked_at.clone()),
                 outcome: st.last_check.as_ref().map(|record| record.outcome.clone()),
                 manual_failure: st.manual_failure.clone(),
             },
@@ -474,7 +555,9 @@ impl UpdateService {
     /// 启动默认后台调度（只一次）：立即 poll 启动到期自动检查，以后每 200ms 检查到期。
     /// 由 cmd_serve 调用；库测试直接持有 Inner 时不会触发任何自动网络检查。
     pub fn start_background(self: &Arc<Self>) {
-        if self.background_started.swap(true, Ordering::SeqCst) { return; }
+        if self.background_started.swap(true, Ordering::SeqCst) {
+            return;
+        }
         self.poll_auto();
         let weak: Weak<Self> = Arc::downgrade(self);
         tokio::spawn(async move {
@@ -483,20 +566,23 @@ impl UpdateService {
             ticker.tick().await;
             loop {
                 ticker.tick().await;
-                let Some(service) = weak.upgrade() else { break; };
+                let Some(service) = weak.upgrade() else {
+                    break;
+                };
                 service.poll_auto();
             }
         });
     }
 
     fn poll_auto(self: &Arc<Self>) {
-        if !self.background_started.load(Ordering::SeqCst) { return; }
+        if !self.background_started.load(Ordering::SeqCst) {
+            return;
+        }
         let started = {
             let mut st = self.lock_state();
-            st.scheduler.poll(self.age()).map(|job| {
+            st.scheduler.poll(self.age()).inspect(|&job| {
                 st.active_check = Some(job);
                 st.manual_interest = false;
-                job
             })
         };
         if let Some(job) = started {
@@ -509,7 +595,9 @@ impl UpdateService {
     pub fn configure_auto(self: &Arc<Self>, enabled: bool) {
         let started_job = {
             let mut st = self.lock_state();
-            let job = if !self.background_started.load(Ordering::SeqCst) && st.scheduler.active_job().is_none() {
+            let job = if !self.background_started.load(Ordering::SeqCst)
+                && st.scheduler.active_job().is_none()
+            {
                 // 非生产组合（库/集成测试未启动后台）不留下永远不执行的 active job。
                 st.scheduler = CheckScheduler::new(enabled);
                 None
@@ -523,7 +611,9 @@ impl UpdateService {
             job
         };
         self.send_changed();
-        if let Some(job) = started_job { self.spawn_check(job); }
+        if let Some(job) = started_job {
+            self.spawn_check(job);
+        }
     }
 
     /// 手动检查：无在途则新建（不受 autoCheck 开关限制），否则加入。从不清除已确认候选。
@@ -545,7 +635,9 @@ impl UpdateService {
             (snapshot, started)
         };
         self.send_changed();
-        if let Some(job) = started { self.spawn_check(job); }
+        if let Some(job) = started {
+            self.spawn_check(job);
+        }
         snapshot
     }
 
@@ -570,7 +662,9 @@ impl UpdateService {
         let mut failure_for_log: Option<String> = None;
         {
             let mut st = self.lock_state();
-            if st.active_check.map(|active| active.id) != Some(job.id) { return; }
+            if st.active_check.map(|active| active.id) != Some(job.id) {
+                return;
+            }
             st.active_check = None;
             st.scheduler.complete(job.id, self.age());
             let was_manual = st.manual_interest;
@@ -581,10 +675,12 @@ impl UpdateService {
                     &candidate.version == version && candidate.validate().is_ok()
                 });
                 if !valid {
-                    outcome = CheckOutcome::Failed { message: "更新检查返回的候选信息不完整".to_string() };
+                    outcome = CheckOutcome::Failed {
+                        message: "更新检查返回的候选信息不完整".to_string(),
+                    };
                 }
             }
-           let mut candidate_changed = false;
+            let mut candidate_changed = false;
             match outcome.clone() {
                 CheckOutcome::Available { .. } => {
                     let candidate = match discovery.candidate.clone() {
@@ -593,23 +689,32 @@ impl UpdateService {
                     };
                     match store::save_candidate(&self.config_path, &candidate) {
                         Ok(()) => {
-                            candidate_changed = st.candidate.as_ref().map(|old| old.version.clone()) != Some(candidate.version.clone());
+                            candidate_changed =
+                                st.candidate.as_ref().map(|old| old.version.clone())
+                                    != Some(candidate.version.clone());
                             st.candidate = Some(candidate.clone());
                             st.missing_platform_reason = discovery.missing_platform_reason.clone();
                             st.download = discovery.download.clone();
                             if was_manual {
-                                match store::unignore_version(&self.config_path, &candidate.version) {
-                                    Ok(_) => st.ignored.retain(|version| version != &candidate.version),
-                                    Err(error) => warnings.push(format!("解除版本忽略状态失败：{error}")),
+                                match store::unignore_version(&self.config_path, &candidate.version)
+                                {
+                                    Ok(_) => {
+                                        st.ignored.retain(|version| version != &candidate.version)
+                                    }
+                                    Err(error) => {
+                                        warnings.push(format!("解除版本忽略状态失败：{error}"))
+                                    }
                                 }
                             }
                         }
                         Err(error) => {
-                            outcome = CheckOutcome::Failed { message: format!("无法保存更新候选：{error}") };
+                            outcome = CheckOutcome::Failed {
+                                message: format!("无法保存更新候选：{error}"),
+                            };
                         }
                     }
                 }
-               CheckOutcome::UpToDate { .. } => {
+                CheckOutcome::UpToDate { .. } => {
                     st.candidate = None;
                     st.missing_platform_reason = None;
                     st.download = None;
@@ -620,9 +725,13 @@ impl UpdateService {
                 }
                 CheckOutcome::Failed { .. } | CheckOutcome::Uncomparable { .. } => {}
             }
-            if candidate_changed { st.result = None; }
+            if candidate_changed {
+                st.result = None;
+            }
             if outcome.validate().is_err() {
-                outcome = CheckOutcome::Failed { message: "更新检查返回了无效的结果".to_string() };
+                outcome = CheckOutcome::Failed {
+                    message: "更新检查返回了无效的结果".to_string(),
+                };
             }
             let record = CheckRecord {
                 checked_at: timefmt::now_rfc3339(),
@@ -635,17 +744,27 @@ impl UpdateService {
             match &outcome {
                 CheckOutcome::Failed { message } | CheckOutcome::Uncomparable { message } => {
                     failure_for_log = Some(message.clone());
-                    if was_manual { st.manual_failure = Some(message.clone()); }
+                    if was_manual {
+                        st.manual_failure = Some(message.clone());
+                    }
                 }
-                CheckOutcome::UpToDate { .. } | CheckOutcome::Available { .. } => { st.manual_failure = None; }
+                CheckOutcome::UpToDate { .. } | CheckOutcome::Available { .. } => {
+                    st.manual_failure = None;
+                }
             }
-            st.warning = if warnings.is_empty() { None } else { Some(warnings.join("；")) };
+            st.warning = if warnings.is_empty() {
+                None
+            } else {
+                Some(warnings.join("；"))
+            };
         }
         self.send_changed();
         if let Some(message) = failure_for_log {
             self.log_message(&format!("启动器更新检查失败：{message}"));
         }
-        for warning in &warnings { self.log_message(&format!("启动器更新状态警告：{warning}")); }
+        for warning in &warnings {
+            self.log_message(&format!("启动器更新状态警告：{warning}"));
+        }
     }
 
     fn validate_version_arg(version: &str) -> Result<(), UpdateActionError> {
@@ -653,7 +772,9 @@ impl UpdateService {
             || version.len() > 256
             || version.chars().any(|c| c.is_whitespace() || c.is_control())
         {
-            return Err(UpdateActionError::invalid("version 必须是非空且不含空白的版本字符串"));
+            return Err(UpdateActionError::invalid(
+                "version 必须是非空且不含空白的版本字符串",
+            ));
         }
         Ok(())
     }
@@ -661,30 +782,53 @@ impl UpdateService {
     fn validate_transaction_arg(transaction_id: &str) -> Result<(), UpdateActionError> {
         if transaction_id.is_empty()
             || transaction_id.len() > 256
-            || transaction_id.chars().any(|c| c.is_whitespace() || c.is_control())
+            || transaction_id
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control())
         {
-            return Err(UpdateActionError::invalid("transactionId 必须是非空且不含空白的标识"));
+            return Err(UpdateActionError::invalid(
+                "transactionId 必须是非空且不含空白的标识",
+            ));
         }
         Ok(())
     }
 
     /// 忽略当前候选版本：仅精确版本跨重启生效；写盘成功后才改变快照。
-    pub fn ignore_candidate(&self, version: &str) -> Result<LauncherUpdateSnapshot, UpdateActionError> {
+    pub fn ignore_candidate(
+        &self,
+        version: &str,
+    ) -> Result<LauncherUpdateSnapshot, UpdateActionError> {
         Self::validate_version_arg(version)?;
         let snapshot = {
             let mut st = self.lock_state();
-            if st.active_install.as_ref().is_some_and(|active| active.view.version == version) {
-                return Err(UpdateActionError::conflict("update_in_progress", "更新正在进行，请先完成或取消本次更新"));
+            if st
+                .active_install
+                .as_ref()
+                .is_some_and(|active| active.view.version == version)
+            {
+                return Err(UpdateActionError::conflict(
+                    "update_in_progress",
+                    "更新正在进行，请先完成或取消本次更新",
+                ));
             }
             let candidate = match st.candidate.as_ref() {
                 Some(candidate) => candidate,
-                None => return Err(UpdateActionError::conflict("candidate_stale", "当前没有可忽略的更新候选，请重新检查更新")),
+                None => {
+                    return Err(UpdateActionError::conflict(
+                        "candidate_stale",
+                        "当前没有可忽略的更新候选，请重新检查更新",
+                    ));
+                }
             };
             if candidate.version != version {
-                return Err(UpdateActionError::conflict("candidate_stale", "更新候选已经变化，请刷新后重试"));
+                return Err(UpdateActionError::conflict(
+                    "candidate_stale",
+                    "更新候选已经变化，请刷新后重试",
+                ));
             }
             if !st.ignored.iter().any(|existing| existing == version) {
-                store::ignore_version(&self.config_path, version).map_err(UpdateActionError::storage)?;
+                store::ignore_version(&self.config_path, version)
+                    .map_err(UpdateActionError::storage)?;
                 st.ignored.push(version.to_string());
                 st.ignored.sort();
                 st.ignored.dedup();
@@ -752,57 +896,120 @@ impl UpdateService {
             let mut st = self.lock_state();
             if let Some(active) = st.active_install.as_ref() {
                 if active.view.version != version {
-                    return Err(UpdateActionError::conflict("candidate_stale", "更新任务已经开始，不能为其它候选再启动更新"));
+                    return Err(UpdateActionError::conflict(
+                        "candidate_stale",
+                        "更新任务已经开始，不能为其它候选再启动更新",
+                    ));
                 }
-                if let Some(transaction_id) = transaction_id {
-                    if transaction_id != active.view.transaction_id {
-                        return Err(UpdateActionError::conflict("transaction_stale", "提供的更新事务编号已过期，请刷新后重试"));
-                    }
+                if let Some(transaction_id) = transaction_id
+                    && transaction_id != active.view.transaction_id
+                {
+                    return Err(UpdateActionError::conflict(
+                        "transaction_stale",
+                        "提供的更新事务编号已过期，请刷新后重试",
+                    ));
                 }
                 return Ok(self.build_snapshot(&st));
             }
             if let Some(transaction_id) = transaction_id {
                 match st.result.as_ref() {
-                    Some(result) if result.transaction_id == transaction_id && result.version == version => {
-                        if result.outcome == InstallOutcome::Success { return Ok(self.build_snapshot(&st)); }
-                        return Err(UpdateActionError::conflict("transaction_stale", "该更新事务已经结束，请重新发起一次更新"));
+                    Some(result)
+                        if result.transaction_id == transaction_id && result.version == version =>
+                    {
+                        if result.outcome == InstallOutcome::Success {
+                            return Ok(self.build_snapshot(&st));
+                        }
+                        return Err(UpdateActionError::conflict(
+                            "transaction_stale",
+                            "该更新事务已经结束，请重新发起一次更新",
+                        ));
                     }
-                    _ => return Err(UpdateActionError::conflict("transaction_stale", "提供的更新事务编号已过期，请刷新后重试")),
+                    _ => {
+                        return Err(UpdateActionError::conflict(
+                            "transaction_stale",
+                            "提供的更新事务编号已过期，请刷新后重试",
+                        ));
+                    }
                 }
             }
-            if st.result.as_ref().is_some_and(|result| result.version == version && result.outcome == InstallOutcome::Success) {
+            if st.result.as_ref().is_some_and(|result| {
+                result.version == version && result.outcome == InstallOutcome::Success
+            }) {
                 return Ok(self.build_snapshot(&st));
             }
             let candidate = st.candidate.clone().ok_or_else(|| {
-                UpdateActionError::conflict("candidate_stale", "当前没有可安装的更新候选，请重新检查更新")
+                UpdateActionError::conflict(
+                    "candidate_stale",
+                    "当前没有可安装的更新候选，请重新检查更新",
+                )
             })?;
             if candidate.version != version {
-                return Err(UpdateActionError::conflict("candidate_stale", "更新候选已经变化，请刷新后重试"));
+                return Err(UpdateActionError::conflict(
+                    "candidate_stale",
+                    "更新候选已经变化，请刷新后重试",
+                ));
             }
             if candidate.validate().is_err() {
-                return Err(UpdateActionError::conflict("candidate_stale", "更新候选快照无效，请重新检查更新"));
+                return Err(UpdateActionError::conflict(
+                    "candidate_stale",
+                    "更新候选快照无效，请重新检查更新",
+                ));
             }
             if st.ignored.iter().any(|ignored| ignored == version) {
-                return Err(UpdateActionError::conflict("candidate_ignored", "该版本已被忽略；请手动检查更新或从发布页手动安装"));
+                return Err(UpdateActionError::conflict(
+                    "candidate_ignored",
+                    "该版本已被忽略；请手动检查更新或从发布页手动安装",
+                ));
             }
-            let package = candidate.manifest.packages.get(&self.platform).cloned().ok_or_else(|| {
-                let message = st.missing_platform_reason.clone().unwrap_or_else(|| {
-                    format!("该版本没有供 {} 使用的安装包，请在发布页查看其它平台的下载。", self.platform)
-                });
-                UpdateActionError::conflict("package_unavailable", message)
-            })?;
-            let download = st.download.clone().filter(|download| {
-                download.tag == candidate.tag && download.file == package.file && download.size == package.size && download.sha256 == package.sha256
-            }).or_else(|| self.download_from_candidate(&candidate)).ok_or_else(|| {
-                UpdateActionError::conflict("package_unavailable", "无法从已确认的候选构造当前平台的下载目标，请重新检查更新")
-            })?;
+            let package = candidate
+                .manifest
+                .packages
+                .get(&self.platform)
+                .cloned()
+                .ok_or_else(|| {
+                    let message = st.missing_platform_reason.clone().unwrap_or_else(|| {
+                        format!(
+                            "该版本没有供 {} 使用的安装包，请在发布页查看其它平台的下载。",
+                            self.platform
+                        )
+                    });
+                    UpdateActionError::conflict("package_unavailable", message)
+                })?;
+            let download = st
+                .download
+                .clone()
+                .filter(|download| {
+                    download.tag == candidate.tag
+                        && download.file == package.file
+                        && download.size == package.size
+                        && download.sha256 == package.sha256
+                })
+                .or_else(|| self.download_from_candidate(&candidate))
+                .ok_or_else(|| {
+                    UpdateActionError::conflict(
+                        "package_unavailable",
+                        "无法从已确认的候选构造当前平台的下载目标，请重新检查更新",
+                    )
+                })?;
             if let Some(blocked) = blocked {
-                return Err(UpdateActionError::conflict("update_blocked", blocked.message));
+                return Err(UpdateActionError::conflict(
+                    "update_blocked",
+                    blocked.message,
+                ));
             }
-            let transaction_id = format!("upd-{}-{:04}", &self.instance_id[..self.instance_id.len().min(8)], st.next_transaction);
+            let transaction_id = format!(
+                "upd-{}-{:04}",
+                &self.instance_id[..self.instance_id.len().min(8)],
+                st.next_transaction
+            );
             let operation = match admit(&transaction_id, version, package.size) {
                 Ok(operation) => operation,
-                Err(blocked) => return Err(UpdateActionError::conflict("update_blocked", blocked.message)),
+                Err(blocked) => {
+                    return Err(UpdateActionError::conflict(
+                        "update_blocked",
+                        blocked.message,
+                    ));
+                }
             };
             let install = { Arc::clone(&*self.install.lock().unwrap_or_else(|p| p.into_inner())) };
             if let Err(message) = install.availability() {
@@ -831,19 +1038,26 @@ impl UpdateService {
                 candidate: candidate.clone(),
                 download,
             };
-            (self.build_snapshot(&st), (token, transaction_id, version.to_string(), request, install))
+            (
+                self.build_snapshot(&st),
+                (token, transaction_id, version.to_string(), request, install),
+            )
         };
         self.send_changed();
         let (token, transaction_id, version, request, install) = job;
         let service = Arc::clone(self);
         let join = tokio::spawn(async move {
             let completion = install.start(request).await;
-            service.finish_install(token, &transaction_id, &version, completion).await;
+            service
+                .finish_install(token, &transaction_id, &version, completion)
+                .await;
         });
         {
             let mut st = self.lock_state();
-            if let Some(active) = st.active_install.as_mut() {
-                if active.token == token { active.handle = Some(join); }
+            if let Some(active) = st.active_install.as_mut()
+                && active.token == token
+            {
+                active.handle = Some(join);
             }
         }
         Ok(snapshot)
@@ -868,20 +1082,35 @@ impl UpdateService {
         }
         // 只有提交前失败可以在这里落 aborted；真实切换/健康失败由事务与监督者
         // 写入，服务不覆盖其终态。没有对应事务的假端口仅在内存收口。
-        let persisted = if matches!(completion.outcome, InstallOutcome::Failed | InstallOutcome::Cancelled) {
-            match super::recovery::persist_precommit_abort_if_present(&self.config_path, transaction_id, &completion.message) {
+        let persisted = if matches!(
+            completion.outcome,
+            InstallOutcome::Failed | InstallOutcome::Cancelled
+        ) {
+            match super::recovery::persist_precommit_abort_if_present(
+                &self.config_path,
+                transaction_id,
+                &completion.message,
+            ) {
                 Ok(result) => result.map(result_view_from_persisted),
                 Err(error) => {
                     self.log_message(&format!("启动器更新失败，但无法持久中止事务：{error}"));
                     None
                 }
             }
-        } else { None };
+        } else {
+            None
+        };
         let completed = {
             let mut st = self.lock_state();
-            if st.active_install.as_ref().map(|active| active.token) != Some(token) { return; }
+            if st.active_install.as_ref().map(|active| active.token) != Some(token) {
+                return;
+            }
             st.active_install = None;
-            let phase = if completion.phase.trim().is_empty() { "finished".to_string() } else { completion.phase };
+            let phase = if completion.phase.trim().is_empty() {
+                "finished".to_string()
+            } else {
+                completion.phase
+            };
             let result = persisted.unwrap_or(UpdateResultView {
                 transaction_id: transaction_id.to_string(),
                 version: version.to_string(),
@@ -916,10 +1145,16 @@ impl UpdateService {
         let changed = {
             let mut st = self.lock_state();
             let Some(active) = st.active_install.as_mut() else {
-                return Err(UpdateActionError::conflict("transaction_stale", "该更新事务不存在或已经结束"));
+                return Err(UpdateActionError::conflict(
+                    "transaction_stale",
+                    "该更新事务不存在或已经结束",
+                ));
             };
             if active.view.transaction_id != transaction_id {
-                return Err(UpdateActionError::conflict("transaction_stale", "提供的更新事务编号已过期，请刷新后重试"));
+                return Err(UpdateActionError::conflict(
+                    "transaction_stale",
+                    "提供的更新事务编号已过期，请刷新后重试",
+                ));
             }
             if self.is_commit_published(transaction_id) {
                 // 提交态是权威：旧任务/端口迟到的进度不能把提交改回可取消。
@@ -931,7 +1166,13 @@ impl UpdateService {
             active.view.total = total;
             active.view.cancellable = cancellable;
             if let Some(operation) = active.operation.as_ref() {
-                operation.update_launcher_update(phase, detail.to_string(), completed, total, cancellable);
+                operation.update_launcher_update(
+                    phase,
+                    detail.to_string(),
+                    completed,
+                    total,
+                    cancellable,
+                );
             }
             self.build_snapshot(&st)
         };
@@ -954,7 +1195,8 @@ impl UpdateService {
             target_version,
             Arc::new(ProductionPreparation::system()),
             Arc::new(supervisor),
-        ).await
+        )
+        .await
     }
 
     /// 可注入写前准备/监督者端口的实际服务入口（测试经 Inner 调用；端口不得伪装成真实安装）。
@@ -977,36 +1219,64 @@ impl UpdateService {
             ));
         }
         let lifecycle = self.lifecycle().ok_or_else(|| {
-            UpdateActionError::conflict("update_lifecycle_unavailable", "更新服务尚未绑定生命周期协调器，无法提交")
+            UpdateActionError::conflict(
+                "update_lifecycle_unavailable",
+                "更新服务尚未绑定生命周期协调器，无法提交",
+            )
         })?;
         {
             let st = self.lock_state();
             let Some(active) = st.active_install.as_ref() else {
-                return Err(UpdateActionError::conflict("transaction_stale", "该更新事务不存在或已经结束"));
+                return Err(UpdateActionError::conflict(
+                    "transaction_stale",
+                    "该更新事务不存在或已经结束",
+                ));
             };
             if active.view.transaction_id != transaction_id {
-                return Err(UpdateActionError::conflict("transaction_stale", "提供的更新事务编号已过期，请刷新后重试"));
+                return Err(UpdateActionError::conflict(
+                    "transaction_stale",
+                    "提供的更新事务编号已过期，请刷新后重试",
+                ));
             }
             if active.view.version != target_version {
-                return Err(UpdateActionError::conflict("candidate_stale", "提交版本与活动更新不一致"));
+                return Err(UpdateActionError::conflict(
+                    "candidate_stale",
+                    "提交版本与活动更新不一致",
+                ));
             }
             if !active.view.cancellable {
                 return Err(UpdateActionError::conflict(
                     "update_not_cancellable",
-                    format!("启动器更新当前阶段为 {}，已不可取消或不能进入提交。", active.view.phase),
+                    format!(
+                        "启动器更新当前阶段为 {}，已不可取消或不能进入提交。",
+                        active.view.phase
+                    ),
                 ));
             }
             if active.view.phase != "handoff-prepared" {
                 return Err(UpdateActionError::conflict(
                     "update_not_ready_for_commit",
-                    format!("更新尚未完成写前准备（当前阶段：{}），不能进入提交。", active.view.phase),
+                    format!(
+                        "更新尚未完成写前准备（当前阶段：{}），不能进入提交。",
+                        active.view.phase
+                    ),
                 ));
             }
         }
         let request = super::commit::UpdateCommitRequest::new(
-            self.config_path.clone(), transaction_id, target_version,
-        ).map_err(UpdateActionError::invalid)?;
-        let lease = match super::commit::commit_after_prepare(&lifecycle, &request, preparation, supervisor).await {
+            self.config_path.clone(),
+            transaction_id,
+            target_version,
+        )
+        .map_err(UpdateActionError::invalid)?;
+        let lease = match super::commit::commit_after_prepare(
+            &lifecycle,
+            &request,
+            preparation,
+            supervisor,
+        )
+        .await
+        {
             Ok(lease) => lease,
             Err(error) => {
                 use super::commit::UpdateCommitError;
@@ -1014,33 +1284,54 @@ impl UpdateService {
                 return Err(match error {
                     UpdateCommitError::ExitFirst(phase) => UpdateActionError::conflict(
                         "update_commit_exit_first",
-                        format!("退出已先行（{}），更新未发布不可取消提交：{message}", phase.as_str()),
+                        format!(
+                            "退出已先行（{}），更新未发布不可取消提交：{message}",
+                            phase.as_str()
+                        ),
                     ),
-                    UpdateCommitError::PrepareFailed(_) => UpdateActionError::conflict("update_prepare_failed", message),
-                    UpdateCommitError::SupervisorNotAcknowledged(_) => UpdateActionError::conflict("update_supervisor_unacknowledged", message),
-                    UpdateCommitError::CommitRejected(_) => UpdateActionError::conflict("update_commit_rejected", message),
+                    UpdateCommitError::PrepareFailed(_) => {
+                        UpdateActionError::conflict("update_prepare_failed", message)
+                    }
+                    UpdateCommitError::SupervisorNotAcknowledged(_) => {
+                        UpdateActionError::conflict("update_supervisor_unacknowledged", message)
+                    }
+                    UpdateCommitError::CommitRejected(_) => {
+                        UpdateActionError::conflict("update_commit_rejected", message)
+                    }
                     UpdateCommitError::RollbackFailed { .. } => UpdateActionError {
-                        status: 500, code: "update_rollback_failed", message,
+                        status: 500,
+                        code: "update_rollback_failed",
+                        message,
                     },
                 });
             }
         };
         {
             let mut st = self.lock_state();
-            if let Some(active) = st.active_install.as_mut().filter(|a| a.view.transaction_id == transaction_id) {
+            if let Some(active) = st
+                .active_install
+                .as_mut()
+                .filter(|a| a.view.transaction_id == transaction_id)
+            {
                 active.view.phase = "committing".to_string();
                 active.view.detail = "监督者已确认持锁，安装提交已不可取消".to_string();
                 active.view.cancellable = false;
                 if let Some(operation) = active.operation.as_ref() {
                     operation.update_launcher_update(
-                        &active.view.phase, active.view.detail.clone(),
-                        active.view.completed, active.view.total, false,
+                        &active.view.phase,
+                        active.view.detail.clone(),
+                        active.view.completed,
+                        active.view.total,
+                        false,
                     );
                 }
             }
         }
         self.send_changed();
-        self.log_message(&format!("启动器更新事务 {} 已取得监督者持锁确认，进入不可取消提交。", transaction_id));
+        self.log_message(&format!(
+            "启动器更新事务 {} 已取得监督者持锁确认，进入不可取消提交。",
+            transaction_id
+        ));
         Ok(lease)
     }
     /// 退出确认路径的更新清理：若存在活动安装，仅当它当前仍明确可取消时才进入取消协议。
@@ -1126,7 +1417,10 @@ impl UpdateService {
                     ));
                 }
                 let install = Arc::clone(
-                    &*self.install.lock().unwrap_or_else(|poisoned| poisoned.into_inner()),
+                    &*self
+                        .install
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()),
                 );
                 (
                     active.token,
@@ -1135,7 +1429,8 @@ impl UpdateService {
                     super::guard::exit_cancel_message(&active.view.phase, reason),
                 )
             } else if st.result.as_ref().is_some_and(|result| {
-                result.transaction_id == transaction_id && result.outcome == InstallOutcome::Cancelled
+                result.transaction_id == transaction_id
+                    && result.outcome == InstallOutcome::Cancelled
             }) {
                 // 同一事务的取消已完成：重复的退出清理请求幂等返回现有结果。
                 return Ok(self.build_snapshot(&st));
@@ -1193,7 +1488,10 @@ impl UpdateService {
         };
         if let Some(handle) = handle {
             handle.abort();
-            if tokio::time::timeout(Duration::from_secs(5), handle).await.is_err() {
+            if tokio::time::timeout(Duration::from_secs(5), handle)
+                .await
+                .is_err()
+            {
                 let message = format!(
                     "安装端口已确认取消（阶段：{phase_at_cancel}），但本地安装任务在 5 秒内未结束；退出不会继续。"
                 );
@@ -1244,14 +1542,14 @@ impl UpdateService {
                     }
                     Some(InstallOutcome::Cancelled) => {
                         let mut changed = false;
-                        if let Some(result) = st.result.as_mut() {
-                            if !result.message.contains(&cancel_message) {
-                                if !result.message.trim().is_empty() {
-                                    result.message.push('；');
-                                }
-                                result.message.push_str(&cancel_message);
-                                changed = true;
+                        if let Some(result) = st.result.as_mut()
+                            && !result.message.contains(&cancel_message)
+                        {
+                            if !result.message.trim().is_empty() {
+                                result.message.push('；');
                             }
+                            result.message.push_str(&cancel_message);
+                            changed = true;
                         }
                         let snapshot = self.build_snapshot(&st);
                         drop(st);
@@ -1335,10 +1633,7 @@ impl UpdateService {
                     }
                 }
                 self.send_changed();
-                Err(UpdateActionError::conflict(
-                    "cancel_not_persisted",
-                    message,
-                ))
+                Err(UpdateActionError::conflict("cancel_not_persisted", message))
             }
         }
     }
@@ -1347,28 +1642,54 @@ impl UpdateService {
     /// 它**不等待**安装端口证明清理完成，也不得用于退出确认：退出守卫必须调用
     /// [`Self::cancel_for_exit`] / [`Self::cancel_install_and_wait`]，先取得端口清理确认，
     /// 等待本地包装任务结束，再写入中止结果。保留此函数只为不破坏既有同步调用者的行为。
-    pub fn cancel_install(&self, transaction_id: &str, reason: &str) -> Result<LauncherUpdateSnapshot, UpdateActionError> {
+    pub fn cancel_install(
+        &self,
+        transaction_id: &str,
+        reason: &str,
+    ) -> Result<LauncherUpdateSnapshot, UpdateActionError> {
         Self::validate_transaction_arg(transaction_id)?;
-        let cancel_message = if reason.trim().is_empty() { "更新已取消" } else { reason };
+        let cancel_message = if reason.trim().is_empty() {
+            "更新已取消"
+        } else {
+            reason
+        };
         let changed = {
             let mut st = self.lock_state();
             if let Some(active) = st.active_install.as_ref() {
                 if active.view.transaction_id != transaction_id {
-                    return Err(UpdateActionError::conflict("transaction_stale", "提供的更新事务编号已过期，请刷新后重试"));
+                    return Err(UpdateActionError::conflict(
+                        "transaction_stale",
+                        "提供的更新事务编号已过期，请刷新后重试",
+                    ));
                 }
             } else if st.result.as_ref().is_some_and(|result| {
-                result.transaction_id == transaction_id && result.outcome == InstallOutcome::Cancelled
+                result.transaction_id == transaction_id
+                    && result.outcome == InstallOutcome::Cancelled
             }) {
                 return Ok(self.build_snapshot(&st));
             } else {
-                return Err(UpdateActionError::conflict("transaction_stale", "该更新事务不存在或已经结束"));
+                return Err(UpdateActionError::conflict(
+                    "transaction_stale",
+                    "该更新事务不存在或已经结束",
+                ));
             }
-            let persisted = match super::recovery::persist_precommit_abort_if_present(&self.config_path, transaction_id, cancel_message) {
+            let persisted = match super::recovery::persist_precommit_abort_if_present(
+                &self.config_path,
+                transaction_id,
+                cancel_message,
+            ) {
                 Ok(result) => result.map(result_view_from_persisted),
-                Err(error) => return Err(UpdateActionError::conflict("cancel_not_persisted", format!("无法确认取消发生在提交前，未写入取消结果：{error}"))),
+                Err(error) => {
+                    return Err(UpdateActionError::conflict(
+                        "cancel_not_persisted",
+                        format!("无法确认取消发生在提交前，未写入取消结果：{error}"),
+                    ));
+                }
             };
             let active = st.active_install.take().expect("checked active install");
-            if let Some(handle) = active.handle.as_ref() { handle.abort(); }
+            if let Some(handle) = active.handle.as_ref() {
+                handle.abort();
+            }
             st.result = Some(persisted.unwrap_or(UpdateResultView {
                 transaction_id: active.view.transaction_id,
                 version: active.view.version,
@@ -1379,13 +1700,17 @@ impl UpdateService {
             }));
             true
         };
-        if changed { self.send_changed(); }
+        if changed {
+            self.send_changed();
+        }
         Ok(self.snapshot())
     }
 }
 
 fn append_service_warning(current: &mut Option<String>, addition: String) {
-    if addition.trim().is_empty() { return; }
+    if addition.trim().is_empty() {
+        return;
+    }
     match current {
         Some(existing) if !existing.trim().is_empty() => {
             existing.push('；');

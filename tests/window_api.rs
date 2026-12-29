@@ -23,11 +23,12 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 fn basic_config() -> Config {
-    let mut cfg = Config::default();
-    cfg.auto_start = false;
-    cfg.open_window_on_launch = false;
-    cfg.log_buffer_size = 200;
-    cfg
+    Config {
+        auto_start: false,
+        open_window_on_launch: false,
+        log_buffer_size: 200,
+        ..Default::default()
+    }
 }
 
 async fn spawn_api(config_path: PathBuf, cfg: Config) -> (u16, Arc<Inner>) {
@@ -50,9 +51,8 @@ async fn http(
 ) -> (u16, String) {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     let payload = body.unwrap_or("");
-    let mut request = format!(
-        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n"
-    );
+    let mut request =
+        format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n");
     if body.is_some() {
         request.push_str("content-type: application/json\r\n");
         request.push_str(&format!("content-length: {}\r\n", payload.len()));
@@ -85,12 +85,7 @@ fn json_body(raw: &str) -> Value {
     serde_json::from_str(raw).unwrap_or_else(|error| panic!("invalid JSON {raw:?}: {error}"))
 }
 
-async fn post_json(
-    port: u16,
-    path: &str,
-    token: Option<&str>,
-    payload: &Value,
-) -> (u16, Value) {
+async fn post_json(port: u16, path: &str, token: Option<&str>, payload: &Value) -> (u16, Value) {
     let body = payload.to_string();
     let (status, raw) = match token {
         Some(token) => {
@@ -211,13 +206,8 @@ async fn window_control_endpoints_require_host_token_and_validate_fields() {
         json!(["not", "an", "object"]),
     ];
     for payload in &invalid_close {
-        let (status, body) = post_json(
-            port,
-            "/api/window/close-response",
-            Some(&token),
-            payload,
-        )
-        .await;
+        let (status, body) =
+            post_json(port, "/api/window/close-response", Some(&token), payload).await;
         assert_eq!(status, 422, "invalid close-response {payload}: {body}");
         assert!(!error_message(&body).is_empty());
     }
@@ -233,13 +223,8 @@ async fn window_control_endpoints_require_host_token_and_validate_fields() {
         json!("not an object"),
     ];
     for payload in &invalid_exit {
-        let (status, body) = post_json(
-            port,
-            "/api/window/exit-response",
-            Some(&token),
-            payload,
-        )
-        .await;
+        let (status, body) =
+            post_json(port, "/api/window/exit-response", Some(&token), payload).await;
         assert_eq!(status, 422, "invalid exit-response {payload}: {body}");
         assert!(!error_message(&body).is_empty());
     }
@@ -255,9 +240,16 @@ async fn window_control_endpoints_require_host_token_and_validate_fields() {
     assert_eq!(status, 422, "malformed JSON: {raw}");
     assert!(!error_message(&json_body(&raw)).is_empty());
 
-    assert_eq!(inner.window_state(), before, "invalid requests must have no side effects");
+    assert_eq!(
+        inner.window_state(),
+        before,
+        "invalid requests must have no side effects"
+    );
     assert_eq!(inner.lifecycle.phase(), LifecyclePhase::Normal);
-    assert!(!config_path.exists(), "invalid requests must not write config");
+    assert!(
+        !config_path.exists(),
+        "invalid requests must not write config"
+    );
 }
 
 #[tokio::test]
@@ -280,7 +272,11 @@ async fn close_response_cancel_clears_prompt_without_side_effects_and_retires_id
     .await;
     assert_eq!(status, 409, "unknown prompt id: {body}");
     assert!(!error_message(&body).is_empty());
-    assert_eq!(inner.window_state(), active, "unknown prompt id must not clear the prompt");
+    assert_eq!(
+        inner.window_state(),
+        active,
+        "unknown prompt id must not clear the prompt"
+    );
 
     let (status, body) = post_json(
         port,
@@ -351,10 +347,17 @@ async fn minimize_remember_failure_keeps_prompt_and_window_until_successful_retr
     .await;
     assert_eq!(status, 500, "minimize save failure: {body}");
     assert!(error_message(&body).contains("保存退出选项失败"), "{body}");
-    assert_eq!(inner.window_state(), before, "failed save must keep prompt and visibility");
+    assert_eq!(
+        inner.window_state(),
+        before,
+        "failed save must keep prompt and visibility"
+    );
     assert_eq!(inner.lifecycle.phase(), LifecyclePhase::ClosePrompt);
     assert_eq!(inner.window_state().visibility, WindowVisibility::Visible);
-    assert_eq!(inner.current_config().close_window_action, CloseWindowAction::Ask);
+    assert_eq!(
+        inner.current_config().close_window_action,
+        CloseWindowAction::Ask
+    );
     assert!(config_path.is_dir());
     assert_no_temp_files(dir.path());
 
@@ -374,8 +377,14 @@ async fn minimize_remember_failure_keeps_prompt_and_window_until_successful_retr
     assert!(after.close_prompt.is_none());
     assert!(after.exit_guard.is_none());
     assert_eq!(after.visibility, WindowVisibility::HiddenToTray);
-    assert_eq!(after.effective_config.close_window_action, CloseWindowAction::Minimize);
-    assert_eq!(inner.current_config().close_window_action, CloseWindowAction::Minimize);
+    assert_eq!(
+        after.effective_config.close_window_action,
+        CloseWindowAction::Minimize
+    );
+    assert_eq!(
+        inner.current_config().close_window_action,
+        CloseWindowAction::Minimize
+    );
     assert_eq!(after.dsh, before.dsh);
     assert_eq!(inner.lifecycle.phase(), LifecyclePhase::Normal);
 
@@ -405,7 +414,10 @@ async fn minimize_without_remember_hides_without_saving_config() {
     let after = inner.window_state();
     assert!(after.close_prompt.is_none());
     assert_eq!(after.visibility, WindowVisibility::HiddenToTray);
-    assert_eq!(after.effective_config.close_window_action, CloseWindowAction::Ask);
+    assert_eq!(
+        after.effective_config.close_window_action,
+        CloseWindowAction::Ask
+    );
     assert_eq!(inner.lifecycle.phase(), LifecyclePhase::Normal);
     assert!(!config_path.exists(), "remember=false must not save config");
 }
@@ -429,9 +441,16 @@ async fn quit_without_operations_saves_quit_before_finalizing_and_failure_aborts
     .await;
     assert_eq!(status, 500, "quit save failure: {body}");
     assert!(error_message(&body).contains("保存退出选项失败"), "{body}");
-    assert_eq!(inner.window_state(), before, "failed quit must leave the prompt active");
+    assert_eq!(
+        inner.window_state(),
+        before,
+        "failed quit must leave the prompt active"
+    );
     assert_eq!(inner.lifecycle.phase(), LifecyclePhase::ClosePrompt);
-    assert_eq!(inner.current_config().close_window_action, CloseWindowAction::Ask);
+    assert_eq!(
+        inner.current_config().close_window_action,
+        CloseWindowAction::Ask
+    );
     assert!(config_path.is_dir());
     assert_no_temp_files(dir.path());
 
@@ -449,10 +468,16 @@ async fn quit_without_operations_saves_quit_before_finalizing_and_failure_aborts
     assert!(after.close_prompt.is_none());
     assert!(after.exit_guard.is_none());
     assert_eq!(after.visibility, WindowVisibility::Visible);
-    assert_eq!(after.effective_config.close_window_action, CloseWindowAction::Quit);
+    assert_eq!(
+        after.effective_config.close_window_action,
+        CloseWindowAction::Quit
+    );
     assert_eq!(after.dsh, before.dsh);
     assert_eq!(inner.lifecycle.phase(), LifecyclePhase::Finalizing);
-    assert_eq!(load_config(&config_path).unwrap().close_window_action, CloseWindowAction::Quit);
+    assert_eq!(
+        load_config(&config_path).unwrap().close_window_action,
+        CloseWindowAction::Quit
+    );
     assert_no_temp_files(dir.path());
 
     let (status, body) = post_json(
@@ -493,14 +518,26 @@ async fn quit_with_active_operation_guards_without_writing_until_confirmed() {
         .to_string();
     let guarded = inner.window_state();
     assert!(guarded.close_prompt.is_none());
-    let guard = guarded.exit_guard.as_ref().expect("exit guard must be pending");
+    let guard = guarded
+        .exit_guard
+        .as_ref()
+        .expect("exit guard must be pending");
     assert_eq!(guard.id, guard_id);
     assert_eq!(guard.operations.len(), 1);
     assert_eq!(guard.operations[0].id, op_id);
-    assert_eq!(guarded.effective_config.close_window_action, CloseWindowAction::Ask);
-    assert_eq!(inner.current_config().close_window_action, CloseWindowAction::Ask);
+    assert_eq!(
+        guarded.effective_config.close_window_action,
+        CloseWindowAction::Ask
+    );
+    assert_eq!(
+        inner.current_config().close_window_action,
+        CloseWindowAction::Ask
+    );
     assert_eq!(inner.lifecycle.phase(), LifecyclePhase::GuardPending);
-    assert!(!config_path.exists(), "entering the guard must not save rememberQuit");
+    assert!(
+        !config_path.exists(),
+        "entering the guard must not save rememberQuit"
+    );
 
     // Replaying the consumed prompt id while the guard is pending is a conflict.
     let (status, body) = post_json(
@@ -526,8 +563,14 @@ async fn quit_with_active_operation_guards_without_writing_until_confirmed() {
     assert_eq!(body["outcome"], "cancelled");
     assert_eq!(inner.lifecycle.phase(), LifecyclePhase::Normal);
     assert!(inner.window_state().exit_guard.is_none());
-    assert_eq!(inner.current_config().close_window_action, CloseWindowAction::Ask);
-    assert!(!config_path.exists(), "cancelling the guard must not save config");
+    assert_eq!(
+        inner.current_config().close_window_action,
+        CloseWindowAction::Ask
+    );
+    assert!(
+        !config_path.exists(),
+        "cancelling the guard must not save config"
+    );
 
     // The operation still exists: another guarded quit lists the same operation id.
     let prompt_id = open_prompt(&inner);
@@ -546,10 +589,16 @@ async fn quit_with_active_operation_guards_without_writing_until_confirmed() {
         .to_string();
     assert_ne!(guard_id2, guard_id);
     let guarded2 = inner.window_state();
-    let guard = guarded2.exit_guard.as_ref().expect("exit guard must be pending");
+    let guard = guarded2
+        .exit_guard
+        .as_ref()
+        .expect("exit guard must be pending");
     assert_eq!(guard.id, guard_id2);
     assert_eq!(guard.operations.len(), 1);
-    assert_eq!(guard.operations[0].id, op_id, "cancelling the guard must not cancel the operation");
+    assert_eq!(
+        guard.operations[0].id, op_id,
+        "cancelling the guard must not cancel the operation"
+    );
     assert!(!config_path.exists());
 
     // The old guard id can never confirm the new guard.
@@ -578,8 +627,14 @@ async fn quit_with_active_operation_guards_without_writing_until_confirmed() {
     assert!(error_message(&body).contains("保存退出选项失败"), "{body}");
     assert_eq!(inner.window_state(), before_failure);
     assert_eq!(inner.lifecycle.phase(), LifecyclePhase::GuardPending);
-    assert_eq!(inner.current_config().close_window_action, CloseWindowAction::Ask);
-    assert_eq!(inner.window_state().exit_guard.as_ref().unwrap().id, guard_id2);
+    assert_eq!(
+        inner.current_config().close_window_action,
+        CloseWindowAction::Ask
+    );
+    assert_eq!(
+        inner.window_state().exit_guard.as_ref().unwrap().id,
+        guard_id2
+    );
     assert!(matches!(
         inner.begin_operation(NewOperation::upgrade("升级启动器", "下载并校验更新")),
         Err(RegisterError::GuardPending)
@@ -600,9 +655,15 @@ async fn quit_with_active_operation_guards_without_writing_until_confirmed() {
     assert!(finalized.exit_guard.is_none());
     assert!(finalized.close_prompt.is_none());
     assert_eq!(finalized.visibility, WindowVisibility::Visible);
-    assert_eq!(finalized.effective_config.close_window_action, CloseWindowAction::Quit);
+    assert_eq!(
+        finalized.effective_config.close_window_action,
+        CloseWindowAction::Quit
+    );
     assert_eq!(inner.lifecycle.phase(), LifecyclePhase::Finalizing);
-    assert_eq!(load_config(&config_path).unwrap().close_window_action, CloseWindowAction::Quit);
+    assert_eq!(
+        load_config(&config_path).unwrap().close_window_action,
+        CloseWindowAction::Quit
+    );
     assert_no_temp_files(dir.path());
 
     // Both the consumed guard id and the older cancelled one are rejected without changes.
@@ -685,4 +746,3 @@ async fn window_show_needs_no_token_and_only_restores_existing_window() {
     assert_eq!(inner.lifecycle.phase(), LifecyclePhase::ClosePrompt);
     assert!(!config_path.exists());
 }
-

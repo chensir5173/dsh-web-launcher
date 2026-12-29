@@ -18,8 +18,6 @@
 //!
 //! 本模块只用 std + serde_json，不依赖 crate 内部模块，其他测试文件可按同一路径复用它。
 
-#![allow(dead_code)]
-
 use serde_json::Value;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -53,10 +51,10 @@ pub fn env_flag(name: &str) -> bool {
 
 /// 测试临时目录的根：`DSH_TEST_TMP_ROOT` 优先，否则系统临时目录下的 `dsh-web-launcher-tests`。
 pub fn test_tmp_root() -> PathBuf {
-    if let Some(p) = std::env::var_os("DSH_TEST_TMP_ROOT") {
-        if !p.is_empty() {
-            return PathBuf::from(p);
-        }
+    if let Some(p) = std::env::var_os("DSH_TEST_TMP_ROOT")
+        && !p.is_empty()
+    {
+        return PathBuf::from(p);
     }
     std::env::temp_dir().join("dsh-web-launcher-tests")
 }
@@ -73,9 +71,19 @@ pub fn is_allowed_test_tmp_location(path: &Path) -> bool {
 fn sanitize_label(label: &str) -> String {
     let cleaned: String = label
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
         .collect();
-    if cleaned.is_empty() { "test".to_string() } else { cleaned }
+    if cleaned.is_empty() {
+        "test".to_string()
+    } else {
+        cleaned
+    }
 }
 
 /// 隔离的测试临时目录。Drop 时递归删除；`DSH_TEST_KEEP_TMP=1` 时保留现场。
@@ -124,7 +132,8 @@ impl TestDir {
     pub fn write(&self, rel: &str, contents: &str) -> PathBuf {
         let p = self.join(rel);
         if let Some(parent) = p.parent() {
-            fs::create_dir_all(parent).unwrap_or_else(|e| panic!("创建 {} 失败: {e}", parent.display()));
+            fs::create_dir_all(parent)
+                .unwrap_or_else(|e| panic!("创建 {} 失败: {e}", parent.display()));
         }
         fs::write(&p, contents).unwrap_or_else(|e| panic!("写 {} 失败: {e}", p.display()));
         p
@@ -147,10 +156,10 @@ impl Drop for TestDir {
             eprintln!("TestDir 保留: {}", self.path.display());
             return;
         }
-        if self.path.exists() {
-            if let Err(e) = fs::remove_dir_all(&self.path) {
-                eprintln!("警告: 清理 {} 失败: {e}", self.path.display());
-            }
+        if self.path.exists()
+            && let Err(e) = fs::remove_dir_all(&self.path)
+        {
+            eprintln!("警告: 清理 {} 失败: {e}", self.path.display());
         }
     }
 }
@@ -260,12 +269,12 @@ impl LogCollector {
 
 impl Drop for LogCollector {
     fn drop(&mut self) {
-        if let Some(handle) = self.handle.take() {
-            if handle.is_finished() {
-                let _ = handle.join();
-            }
-            // 未结束就 detach：通常是子进程还没被结束；ChildGuard 的 Drop 会先 kill。
+        if let Some(handle) = self.handle.take()
+            && handle.is_finished()
+        {
+            let _ = handle.join();
         }
+        // 未结束就 detach：通常是子进程还没被结束；ChildGuard 的 Drop 会先 kill。
     }
 }
 
@@ -290,9 +299,9 @@ impl ChildGuard {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut child = command.spawn().unwrap_or_else(|e| {
-            panic!("无法启动子进程 {label}（{program} {args:?}）: {e}")
-        });
+        let mut child = command
+            .spawn()
+            .unwrap_or_else(|e| panic!("无法启动子进程 {label}（{program} {args:?}）: {e}"));
         let pid = child.id();
         let stdout = LogCollector::spawn(child.stdout.take().expect("stdout 已设 piped"));
         let stderr = LogCollector::spawn(child.stderr.take().expect("stderr 已设 piped"));
@@ -426,15 +435,18 @@ pub fn pid_alive(pid: u32) -> bool {
     // 直接查询内核进程对象：WAIT_TIMEOUT(258) 表示仍存活，WAIT_OBJECT_0 表示已退出。
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{
-        OpenProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION,
-        PROCESS_SYNCHRONIZE,
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WaitForSingleObject,
     };
     if pid == 0 {
         return false;
     }
     // SAFETY: 只查询进程存活，成功取得的句柄在所有路径关闭。
     unsafe {
-        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, pid);
+        let handle = OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+            0,
+            pid,
+        );
         if handle.is_null() {
             return false;
         }
@@ -587,14 +599,20 @@ pub fn wait_for_http_ok(url: &str, timeout: Duration) -> Option<HttpReply> {
 
 /// `tests/fake-dsh/fake-dsh.mjs` 的绝对路径。
 pub fn fake_dsh_script() -> PathBuf {
-    repo_root().join("tests").join("fake-dsh").join("fake-dsh.mjs")
+    repo_root()
+        .join("tests")
+        .join("fake-dsh")
+        .join("fake-dsh.mjs")
 }
 
 /// 平台可直接当 `dshPath` 用的 fake-dsh 入口：Unix 是 chmod +x 的 .mjs（shebang），Windows 是 .cmd。
 pub fn fake_dsh_entry() -> PathBuf {
     #[cfg(windows)]
     {
-        repo_root().join("tests").join("fake-dsh").join("fake-dsh.cmd")
+        repo_root()
+            .join("tests")
+            .join("fake-dsh")
+            .join("fake-dsh.cmd")
     }
     #[cfg(not(windows))]
     {

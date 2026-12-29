@@ -11,22 +11,23 @@ use dsh_web_launcher::api;
 use dsh_web_launcher::config::{self, CloseWindowAction, Config};
 use dsh_web_launcher::http_client::{self, HttpResponse};
 use dsh_web_launcher::process::{Inner, RunState, Status};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::sync::Arc;
 use std::time::Duration;
-use support::{free_port, pid_alive, wait_until, TestDir};
+use support::{TestDir, free_port, pid_alive, wait_until};
 
 const WAIT: Duration = Duration::from_secs(15);
 
 fn basic_config() -> Config {
-    let mut cfg = Config::default();
-    cfg.auto_start = false;
-    cfg.open_window_on_launch = false;
-    cfg.log_buffer_size = 200;
-    cfg
+    Config {
+        auto_start: false,
+        open_window_on_launch: false,
+        log_buffer_size: 200,
+        ..Default::default()
+    }
 }
 
 fn fake_dsh_config() -> Config {
@@ -215,10 +216,7 @@ impl Drop for PidGuard {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn api_config_defaults_from_legacy_file_and_roundtrips() {
     let dir = TestDir::new("config-contract-api-roundtrip");
-    let config_path = dir.write(
-        "config.json",
-        r#"{"profile":"web","logBufferSize":200}"#,
-    );
+    let config_path = dir.write("config.json", r#"{"profile":"web","logBufferSize":200}"#);
     let initial = config::load_config(&config_path).expect("旧配置必须可以读取");
     assert_eq!(initial.close_window_action, CloseWindowAction::Ask);
     assert!(!initial.keep_dsh_on_exit);
@@ -256,7 +254,11 @@ async fn api_config_defaults_from_legacy_file_and_roundtrips() {
         let mut next = inner.current_config();
         next.keep_dsh_on_exit = keep;
         let resp = put_config(port, &next).await;
-        assert_eq!(resp.status, 200, "PUT keepDshOnExit={keep} 返回 {}", resp.body);
+        assert_eq!(
+            resp.status, 200,
+            "PUT keepDshOnExit={keep} 返回 {}",
+            resp.body
+        );
         let returned: Value = serde_json::from_str(&resp.body).expect("PUT 响应 JSON");
         assert_eq!(returned["keepDshOnExit"], keep);
 
@@ -287,7 +289,10 @@ async fn api_config_defaults_from_legacy_file_and_roundtrips() {
 
         let got = get_json(port, "/api/config").await;
         assert_eq!(got["autoCheckLauncherUpdates"], check);
-        assert_eq!(got["closeWindowAction"], "ask", "改自动检查不应重置关窗策略");
+        assert_eq!(
+            got["closeWindowAction"], "ask",
+            "改自动检查不应重置关窗策略"
+        );
         assert_eq!(got["keepDshOnExit"], false, "改自动检查不应改退出保留设置");
         assert_eq!(inner.current_config().auto_check_launcher_updates, check);
         assert_eq!(disk_json(&config_path)["autoCheckLauncherUpdates"], check);
@@ -349,8 +354,16 @@ async fn api_config_rejects_invalid_values_without_side_effects() {
             "4xx 响应应含 error 字段：{}",
             resp.body
         );
-        assert_eq!(get_json(port, "/api/config").await, before_get, "GET 不应改变");
-        assert_eq!(fs::read(&config_path).expect("读盘"), before_disk, "磁盘字节不应改变");
+        assert_eq!(
+            get_json(port, "/api/config").await,
+            before_get,
+            "GET 不应改变"
+        );
+        assert_eq!(
+            fs::read(&config_path).expect("读盘"),
+            before_disk,
+            "磁盘字节不应改变"
+        );
         assert_eq!(inner.current_config(), baseline, "内存有效配置不应改变");
     }
 
@@ -378,8 +391,16 @@ async fn api_config_rejects_invalid_values_without_side_effects() {
             "4xx 响应应含 error 字段：{}",
             resp.body
         );
-        assert_eq!(get_json(port, "/api/config").await, before_get, "GET 不应改变");
-        assert_eq!(fs::read(&config_path).expect("读盘"), before_disk, "磁盘字节不应改变");
+        assert_eq!(
+            get_json(port, "/api/config").await,
+            before_get,
+            "GET 不应改变"
+        );
+        assert_eq!(
+            fs::read(&config_path).expect("读盘"),
+            before_disk,
+            "磁盘字节不应改变"
+        );
         assert_eq!(inner.current_config(), baseline, "内存有效配置不应改变");
     }
 
@@ -389,7 +410,11 @@ async fn api_config_rejects_invalid_values_without_side_effects() {
         c
     };
     let resp = put_value(port, &serde_json::to_value(&baseline_auto_off).unwrap()).await;
-    assert_eq!(resp.status, 200, "PUT autoCheckLauncherUpdates=false 返回 {}", resp.body);
+    assert_eq!(
+        resp.status, 200,
+        "PUT autoCheckLauncherUpdates=false 返回 {}",
+        resp.body
+    );
     let before_get = get_json(port, "/api/config").await;
     assert_eq!(before_get["autoCheckLauncherUpdates"], false);
     assert_eq!(before_get["closeWindowAction"], "quit");
@@ -420,8 +445,16 @@ async fn api_config_rejects_invalid_values_without_side_effects() {
             "4xx 响应应含 error 字段：{}",
             resp.body
         );
-        assert_eq!(get_json(port, "/api/config").await, before_get, "GET 不应改变");
-        assert_eq!(fs::read(&config_path).expect("读盘"), before_disk, "磁盘字节不应改变");
+        assert_eq!(
+            get_json(port, "/api/config").await,
+            before_get,
+            "GET 不应改变"
+        );
+        assert_eq!(
+            fs::read(&config_path).expect("读盘"),
+            before_disk,
+            "磁盘字节不应改变"
+        );
         assert_eq!(inner.current_config(), baseline, "内存有效配置不应改变");
     }
 }
@@ -480,7 +513,10 @@ async fn valid_config_changes_do_not_restart_running_dsh() {
             "生效字段的保存提示不应要求重启 dsh：{notice}"
         );
         assert_running_same(port, pid, &url, "CLI 修改 closeWindowAction 后").await;
-        assert_eq!(get_json(port, "/api/config").await["closeWindowAction"], action);
+        assert_eq!(
+            get_json(port, "/api/config").await["closeWindowAction"],
+            action
+        );
         assert_eq!(disk_json(&config_path)["closeWindowAction"], action);
     }
 
@@ -555,7 +591,10 @@ async fn valid_config_changes_do_not_restart_running_dsh() {
             get_json(port, "/api/config").await["autoCheckLauncherUpdates"],
             check == "true"
         );
-        assert_eq!(disk_json(&config_path)["autoCheckLauncherUpdates"], check == "true");
+        assert_eq!(
+            disk_json(&config_path)["autoCheckLauncherUpdates"],
+            check == "true"
+        );
         assert_eq!(disk_json(&config_path)["closeWindowAction"], "ask");
         assert_eq!(disk_json(&config_path)["keepDshOnExit"], false);
     }
@@ -578,10 +617,7 @@ async fn valid_config_changes_do_not_restart_running_dsh() {
 #[test]
 fn cli_config_get_defaults_and_offline_set_roundtrip() {
     let dir = TestDir::new("config-contract-cli-roundtrip");
-    let config_path = dir.write(
-        "config.json",
-        r#"{"profile":"web","logBufferSize":200}"#,
-    );
+    let config_path = dir.write("config.json", r#"{"profile":"web","logBufferSize":200}"#);
 
     let out = run_cli(&["config", "get", "closeWindowAction"], &config_path);
     assert_success(&out, "CLI get closeWindowAction 缺省值");
@@ -665,7 +701,10 @@ fn cli_config_get_defaults_and_offline_set_roundtrip() {
             &config_path,
         );
         assert_success(&out, "离线 CLI 设置合法 autoCheckLauncherUpdates");
-        assert_eq!(disk_json(&config_path)["autoCheckLauncherUpdates"], check == "true");
+        assert_eq!(
+            disk_json(&config_path)["autoCheckLauncherUpdates"],
+            check == "true"
+        );
         assert_eq!(
             config::load_config(&config_path)
                 .expect("重新读取")
@@ -741,8 +780,11 @@ async fn cli_config_set_rejects_invalid_values_online_and_offline() {
                 baseline_get,
                 "{mode} CLI 拒绝 {key}={value:?} 后 GET 不应改变"
             );
-            assert_eq!(inner.current_config(), baseline, "{mode} CLI 拒绝后内存不应改变");
+            assert_eq!(
+                inner.current_config(),
+                baseline,
+                "{mode} CLI 拒绝后内存不应改变"
+            );
         }
     }
-
 }

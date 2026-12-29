@@ -18,7 +18,9 @@ use tao::event::{Event, WindowEvent};
 use tao::event_loop::{
     ControlFlow, EventLoop, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget,
 };
-use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS, WindowBuilderExtMacOS, WindowExtMacOS};
+use tao::platform::macos::{
+    ActivationPolicy, EventLoopExtMacOS, WindowBuilderExtMacOS, WindowExtMacOS,
+};
 use tao::platform::run_return::EventLoopExtRunReturn;
 use tao::window::{Window, WindowBuilder, WindowId};
 use tokio::runtime::Handle;
@@ -44,8 +46,16 @@ pub enum TrayAction {
 
 /// 托盘菜单的稳定顺序与文案；macOS 点击状态项时按此顺序弹出。
 const TRAY_MENU_ITEMS: [(&str, &str, TrayAction); 3] = [
-    ("dsh-launcher-tray-show", "显示启动器", TrayAction::ShowLauncher),
-    ("dsh-launcher-tray-open-web-ui", "打开 Web UI", TrayAction::OpenWebUi),
+    (
+        "dsh-launcher-tray-show",
+        "显示启动器",
+        TrayAction::ShowLauncher,
+    ),
+    (
+        "dsh-launcher-tray-open-web-ui",
+        "打开 Web UI",
+        TrayAction::OpenWebUi,
+    ),
     ("dsh-launcher-tray-quit", "退出", TrayAction::Quit),
 ];
 
@@ -325,7 +335,12 @@ fn plan_after_exit_admission(
     admission: ExitAdmission,
     blocked_no_ui: bool,
 ) -> NativeTerminationPlan {
-    if pending_reply && matches!(previous_phase, LifecyclePhase::Normal | LifecyclePhase::ClosePrompt) {
+    if pending_reply
+        && matches!(
+            previous_phase,
+            LifecyclePhase::Normal | LifecyclePhase::ClosePrompt
+        )
+    {
         // 守卫取消后，旧请求必须先得到 NO，绝不能与新的退出尝试共用一次回复。
         return NativeTerminationPlan::RetryAfterCancellingPrevious;
     }
@@ -333,9 +348,7 @@ fn plan_after_exit_admission(
         ExitAdmission::GuardPending { .. } if blocked_no_ui => NativeTerminationPlan::ReplyCancel,
         ExitAdmission::Finalizing
         | ExitAdmission::GuardPending { .. }
-        | ExitAdmission::UpdateRestart { .. } => {
-            NativeTerminationPlan::WaitLater
-        }
+        | ExitAdmission::UpdateRestart { .. } => NativeTerminationPlan::WaitLater,
     }
 }
 
@@ -415,7 +428,10 @@ fn apply_application_terminate() -> usize {
     execute_termination_plan(&bridge, plan)
 }
 
-fn execute_termination_plan(bridge: &Arc<AppTerminationBridge>, plan: NativeTerminationPlan) -> usize {
+fn execute_termination_plan(
+    bridge: &Arc<AppTerminationBridge>,
+    plan: NativeTerminationPlan,
+) -> usize {
     match plan {
         NativeTerminationPlan::ReplyNow => terminate_reply_code(true),
         NativeTerminationPlan::ReplyCancel => terminate_reply_code(false),
@@ -434,7 +450,9 @@ fn execute_termination_plan(bridge: &Arc<AppTerminationBridge>, plan: NativeTerm
         NativeTerminationPlan::AdmitFresh => {
             let phase = bridge.inner.lifecycle.phase();
             let pending = bridge.pending_reply();
-            let admission = bridge.inner.try_admit_exit(crate::lifecycle::ExitSource::Shortcut);
+            let admission = bridge
+                .inner
+                .try_admit_exit(crate::lifecycle::ExitSource::Shortcut);
             let blocked_reason = guard_blocked_reason(&bridge.inner);
             let next_plan =
                 plan_after_exit_admission(phase, pending, admission, blocked_reason.is_some());
@@ -573,7 +591,9 @@ fn spawn_exit_finalization_monitor(bridge: Arc<AppTerminationBridge>) {
                         && !bridge.driver_running.load(Ordering::SeqCst)
                         && !bridge.cancel_requested.swap(true, Ordering::SeqCst)
                     {
-                        let _ = bridge.proxy.send_event(WindowCommand::CancelPendingTermination);
+                        let _ = bridge
+                            .proxy
+                            .send_event(WindowCommand::CancelPendingTermination);
                     }
                 }
                 _ => {}
@@ -594,11 +614,7 @@ pub fn open_window(url: &str, title: &str) -> Result<(), String> {
 }
 
 /// 从任意线程请求打开启动器主窗口。宿主凭据只随该窗口交给初始化脚本。
-pub fn open_main_window(
-    url: &str,
-    title: &str,
-    host_token: &HostToken,
-) -> Result<(), String> {
+pub fn open_main_window(url: &str, title: &str, host_token: &HostToken) -> Result<(), String> {
     send_window_command(WindowCommand::Open {
         url: url.to_string(),
         title: title.to_string(),
@@ -664,7 +680,11 @@ impl WindowState {
                 objc_msg_void_arg(app, selector("unhide:"), ptr::null_mut());
             }
             objc_msg_void_arg(ns_window, selector("deminiaturize:"), ptr::null_mut());
-            objc_msg_void_arg(ns_window, selector("makeKeyAndOrderFront:"), ptr::null_mut());
+            objc_msg_void_arg(
+                ns_window,
+                selector("makeKeyAndOrderFront:"),
+                ptr::null_mut(),
+            );
             if !app.is_null() {
                 objc_msg_void_bool(app, selector("activateIgnoringOtherApps:"), true);
             }
@@ -834,7 +854,10 @@ impl Drop for TrayState {
 fn open_web_ui_from_tray(inner: &Arc<Inner>) {
     let st = inner.status();
     let Some(url) = st.url.clone() else {
-        host_log(inner, "从托盘打开 Web UI 失败：dsh 尚未运行或尚未输出 URL。");
+        host_log(
+            inner,
+            "从托盘打开 Web UI 失败：dsh 尚未运行或尚未输出 URL。",
+        );
         return;
     };
     if crate::webview::is_low_integrity() {
@@ -857,10 +880,8 @@ fn open_web_ui_from_tray(inner: &Arc<Inner>) {
             let mode = st.config.window_mode.clone();
             let inner = Arc::clone(inner);
             tokio::spawn(async move {
-                let result = tokio::task::spawn_blocking(move || {
-                    crate::open::open_url(&url, &mode)
-                })
-                .await;
+                let result =
+                    tokio::task::spawn_blocking(move || crate::open::open_url(&url, &mode)).await;
                 match result {
                     Ok(result) if result.ok => {}
                     Ok(result) => {
@@ -956,12 +977,17 @@ fn run_inner(
                 cancel_requested: AtomicBool::new(false),
                 shutdown: AtomicBool::new(false),
             });
-            *termination_bridge_slot().lock().unwrap_or_else(|e| e.into_inner()) =
-                Some(Arc::clone(&bridge));
+            *termination_bridge_slot()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&bridge));
             if !install_application_terminate_hook() {
-                *termination_bridge_slot().lock().unwrap_or_else(|e| e.into_inner()) = None;
+                *termination_bridge_slot()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = None;
                 *proxy_slot().lock().unwrap_or_else(|e| e.into_inner()) = None;
-                return Err("安装 macOS 终止请求钩子失败（NSApplication.delegate 不可用）".to_string());
+                return Err(
+                    "安装 macOS 终止请求钩子失败（NSApplication.delegate 不可用）".to_string(),
+                );
             }
             spawn_exit_finalization_monitor(Arc::clone(&bridge));
             Some(bridge)
@@ -993,7 +1019,9 @@ fn run_inner(
                 *proxy_slot().lock().unwrap_or_else(|e| e.into_inner()) = None;
                 if let Some(bridge) = termination_bridge.as_ref() {
                     bridge.shutdown.store(true, Ordering::SeqCst);
-                    *termination_bridge_slot().lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    *termination_bridge_slot()
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()) = None;
                 }
                 return Err(e);
             }
@@ -1332,7 +1360,9 @@ fn run_inner(
         if let Some(bridge) = current_termination_bridge() {
             bridge.shutdown.store(true, Ordering::SeqCst);
         }
-        *termination_bridge_slot().lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *termination_bridge_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
     }
     drop(menu);
     Ok(exit_reason_view.get())
@@ -1392,13 +1422,7 @@ fn finish_exit_finalization(
             restore_after_failed_exit(windows, host_inner, bridge, &error, &warnings);
         }
         None => {
-            restore_after_failed_exit(
-                windows,
-                host_inner,
-                bridge,
-                "退出收尾没有返回结果",
-                &[],
-            );
+            restore_after_failed_exit(windows, host_inner, bridge, "退出收尾没有返回结果", &[]);
         }
     }
     if let Some(bridge) = bridge {
@@ -1415,7 +1439,10 @@ fn finish_update_restart(
     report: Option<UpdateRestartReport>,
 ) {
     match report {
-        Some(UpdateRestartReport { transaction_id, outcome: Ok(_) }) => {
+        Some(UpdateRestartReport {
+            transaction_id,
+            outcome: Ok(_),
+        }) => {
             for window in windows {
                 window.hide_to_tray();
             }
@@ -1438,7 +1465,10 @@ fn finish_update_restart(
                 }
             }
         }
-        Some(UpdateRestartReport { transaction_id, outcome: Err(error) }) => {
+        Some(UpdateRestartReport {
+            transaction_id,
+            outcome: Err(error),
+        }) => {
             let message = format!("专用 UpdateRestart 失败（{}）：{}", transaction_id, error);
             restore_after_failed_exit(windows, host_inner, bridge, &message, &[]);
         }
@@ -1460,7 +1490,10 @@ fn finish_update_restart(
 fn exit_completion_summary(completion: &ExitCompletion) -> String {
     match completion {
         ExitCompletion::Retained { record_path, .. } => {
-            format!("keepDshOnExit=true，已保留 dsh 并保存运行记录 {}", record_path.display())
+            format!(
+                "keepDshOnExit=true，已保留 dsh 并保存运行记录 {}",
+                record_path.display()
+            )
         }
         ExitCompletion::Stopped { pid, state } => match pid {
             Some(pid) => format!("已停止 dsh（PID {}），dsh 状态 {}", pid, state.as_str()),
@@ -1622,21 +1655,51 @@ mod tests {
     fn application_terminate_plan_never_duplicates_or_bypasses_pending_request() {
         use NativeTerminationPlan::*;
         // 无 pending 时才允许进入协调器；已退出则幂等允许 AppKit 完成终止。
-        assert_eq!(plan_application_terminate(LifecyclePhase::Normal, false), AdmitFresh);
-        assert_eq!(plan_application_terminate(LifecyclePhase::ClosePrompt, false), AdmitFresh);
-        assert_eq!(plan_application_terminate(LifecyclePhase::GuardPending, false), AdmitFresh);
-        assert_eq!(plan_application_terminate(LifecyclePhase::Finalizing, false), AdmitFresh);
-        assert_eq!(plan_application_terminate(LifecyclePhase::Exited, false), ReplyNow);
+        assert_eq!(
+            plan_application_terminate(LifecyclePhase::Normal, false),
+            AdmitFresh
+        );
+        assert_eq!(
+            plan_application_terminate(LifecyclePhase::ClosePrompt, false),
+            AdmitFresh
+        );
+        assert_eq!(
+            plan_application_terminate(LifecyclePhase::GuardPending, false),
+            AdmitFresh
+        );
+        assert_eq!(
+            plan_application_terminate(LifecyclePhase::Finalizing, false),
+            AdmitFresh
+        );
+        assert_eq!(
+            plan_application_terminate(LifecyclePhase::Exited, false),
+            ReplyNow
+        );
         // 已退出但唯一 YES 尚未发出的窗口里，新请求也只能等待，不能抢先 Now 造成重复回复。
-        assert_eq!(plan_application_terminate(LifecyclePhase::Exited, true), WaitLater);
+        assert_eq!(
+            plan_application_terminate(LifecyclePhase::Exited, true),
+            WaitLater
+        );
 
         // 守卫取消后尚未回复旧请求：只能先 NO 再重新准入。
-        assert_eq!(plan_application_terminate(LifecyclePhase::Normal, true), RetryAfterCancellingPrevious);
-        assert_eq!(plan_application_terminate(LifecyclePhase::ClosePrompt, true), RetryAfterCancellingPrevious);
+        assert_eq!(
+            plan_application_terminate(LifecyclePhase::Normal, true),
+            RetryAfterCancellingPrevious
+        );
+        assert_eq!(
+            plan_application_terminate(LifecyclePhase::ClosePrompt, true),
+            RetryAfterCancellingPrevious
+        );
 
         // 重复 Cmd+Q：收尾中/待确认中不绕过守卫、不登记第二次回复。
-        assert_eq!(plan_application_terminate(LifecyclePhase::GuardPending, true), WaitLater);
-        assert_eq!(plan_application_terminate(LifecyclePhase::Finalizing, true), WaitLater);
+        assert_eq!(
+            plan_application_terminate(LifecyclePhase::GuardPending, true),
+            WaitLater
+        );
+        assert_eq!(
+            plan_application_terminate(LifecyclePhase::Finalizing, true),
+            WaitLater
+        );
         assert_eq!(terminate_reply_code(true), 1);
         assert_eq!(terminate_reply_code(false), 0);
     }
@@ -1644,13 +1707,41 @@ mod tests {
     #[test]
     fn exit_admission_waits_for_finalization_or_ui_but_cancels_guard_without_ui() {
         use NativeTerminationPlan::*;
-        let guard = ExitAdmission::GuardPending { guard_id: "g-guard".to_string(), created: true };
-        assert_eq!(plan_after_exit_admission(LifecyclePhase::Normal, false, ExitAdmission::Finalizing, false), WaitLater);
-        assert_eq!(plan_after_exit_admission(LifecyclePhase::GuardPending, false, guard.clone(), false), WaitLater);
-        assert_eq!(plan_after_exit_admission(LifecyclePhase::GuardPending, false, guard.clone(), true), ReplyCancel);
+        let guard = ExitAdmission::GuardPending {
+            guard_id: "g-guard".to_string(),
+            created: true,
+        };
+        assert_eq!(
+            plan_after_exit_admission(
+                LifecyclePhase::Normal,
+                false,
+                ExitAdmission::Finalizing,
+                false
+            ),
+            WaitLater
+        );
+        assert_eq!(
+            plan_after_exit_admission(LifecyclePhase::GuardPending, false, guard.clone(), false),
+            WaitLater
+        );
+        assert_eq!(
+            plan_after_exit_admission(LifecyclePhase::GuardPending, false, guard.clone(), true),
+            ReplyCancel
+        );
         // 只有旧请求仍 pending 且上一阶段可重新准入时才走先 NO 再重试。
-        assert_eq!(plan_after_exit_admission(LifecyclePhase::Normal, true, ExitAdmission::Finalizing, false), RetryAfterCancellingPrevious);
-        assert_eq!(plan_after_exit_admission(LifecyclePhase::GuardPending, true, guard, true), ReplyCancel);
+        assert_eq!(
+            plan_after_exit_admission(
+                LifecyclePhase::Normal,
+                true,
+                ExitAdmission::Finalizing,
+                false
+            ),
+            RetryAfterCancellingPrevious
+        );
+        assert_eq!(
+            plan_after_exit_admission(LifecyclePhase::GuardPending, true, guard, true),
+            ReplyCancel
+        );
     }
 
     #[test]
@@ -1670,24 +1761,42 @@ mod tests {
                 );
             }
         }
-        assert!(tray_should_be_present(WindowVisibility::HiddenToTray, Normal));
+        assert!(tray_should_be_present(
+            WindowVisibility::HiddenToTray,
+            Normal
+        ));
         assert!(!tray_should_be_present(WindowVisibility::Visible, Normal));
-        assert!(!tray_should_be_present(WindowVisibility::HiddenToTray, GuardPending));
+        assert!(!tray_should_be_present(
+            WindowVisibility::HiddenToTray,
+            GuardPending
+        ));
     }
 
     #[test]
     fn tray_menu_has_exact_three_labels_in_order_and_unique_ids() {
         let labels: Vec<_> = TRAY_MENU_ITEMS.iter().map(|(_, label, _)| *label).collect();
         assert_eq!(labels, ["显示启动器", "打开 Web UI", "退出"]);
-        let actions: Vec<_> = TRAY_MENU_ITEMS.iter().map(|(_, _, action)| *action).collect();
+        let actions: Vec<_> = TRAY_MENU_ITEMS
+            .iter()
+            .map(|(_, _, action)| *action)
+            .collect();
         assert_eq!(
             actions,
-            [TrayAction::ShowLauncher, TrayAction::OpenWebUi, TrayAction::Quit]
+            [
+                TrayAction::ShowLauncher,
+                TrayAction::OpenWebUi,
+                TrayAction::Quit
+            ]
         );
         for (index, (id, _, action)) in TRAY_MENU_ITEMS.iter().enumerate() {
             assert!(!id.is_empty());
             assert_eq!(tray_action_for_menu_id(id), Some(*action));
-            assert!(TRAY_MENU_ITEMS.iter().skip(index + 1).all(|(other, _, _)| other != id));
+            assert!(
+                TRAY_MENU_ITEMS
+                    .iter()
+                    .skip(index + 1)
+                    .all(|(other, _, _)| other != id)
+            );
         }
         assert_eq!(tray_action_for_menu_id("not-a-tray-menu-id"), None);
     }

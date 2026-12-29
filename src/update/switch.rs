@@ -32,7 +32,7 @@ use crate::update::delivery::{self, InstallExpectation};
 use crate::update::layout;
 use crate::update::transaction as tx;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File};
+use std::fs::{self};
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -277,7 +277,12 @@ impl SwitchError {
 
 impl std::fmt::Display for SwitchError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "{}（阶段 {}）", self.message, self.stage.as_str())?;
+        write!(
+            formatter,
+            "{}（阶段 {}）",
+            self.message,
+            self.stage.as_str()
+        )?;
         if self.rollback_failed {
             write!(formatter, "；回滚失败")?;
         }
@@ -418,26 +423,23 @@ fn prepare(
         other => return Err(format!("不支持的更新平台标识：{other}")),
     };
     if state.launch_context.current_version == state.version {
-        return Err(format!(
-            "新旧版本相同（{}），拒绝切换",
-            state.version
-        ));
+        return Err(format!("新旧版本相同（{}），拒绝切换", state.version));
     }
-    let old_expectation = InstallExpectation::for_platform(
-        &platform,
-        &state.launch_context.current_version,
-    )
-    .map_err(|err| format!("旧版安装期望无效：{err}"))?;
+    let old_expectation =
+        InstallExpectation::for_platform(&platform, &state.launch_context.current_version)
+            .map_err(|err| format!("旧版安装期望无效：{err}"))?;
     old_expectation.validate()?;
-    let new_expectation =
-        InstallExpectation::for_platform(&platform, &state.version)
-            .map_err(|err| format!("新版安装期望无效：{err}"))?;
+    let new_expectation = InstallExpectation::for_platform(&platform, &state.version)
+        .map_err(|err| format!("新版安装期望无效：{err}"))?;
     new_expectation.validate()?;
 
     let install_root = absolute_path(Path::new(&state.install_root))?;
     let unpacked_dir = tx::unpacked_dir(&tx_dir);
     let backup_dir = tx::backup_dir(&tx_dir);
-    match fs.kind(&backup_dir).map_err(|err| format!("读取事务备份区失败：{err}"))? {
+    match fs
+        .kind(&backup_dir)
+        .map_err(|err| format!("读取事务备份区失败：{err}"))?
+    {
         SwitchEntryKind::Directory => {}
         _ => return Err(format!("事务备份区 {} 不是目录", backup_dir.display())),
     }
@@ -464,9 +466,7 @@ fn prepare(
         return Err(format!(
             "旧版安装根 {} 不是可识别的受管安装：{}",
             install_root.display(),
-            old_classification
-                .reason()
-                .unwrap_or("未知原因")
+            old_classification.reason().unwrap_or("未知原因")
         ));
     }
 
@@ -482,8 +482,7 @@ fn prepare(
                     ));
                 }
             }
-            let new_classification =
-                delivery::classify_install_root(&new_root, &new_expectation);
+            let new_classification = delivery::classify_install_root(&new_root, &new_expectation);
             if !new_classification.is_managed() {
                 return Err(format!(
                     "新版应用包 {} 未通过受管校验：{}",
@@ -491,7 +490,8 @@ fn prepare(
                     new_classification.reason().unwrap_or("未知原因")
                 ));
             }
-            let existing = fs.read_dir_names(&backup_dir)
+            let existing = fs
+                .read_dir_names(&backup_dir)
                 .map_err(|err| format!("读取事务备份区条目失败：{err}"))?;
             if !existing.is_empty() {
                 return Err(format!(
@@ -587,10 +587,7 @@ fn prepare_shared_items(
                 ));
             }
             None => {
-                return Err(format!(
-                    "新版来源 {} 不存在，拒绝切换",
-                    source.display()
-                ));
+                return Err(format!("新版来源 {} 不存在，拒绝切换", source.display()));
             }
         }
         match kind_optional(fs, &backup)? {
@@ -637,10 +634,7 @@ fn validate_transaction_dir(
     transaction_dir: &Path,
 ) -> Result<(PathBuf, String), String> {
     if !transaction_dir.is_dir() {
-        return Err(format!(
-            "事务目录不存在：{}",
-            transaction_dir.display()
-        ));
+        return Err(format!("事务目录不存在：{}", transaction_dir.display()));
     }
     let tx_root = absolute_path(&tx::transactions_root(config_path))?;
     let dir = absolute_path(transaction_dir)?;
@@ -670,9 +664,12 @@ pub(crate) fn resolve_managed_target(
     } else {
         lexical_normalize(&install_root.join(raw))
     };
-    let rel_path = candidate
-        .strip_prefix(install_root)
-        .map_err(|_| format!("受管目标 {target_text} 越出安装根 {}", install_root.display()))?;
+    let rel_path = candidate.strip_prefix(install_root).map_err(|_| {
+        format!(
+            "受管目标 {target_text} 越出安装根 {}",
+            install_root.display()
+        )
+    })?;
     let mut parts = Vec::new();
     for component in rel_path.components() {
         match component {
@@ -775,7 +772,8 @@ fn execute(
     }
 
     // 所有受管修改已完成；最后再按目标版本核对受管安装。
-    let verified = delivery::classify_install_root(&prepared.install_root, &prepared.new_expectation);
+    let verified =
+        delivery::classify_install_root(&prepared.install_root, &prepared.new_expectation);
     if !verified.is_managed() {
         let message = format!(
             "切换后的安装根 {} 未通过目标版本受管校验：{}",
@@ -802,26 +800,23 @@ fn execute(
     ) {
         Ok(state) => {
             // 成功切换后隔离的旧根可清理；事务备份区备份必须保留。
-            if prepared.layout == SwitchLayout::BundleRoot {
-                if let Some(quarantine) = bundle_state.quarantine.clone() {
-                    if matches!(kind_optional(fs, &quarantine), Ok(Some(_))) {
-                        if let Err(err) = fs.remove_dir_all(&quarantine) {
-                            warnings.push(format!(
-                                "清理隔离旧版目录 {} 失败（备份仍保留）：{err}",
-                                quarantine.display()
-                            ));
-                        } else if let Some(parent) = quarantine.parent() {
-                            if let Err(err) = fs.sync_dir(parent) {
-                                warnings.push(format!(
-                                    "同步安装父目录 {} 失败：{err}",
-                                    parent.display()
-                                ));
-                            }
-                        }
+            if prepared.layout == SwitchLayout::BundleRoot
+                && let Some(quarantine) = bundle_state.quarantine.clone()
+            {
+                if matches!(kind_optional(fs, &quarantine), Ok(Some(_))) {
+                    if let Err(err) = fs.remove_dir_all(&quarantine) {
+                        warnings.push(format!(
+                            "清理隔离旧版目录 {} 失败（备份仍保留）：{err}",
+                            quarantine.display()
+                        ));
+                    } else if let Some(parent) = quarantine.parent()
+                        && let Err(err) = fs.sync_dir(parent)
+                    {
+                        warnings.push(format!("同步安装父目录 {} 失败：{err}", parent.display()));
                     }
-                    bundle_state.quarantine = None;
-                    bundle_state.old_moved = false;
                 }
+                bundle_state.quarantine = None;
+                bundle_state.old_moved = false;
             }
             let steps = match tx::read_switch_log(&prepared.tx_dir) {
                 Ok(steps) => steps,
@@ -890,9 +885,7 @@ fn forward_bundle(
     // 1. 完整旧版快照先复制到事务备份区 backup/（作为旧版安装根镜像），并写 Backup 日志。
     // 旧版安装根是 `DSH Web Launcher.app` 应用包，备份区里保留同名子目录，使 CR-23
     // locate_snapshot_root 在 backup/ 下找到唯一可启动应用包，且命名与标准布局一致。
-    let backup_app = prepared
-        .backup_dir
-        .join(layout::MACOS_APP_BUNDLE_DIR_ENTRY);
+    let backup_app = prepared.backup_dir.join(layout::MACOS_APP_BUNDLE_DIR_ENTRY);
     fs.create_dir(&backup_app).map_err(|err| {
         (
             SwitchFailureStage::Backup,
@@ -902,13 +895,19 @@ fn forward_bundle(
     copy_dir_contents(fs, install_root, &backup_app).map_err(|message| {
         (
             SwitchFailureStage::Backup,
-            format!("保存旧版完整快照到 {} 失败：{message}", prepared.backup_dir.display()),
+            format!(
+                "保存旧版完整快照到 {} 失败：{message}",
+                prepared.backup_dir.display()
+            ),
         )
     })?;
     if let Err(err) = fs.sync_dir(&prepared.backup_dir) {
         return Err((
             SwitchFailureStage::Backup,
-            format!("同步事务备份区 {} 失败：{err}", prepared.backup_dir.display()),
+            format!(
+                "同步事务备份区 {} 失败：{err}",
+                prepared.backup_dir.display()
+            ),
         ));
     }
     append_step(
@@ -923,8 +922,13 @@ fn forward_bundle(
     )?;
 
     // 2. 先把新版应用包复制到安装位置同父目录的临时暂存目录（为同卷 rename 做准备）。
-    let staging = unique_sibling_path(fs, parent, SWITCH_BUNDLE_STAGE_PREFIX, &prepared.transaction_id)
-        .map_err(|message| (SwitchFailureStage::Replace, message))?;
+    let staging = unique_sibling_path(
+        fs,
+        parent,
+        SWITCH_BUNDLE_STAGE_PREFIX,
+        &prepared.transaction_id,
+    )
+    .map_err(|message| (SwitchFailureStage::Replace, message))?;
     fs.create_dir(&staging).map_err(|err| {
         (
             SwitchFailureStage::Replace,
@@ -963,9 +967,8 @@ fn forward_bundle(
         "新版应用包已暂存到安装位置同父目录",
         SwitchFailureStage::Replace,
     )
-    .map_err(|failure| {
+    .inspect_err(|_failure| {
         cleanup_staging(fs, state, warnings);
-        failure
     })?;
 
     // 3. 同父目录重命名：旧根移入隔离路径，再把暂存的新根换入安装位置。
@@ -1143,10 +1146,7 @@ fn forward_shared(
             let _ = fs.remove_file(&temp);
             return Err((
                 SwitchFailureStage::Replace,
-                format!(
-                    "原子替换受管目标 {} 失败：{err}",
-                    item.target.display()
-                ),
+                format!("原子替换受管目标 {} 失败：{err}", item.target.display()),
             ));
         }
         completed.push(CompletedShared {
@@ -1174,15 +1174,14 @@ fn forward_shared(
 }
 
 fn cleanup_staging(fs: &dyn SwitchFs, state: &mut BundleState, warnings: &mut Vec<String>) {
-    if let Some(staging) = state.staging.take() {
-        if matches!(kind_optional(fs, &staging), Ok(Some(_))) {
-            if let Err(err) = fs.remove_dir_all(&staging) {
-                warnings.push(format!(
-                    "清理新版暂存目录 {} 失败：{err}",
-                    staging.display()
-                ));
-            }
-        }
+    if let Some(staging) = state.staging.take()
+        && matches!(kind_optional(fs, &staging), Ok(Some(_)))
+        && let Err(err) = fs.remove_dir_all(&staging)
+    {
+        warnings.push(format!(
+            "清理新版暂存目录 {} 失败：{err}",
+            staging.display()
+        ));
     }
 }
 
@@ -1247,9 +1246,7 @@ fn finalize_failure(
             tx::TransactionPhase::RollbackFailed,
             tx::TransactionResult {
                 outcome: tx::TransactionOutcome::RollbackFailed,
-                message: sanitize_result_message(&format!(
-                    "替换失败且回滚未完成：{detail}"
-                )),
+                message: sanitize_result_message(&format!("替换失败且回滚未完成：{detail}")),
                 at: now,
             },
         )
@@ -1340,10 +1337,7 @@ fn rollback_bundle(
                 },
             }
         }
-        state.new_installed = match kind_optional(fs, install_root) {
-            Ok(None) => false,
-            _ => true,
-        };
+        state.new_installed = !matches!(kind_optional(fs, install_root), Ok(None));
         let _ = fs.sync_dir(parent);
     }
 
@@ -1460,10 +1454,9 @@ fn rollback_shared(
     for (target, backup) in restore {
         match restore_shared_file(fs, &target, &backup, &prepared.transaction_id) {
             Ok(()) => {}
-            Err(message) => report.problems.push(format!(
-                "恢复受管目标 {} 失败：{message}",
-                target.display()
-            )),
+            Err(message) => report
+                .problems
+                .push(format!("恢复受管目标 {} 失败：{message}", target.display())),
         }
     }
 
@@ -1522,6 +1515,7 @@ fn restore_shared_file(
 // 通用辅助
 // ---------------------------------------------------------------------------
 
+#[allow(clippy::too_many_arguments)]
 fn append_step(
     prepared: &Prepared,
     _fs: &dyn SwitchFs,
@@ -1566,15 +1560,14 @@ pub(crate) fn copy_dir_contents(fs: &dyn SwitchFs, src: &Path, dst: &Path) -> Re
                 })?;
             }
             SwitchEntryKind::Directory => {
-                fs.create_dir(&child_dst).map_err(|err| {
-                    format!("创建目录 {} 失败：{err}", child_dst.display())
-                })?;
+                fs.create_dir(&child_dst)
+                    .map_err(|err| format!("创建目录 {} 失败：{err}", child_dst.display()))?;
                 copy_dir_contents(fs, &child_src, &child_dst)?;
             }
             SwitchEntryKind::Symlink => {
-                let link_target = fs.read_link(&child_src).map_err(|err| {
-                    format!("读取符号链接 {} 失败：{err}", child_src.display())
-                })?;
+                let link_target = fs
+                    .read_link(&child_src)
+                    .map_err(|err| format!("读取符号链接 {} 失败：{err}", child_src.display()))?;
                 fs.copy_symlink(&link_target, &child_dst).map_err(|err| {
                     format!(
                         "复制符号链接 {} 到 {} 失败：{err}",
@@ -1584,10 +1577,7 @@ pub(crate) fn copy_dir_contents(fs: &dyn SwitchFs, src: &Path, dst: &Path) -> Re
                 })?;
             }
             SwitchEntryKind::Other => {
-                return Err(format!(
-                    "不支持复制特殊文件类型：{}",
-                    child_src.display()
-                ));
+                return Err(format!("不支持复制特殊文件类型：{}", child_src.display()));
             }
         }
     }

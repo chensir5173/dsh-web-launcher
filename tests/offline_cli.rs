@@ -79,8 +79,8 @@ struct StartedFake {
 impl StartedFake {
     fn kill_group_and_wait(&mut self) {
         force_kill_group(self.pid);
-        let reaped = wait_for(Duration::from_secs(5), || self.child.try_wait().map(|_| ()))
-            .is_some();
+        let reaped =
+            wait_for(Duration::from_secs(5), || self.child.try_wait().map(|_| ())).is_some();
         assert!(
             reaped,
             "fake dsh {} 未在 SIGKILL 后退出；stdout={:?} stderr={:?}",
@@ -100,12 +100,13 @@ impl StartedFake {
 }
 
 fn test_config() -> Config {
-    let mut cfg = Config::default();
-    cfg.auto_start = false;
-    cfg.open_window_on_launch = false;
-    cfg.no_open = true;
-    cfg.log_buffer_size = 200;
-    cfg
+    Config {
+        auto_start: false,
+        open_window_on_launch: false,
+        no_open: true,
+        log_buffer_size: 200,
+        ..Default::default()
+    }
 }
 
 fn save_test_config(dir: &TestDir) -> PathBuf {
@@ -152,13 +153,7 @@ fn start_fake(
     let events = dir.join(&format!("fake-events-{run_id}.jsonl"));
     let child_pid_file = dir.join(&format!("fake-child-{run_id}.pid"));
     let child_log = dir.join(&format!("fake-child-{run_id}.log"));
-    let mut command = fake_dsh_command(&[
-        "--host",
-        "127.0.0.1",
-        "--port",
-        &port_text,
-        "--no-open",
-    ]);
+    let mut command = fake_dsh_command(&["--host", "127.0.0.1", "--port", &port_text, "--no-open"]);
     apply_fake_env(&mut command, &events, &log_path);
     command.env(
         "FAKE_DSH_IGNORE_SIGNALS",
@@ -187,8 +182,7 @@ fn start_fake(
                 child.stderr().text()
             )
         });
-    let url = extract_url(&line)
-        .unwrap_or_else(|| panic!("无法从 {line:?} 提取 fake dsh URL"));
+    let url = extract_url(&line).unwrap_or_else(|| panic!("无法从 {line:?} 提取 fake dsh URL"));
     wait_for(WAIT, || {
         fs::read_to_string(&log_path)
             .ok()
@@ -198,10 +192,7 @@ fn start_fake(
     .unwrap_or_else(|| panic!("fake dsh URL 未写入 {}", log_path.display()));
     let identity = retention::read_process_identity(pid)
         .unwrap_or_else(|err| panic!("读取 fake dsh {pid} 进程身份失败: {err}"));
-    assert!(
-        identity.is_complete(),
-        "fake dsh 身份应完整: {identity:?}"
-    );
+    assert!(identity.is_complete(), "fake dsh 身份应完整: {identity:?}");
     let child_pid = if with_child {
         Some(
             wait_for(WAIT, || {
@@ -241,10 +232,16 @@ fn save_record_for(fake: &StartedFake, config_path: &Path) -> RetainedRecord {
 }
 
 fn run_id_from_log_path(config_path: &Path, log_path: &Path) -> String {
-    let file = log_path.file_stem().expect("log file stem").to_string_lossy();
+    let file = log_path
+        .file_stem()
+        .expect("log file stem")
+        .to_string_lossy();
     let expected = dsh_web_launcher::runlog::log_path(config_path, &file)
         .expect("run log path should be valid");
-    assert_eq!(expected, log_path, "log path 必须对应配置目录下 runs/<runId>.log");
+    assert_eq!(
+        expected, log_path,
+        "log path 必须对应配置目录下 runs/<runId>.log"
+    );
     file.into_owned()
 }
 
@@ -365,8 +362,15 @@ fn offline_status_reports_retained_dsh_without_starting_service_or_changing_conf
     assert!(stdout.contains(&fake.url), "{text}");
     assert!(stdout.contains("2026-01-02T03:04:05Z"), "{text}");
 
-    assert!(retention::load_record(&config_path).expect("load record").is_some());
-    assert!(Path::new(&record.log_path).exists(), "status 不应清理有效记录日志");
+    assert!(
+        retention::load_record(&config_path)
+            .expect("load record")
+            .is_some()
+    );
+    assert!(
+        Path::new(&record.log_path).exists(),
+        "status 不应清理有效记录日志"
+    );
     assert!(fake.child.is_running(), "status 不应触碰保留的 dsh");
     let addr: SocketAddr = ([127, 0, 0, 1], api_port).into();
     assert!(
@@ -398,10 +402,15 @@ fn offline_stop_terminates_retained_dsh_tree_and_removes_record_and_log() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("stopped"), "{text}");
     assert!(
-        retention::load_record(&config_path).expect("load record").is_none(),
+        retention::load_record(&config_path)
+            .expect("load record")
+            .is_none(),
         "stop 成功后应删除 retained-dsh.json"
     );
-    assert!(!Path::new(&record.log_path).exists(), "stop 成功后应删除运行日志");
+    assert!(
+        !Path::new(&record.log_path).exists(),
+        "stop 成功后应删除运行日志"
+    );
     assert!(
         fake.child.wait_timeout(Duration::from_secs(2)).is_some(),
         "stop 返回成功前 dsh 根进程应已退出"
@@ -426,7 +435,9 @@ fn offline_status_cleans_dead_record_without_signalling_anyone() {
     let record = save_record_for(&fake, &config_path);
     fake.kill_group_and_wait();
     assert!(
-        retention::load_record(&config_path).expect("load record").is_some(),
+        retention::load_record(&config_path)
+            .expect("load record")
+            .is_some(),
         "fake dsh 退出后记录仍是陈旧候选"
     );
 
@@ -437,10 +448,15 @@ fn offline_status_cleans_dead_record_without_signalling_anyone() {
     assert!(stdout.contains("not running"), "{text}");
     assert!(stdout.contains("没有存活的保留 dsh"), "{text}");
     assert!(
-        retention::load_record(&config_path).expect("load record").is_none(),
+        retention::load_record(&config_path)
+            .expect("load record")
+            .is_none(),
         "死 PID 的记录应被清理"
     );
-    assert!(!Path::new(&record.log_path).exists(), "死 PID 的旧日志应被清理");
+    assert!(
+        !Path::new(&record.log_path).exists(),
+        "死 PID 的旧日志应被清理"
+    );
 }
 
 #[test]
@@ -453,25 +469,22 @@ fn offline_stop_cleans_mismatched_pid_record_without_signalling_unrelated_proces
     let sleeper_pid = sleeper.pid();
     let mut fake = start_fake(&dir, &config_path, false, false);
     // 记录用无关进程的 PID，却带着 fake dsh 的启动身份：应判为 PID 复用/不匹配。
-    let record = save_record_for_pid(
-        &config_path,
-        sleeper_pid,
-        fake.identity.clone(),
-        &fake.url,
-    );
-    assert!(
-        sleeper.is_running(),
-        "无关 sleep 进程应在 stop 前存活"
-    );
+    let record = save_record_for_pid(&config_path, sleeper_pid, fake.identity.clone(), &fake.url);
+    assert!(sleeper.is_running(), "无关 sleep 进程应在 stop 前存活");
 
     let out = run_cli(&config_path, free_port(), &["stop"]);
     let text = describe(&out);
     assert_eq!(out.status.code(), Some(0), "{text}");
     assert!(
-        retention::load_record(&config_path).expect("load record").is_none(),
+        retention::load_record(&config_path)
+            .expect("load record")
+            .is_none(),
         "不匹配记录应被清理"
     );
-    assert!(!Path::new(&record.log_path).exists(), "不匹配记录的日志应被清理");
+    assert!(
+        !Path::new(&record.log_path).exists(),
+        "不匹配记录的日志应被清理"
+    );
     assert!(
         sleeper.try_wait().is_none(),
         "不匹配的 PID 不得收到任何终止信号（sleep 仍在运行）"
@@ -496,7 +509,9 @@ fn offline_stop_keeps_record_when_retained_dsh_ignores_sigterm() {
         "fake dsh 忽略 SIGTERM，stop 返回时它仍应存活"
     );
     assert!(
-        retention::load_record(&config_path).expect("load record").is_some(),
+        retention::load_record(&config_path)
+            .expect("load record")
+            .is_some(),
         "终止失败必须保留 retained-dsh.json"
     );
     assert_eq!(
@@ -524,14 +539,19 @@ fn http_error_does_not_fall_back_to_offline_status_or_stop() {
         server.join().expect("HTTP 400 stub 线程");
         assert_eq!(out.status.code(), Some(1), "{command} 遇 HTTP 400：{text}");
         let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(stderr.contains("HTTP 400"), "{command} 应报告 HTTP 400：{text}");
+        assert!(
+            stderr.contains("HTTP 400"),
+            "{command} 应报告 HTTP 400：{text}"
+        );
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert!(
             !stdout.contains(&fake.url),
             "{command} 在 HTTP 400 时不得降级为离线输出：{text}"
         );
         assert!(
-            retention::load_record(&config_path).expect("load record").is_some(),
+            retention::load_record(&config_path)
+                .expect("load record")
+                .is_some(),
             "{command} 在 HTTP 400 时不得删除记录"
         );
         assert!(
@@ -555,7 +575,9 @@ fn offline_status_and_stop_without_record_report_not_running() {
         assert!(stdout.contains("not running"), "{command}: {text}");
         assert!(stdout.contains("没有存活的保留 dsh"), "{command}: {text}");
         assert!(
-            retention::load_record(&config_path).expect("load record").is_none(),
+            retention::load_record(&config_path)
+                .expect("load record")
+                .is_none(),
             "无记录时不应凭空写入 retained-dsh.json"
         );
     }

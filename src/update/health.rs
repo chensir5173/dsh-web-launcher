@@ -10,7 +10,7 @@
 //!   通知新实例结束受监看启动。
 
 use crate::hosttoken::HostToken;
-use crate::retention::{ProcessObserver, ProcessObserveError};
+use crate::retention::{ProcessObserveError, ProcessObserver};
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
@@ -94,7 +94,7 @@ impl fmt::Debug for HealthChallenge {
 fn hex_to_bytes(text: &str) -> Result<[u8; 16], String> {
     let bytes = text.as_bytes();
     let mut out = [0u8; 16];
-    for (i, chunk) in bytes.chunks_exact(2).enumerate() {
+    for (i, chunk) in bytes.as_chunks::<2>().0.iter().enumerate() {
         let hi = hex_nibble(chunk[0]).ok_or_else(|| "健康挑战含非十六进制字符".to_string())?;
         let lo = hex_nibble(chunk[1]).ok_or_else(|| "健康挑战含非十六进制字符".to_string())?;
         out[i] = (hi << 4) | lo;
@@ -171,7 +171,9 @@ impl SupervisedReport {
             .filter(|id| {
                 !id.is_empty()
                     && id.len() <= 128
-                    && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
             })
             .ok_or_else(|| "受监看启动报告事务编号无效".to_string())?;
         let instance_id = obj
@@ -229,7 +231,10 @@ pub fn supervised_health_fd_env() -> Option<HealthReportHandle> {
 
 /// 把受监看启动报告写入继承管道并关闭写端（不落盘、不写日志）。
 #[cfg(unix)]
-pub fn write_report_line_to_fd(report: &SupervisedReport, fd: HealthReportHandle) -> Result<(), String> {
+pub fn write_report_line_to_fd(
+    report: &SupervisedReport,
+    fd: HealthReportHandle,
+) -> Result<(), String> {
     use std::io::Write;
     use std::os::fd::FromRawFd;
     // SAFETY: FD 来自父进程显式传入并清除了 CLOEXEC 的管道写端，本进程仅持有一次。
@@ -250,7 +255,8 @@ pub fn write_report_line_to_fd(
     use std::io::Write;
     use std::os::windows::io::FromRawHandle;
     // SAFETY: 句柄值来自父进程显式传入的继承管道写端，本进程仅接管这一份所有权。
-    let mut file = unsafe { std::fs::File::from_raw_handle(handle as std::os::windows::io::RawHandle) };
+    let mut file =
+        unsafe { std::fs::File::from_raw_handle(handle as std::os::windows::io::RawHandle) };
     let line = format!("{}\n", report.to_line());
     file.write_all(line.as_bytes())
         .and_then(|_| file.flush())
@@ -344,11 +350,7 @@ async fn supervised_commit_handler(
     if !challenge_ok(&headers, &state.challenge) {
         return challenge_rejected();
     }
-    let sender = state
-        .commit
-        .lock()
-        .ok()
-        .and_then(|mut guard| guard.take());
+    let sender = state.commit.lock().ok().and_then(|mut guard| guard.take());
     match sender {
         Some(sender) => {
             let _ = sender.send(());
@@ -484,9 +486,7 @@ pub fn verify_health_document(
     let transaction_id = obj
         .get("transactionId")
         .and_then(Value::as_str)
-        .ok_or_else(|| {
-            HealthCheckError::Malformed("健康响应缺少 transactionId".to_string())
-        })?
+        .ok_or_else(|| HealthCheckError::Malformed("健康响应缺少 transactionId".to_string()))?
         .to_string();
     let instance_id = obj
         .get("instanceId")
@@ -567,7 +567,11 @@ fn exchange_with_health_endpoint(
         "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: application/json\r\n{header}: {challenge}\r\n{length}Connection: close\r\n\r\n",
         header = HEALTH_CHALLENGE_HEADER,
         challenge = challenge.as_str(),
-        length = if method == "POST" { "Content-Length: 0\r\n" } else { "" },
+        length = if method == "POST" {
+            "Content-Length: 0\r\n"
+        } else {
+            ""
+        },
     );
     stream
         .write_all(request.as_bytes())
@@ -575,8 +579,8 @@ fn exchange_with_health_endpoint(
         .map_err(|err| HealthCheckError::Transport(format!("发送健康请求失败：{err}")))?;
     let raw = read_limited(&mut stream, MAX_HEALTH_RESPONSE_BYTES)
         .map_err(|err| HealthCheckError::Transport(format!("读取健康响应失败：{err}")))?;
-    let parsed = crate::http_client::parse_http_response(&raw)
-        .map_err(HealthCheckError::Malformed)?;
+    let parsed =
+        crate::http_client::parse_http_response(&raw).map_err(HealthCheckError::Malformed)?;
     Ok((parsed.status, parsed.body))
 }
 
@@ -595,13 +599,8 @@ fn probe_with_timeout(
     expected: &HealthExpectation,
     timeout: Duration,
 ) -> Result<VerifiedHealth, HealthCheckError> {
-    let (status, body) = exchange_with_health_endpoint(
-        port,
-        "GET",
-        SUPERVISED_HEALTH_PATH,
-        challenge,
-        timeout,
-    )?;
+    let (status, body) =
+        exchange_with_health_endpoint(port, "GET", SUPERVISED_HEALTH_PATH, challenge, timeout)?;
     match status {
         200 => verify_health_document(expected, &body),
         403 => Err(HealthCheckError::ChallengeRejected),
@@ -623,8 +622,9 @@ pub fn request_supervised_commit(
     )?;
     match status {
         200 => {
-            let value: Value = serde_json::from_str(&body)
-                .map_err(|err| HealthCheckError::Malformed(format!("commit 响应不是合法 JSON：{err}")))?;
+            let value: Value = serde_json::from_str(&body).map_err(|err| {
+                HealthCheckError::Malformed(format!("commit 响应不是合法 JSON：{err}"))
+            })?;
             if value.get("ok").and_then(Value::as_bool) == Some(true) {
                 Ok(())
             } else {
@@ -675,7 +675,7 @@ pub fn wait_for_healthy(
     observer: &dyn ProcessObserver,
     poll_interval: Duration,
 ) -> Result<VerifiedHealth, HealthWaitError> {
-    let mut last = String::from("尚无健康响应".to_string());
+    let mut last = "尚无健康响应".to_string();
     let mut recorded_identity: Option<crate::retention::ProcessIdentity> = None;
     loop {
         match child.try_wait() {

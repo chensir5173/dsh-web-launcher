@@ -104,7 +104,10 @@ impl CheckScheduler {
     }
 
     fn start(&mut self, trigger: CheckTrigger) -> CheckJob {
-        let job = CheckJob { id: self.next_id, trigger };
+        let job = CheckJob {
+            id: self.next_id,
+            trigger,
+        };
         self.next_id = self.next_id.saturating_add(1);
         self.active = Some(job);
         job
@@ -121,8 +124,14 @@ mod tests {
         let first = s.poll(Duration::ZERO).expect("startup check");
         assert_eq!(first.trigger, CheckTrigger::Automatic);
         assert!(s.poll(Duration::ZERO).is_none());
-        assert_eq!(s.request_manual(Duration::from_secs(5)), ManualAdmission::Joined(first.id));
+        assert_eq!(
+            s.request_manual(Duration::from_secs(5)),
+            ManualAdmission::Joined(first.id)
+        );
         assert!(s.complete(first.id, Duration::from_secs(10)));
-        assert_eq!(s.next_automatic_due(), Some(Duration::from_secs(10) + AUTO_CHECK_INTERVAL));
+        assert_eq!(
+            s.next_automatic_due(),
+            Some(Duration::from_secs(10) + AUTO_CHECK_INTERVAL)
+        );
     }
 }

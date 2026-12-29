@@ -33,7 +33,8 @@ pub(crate) fn window_initialization_script(
 }
 
 static GUI_ENABLED: AtomicBool = AtomicBool::new(false);
-static LOG_HOOK: OnceLock<Mutex<Option<Arc<dyn Fn(&str, String) + Send + Sync>>>> = OnceLock::new();
+type LogHook = Arc<dyn Fn(&str, String) + Send + Sync>;
+static LOG_HOOK: OnceLock<Mutex<Option<LogHook>>> = OnceLock::new();
 
 /// 原生宿主对主窗口可见性的目标动作。宿主线程只执行本枚举，不直接改协调器状态。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -183,7 +184,7 @@ where
 }
 
 /// 安装日志钩子，把窗口线程内部的失败原因写入启动器日志（stream 通常为 "system"）。
-pub fn install_log_hook(hook: Arc<dyn Fn(&str, String) + Send + Sync>) {
+pub fn install_log_hook(hook: LogHook) {
     let cell = LOG_HOOK.get_or_init(|| Mutex::new(None));
     let mut g = cell.lock().unwrap_or_else(|e| e.into_inner());
     *g = Some(hook);
@@ -243,16 +244,16 @@ pub fn is_low_integrity() -> bool {
 /// 当前 LOCALAPPDATA 目录（可用 DSH_LAUNCHER_LOCALAPPDATA 覆盖，主要供测试隔离）。
 pub fn local_appdata_dir() -> PathBuf {
     for key in ["DSH_LAUNCHER_LOCALAPPDATA", "LOCALAPPDATA"] {
-        if let Some(v) = std::env::var_os(key) {
-            if !v.is_empty() {
-                return PathBuf::from(v);
-            }
+        if let Some(v) = std::env::var_os(key)
+            && !v.is_empty()
+        {
+            return PathBuf::from(v);
         }
     }
-    if let Some(profile) = std::env::var_os("USERPROFILE") {
-        if !profile.is_empty() {
-            return PathBuf::from(profile).join("AppData").join("Local");
-        }
+    if let Some(profile) = std::env::var_os("USERPROFILE")
+        && !profile.is_empty()
+    {
+        return PathBuf::from(profile).join("AppData").join("Local");
     }
     PathBuf::from(".")
 }
@@ -305,11 +306,7 @@ pub fn open_window(url: &str, title: &str) -> Result<(), String> {
 }
 
 /// 打开启动器主窗口：宿主凭据只通过文档开始初始化脚本注入这个 WebView。
-pub fn open_main_window(
-    url: &str,
-    title: &str,
-    host_token: &HostToken,
-) -> Result<(), String> {
+pub fn open_main_window(url: &str, title: &str, host_token: &HostToken) -> Result<(), String> {
     open_window_for_role(url, title, WindowRole::Main, Some(host_token))
 }
 
@@ -364,20 +361,20 @@ fn open_window_with_host(
                     host_for_thread.clone(),
                 ) {
                     eprintln!("[webview] {}", e);
-                    if role == WindowRole::Main {
-                        if let Some(inner) = host_for_thread {
-                            inner.set_window_visibility(WindowVisibility::Unavailable);
-                        }
+                    if role == WindowRole::Main
+                        && let Some(inner) = host_for_thread
+                    {
+                        inner.set_window_visibility(WindowVisibility::Unavailable);
                     }
                 }
             });
         match spawned {
             Ok(_join) => Ok(()),
             Err(e) => {
-                if role == WindowRole::Main {
-                    if let Some(inner) = host_for_failure {
-                        inner.set_window_visibility(WindowVisibility::Unavailable);
-                    }
+                if role == WindowRole::Main
+                    && let Some(inner) = host_for_failure
+                {
+                    inner.set_window_visibility(WindowVisibility::Unavailable);
                 }
                 Err(format!("无法创建 WebView2 窗口线程：{}", e))
             }
@@ -482,11 +479,10 @@ mod imp {
         CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW,
         GWLP_USERDATA, GetClientRect, GetCursorPos, GetMessageW, GetSystemMetrics,
         GetWindowLongPtrW, HICON, IDC_ARROW, IMAGE_ICON, IsIconic, LR_DEFAULTSIZE, LR_SHARED,
-        LoadCursorW, LoadImageW, MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND,
-        MB_TOPMOST, MF_STRING, MINMAXINFO, MSG, MessageBoxW, PostMessageW, PostQuitMessage,
-        RegisterClassExW, SMTO_ABORTIFHUNG, SMTO_BLOCK, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE,
-        SW_RESTORE, SW_SHOW, SendMessageTimeoutW, SetForegroundWindow, SetWindowLongPtrW,
-        ShowWindow, TPM_LEFTALIGN,
+        LoadCursorW, LoadImageW, MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_TOPMOST,
+        MF_STRING, MINMAXINFO, MSG, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassExW,
+        SM_CXSCREEN, SM_CYSCREEN, SMTO_ABORTIFHUNG, SMTO_BLOCK, SW_HIDE, SW_RESTORE, SW_SHOW,
+        SendMessageTimeoutW, SetForegroundWindow, SetWindowLongPtrW, ShowWindow, TPM_LEFTALIGN,
         TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx, TranslateMessage, WM_CLOSE,
         WM_CONTEXTMENU, WM_DESTROY, WM_GETMINMAXINFO, WM_LBUTTONUP, WM_NCCREATE, WM_NCDESTROY,
         WM_NULL, WM_RBUTTONUP, WM_SIZE, WNDCLASSEXW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
@@ -949,10 +945,10 @@ mod imp {
     unsafe fn fail_window(state: &UiState, title: &str, msg: String) {
         unsafe {
             state.set_error(msg.clone());
-            if state.role == WindowRole::Main {
-                if let Some(inner) = state.host.as_ref() {
-                    inner.set_window_visibility(WindowVisibility::Unavailable);
-                }
+            if state.role == WindowRole::Main
+                && let Some(inner) = state.host.as_ref()
+            {
+                inner.set_window_visibility(WindowVisibility::Unavailable);
             }
             tray_remove(state.hwnd(), state);
             show_error(state.hwnd(), title, &msg);
@@ -1049,13 +1045,15 @@ mod imp {
     const TRAY_MENU_EXIT: usize = 3;
 
     fn tray_notify_data(hwnd: HWND, state: &UiState) -> NOTIFYICONDATAW {
-        let mut nid = NOTIFYICONDATAW::default();
-        nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
-        nid.hWnd = hwnd;
-        nid.uID = TRAY_ICON_ID;
-        nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
-        nid.uCallbackMessage = WM_HOST_TRAY_CALLBACK;
-        nid.hIcon = state.tray_icon.load(Ordering::SeqCst) as HICON;
+        let mut nid = NOTIFYICONDATAW {
+            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: hwnd,
+            uID: TRAY_ICON_ID,
+            uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
+            uCallbackMessage: WM_HOST_TRAY_CALLBACK,
+            hIcon: state.tray_icon.load(Ordering::SeqCst) as HICON,
+            ..Default::default()
+        };
         for (slot, unit) in nid.szTip.iter_mut().zip(wide(TRAY_ICON_TIP)) {
             *slot = unit;
         }
@@ -1093,10 +1091,12 @@ mod imp {
             if !state.tray_added.swap(false, Ordering::SeqCst) {
                 return;
             }
-            let mut nid = NOTIFYICONDATAW::default();
-            nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
-            nid.hWnd = hwnd;
-            nid.uID = TRAY_ICON_ID;
+            let nid = NOTIFYICONDATAW {
+                cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+                hWnd: hwnd,
+                uID: TRAY_ICON_ID,
+                ..Default::default()
+            };
             if Shell_NotifyIconW(NIM_DELETE, &nid) == 0 {
                 emit_log(
                     "system",
@@ -1116,10 +1116,10 @@ mod imp {
                 return;
             }
             host_show_main_window(hwnd);
-            if let Some(inner) = state.host.as_ref() {
-                if inner.window_visibility() != WindowVisibility::Visible {
-                    inner.set_window_visibility(WindowVisibility::Visible);
-                }
+            if let Some(inner) = state.host.as_ref()
+                && inner.window_visibility() != WindowVisibility::Visible
+            {
+                inner.set_window_visibility(WindowVisibility::Visible);
             }
             tray_remove(hwnd, state);
         }
@@ -1151,10 +1151,7 @@ mod imp {
                 let _ = crate::open::open_url(&url, &mode);
             });
         if let Err(err) = spawned {
-            emit_log(
-                "system",
-                format!("Windows 托盘启动浏览器线程失败：{}", err),
-            );
+            emit_log("system", format!("Windows 托盘启动浏览器线程失败：{}", err));
         }
     }
 
@@ -1214,10 +1211,10 @@ mod imp {
             match action {
                 HostWindowAction::Show => {
                     host_show_main_window(hwnd);
-                    if let Some(inner) = state.host.as_ref() {
-                        if inner.window_visibility() == WindowVisibility::HiddenToTray {
-                            inner.set_window_visibility(WindowVisibility::Visible);
-                        }
+                    if let Some(inner) = state.host.as_ref()
+                        && inner.window_visibility() == WindowVisibility::HiddenToTray
+                    {
+                        inner.set_window_visibility(WindowVisibility::Visible);
                     }
                     tray_remove(hwnd, state);
                 }
@@ -1334,18 +1331,14 @@ mod imp {
                         if !closed
                             && state.role == WindowRole::Main
                             && !state.failed.load(Ordering::SeqCst)
+                            && let Some(action) = host_action_from_wparam(wparam)
                         {
-                            if let Some(action) = host_action_from_wparam(wparam) {
-                                apply_host_visibility(hwnd, state, action);
-                            }
+                            apply_host_visibility(hwnd, state, action);
                         }
                         return 0;
                     }
                     WM_HOST_TRAY_CALLBACK => {
-                        if !closed
-                            && state.role == WindowRole::Main
-                            && state.host.is_some()
-                        {
+                        if !closed && state.role == WindowRole::Main && state.host.is_some() {
                             match lparam as u32 {
                                 WM_LBUTTONUP => tray_restore_main_window(hwnd, state),
                                 WM_RBUTTONUP | WM_CONTEXTMENU => tray_show_menu(hwnd, state),
@@ -1527,12 +1520,7 @@ mod imp {
     }
 
     /// 在控制器就绪后导航到目标页。带初始化脚本的窗口先等脚本注册完成再导航。
-    unsafe fn begin_navigation(
-        core: *mut c_void,
-        state: &Arc<UiState>,
-        title: &str,
-        url: &str,
-    ) {
+    unsafe fn begin_navigation(core: *mut c_void, state: &Arc<UiState>, title: &str, url: &str) {
         unsafe {
             if state.closed.load(Ordering::SeqCst) {
                 return;
@@ -1588,7 +1576,7 @@ mod imp {
             let class_w = wide("DshWebLauncherWebView2Window");
             let icon: HANDLE = LoadImageW(
                 hinstance,
-                1 as *const u16,
+                std::ptr::dangling::<u16>(),
                 IMAGE_ICON,
                 0,
                 0,
@@ -1661,49 +1649,47 @@ mod imp {
             ShowWindow(hwnd, SW_SHOW);
             UpdateWindow(hwnd);
             // 仅由带协调器的启动器主窗创建可见性 watcher；命令通过窗口消息回到本线程。
-            if role == WindowRole::Main {
-                if let Some(inner) = host.as_ref() {
-                    if inner.window_visibility() != WindowVisibility::Visible {
-                        inner.set_window_visibility(WindowVisibility::Visible);
-                    }
-                    let hwnd_bits = hwnd as isize;
-                    host_watcher = Some(spawn_host_visibility_watcher(
-                        Arc::clone(inner),
-                        move |action| {
-                            let code: WPARAM = match action {
-                                HostWindowAction::Show => 1,
-                                HostWindowAction::Hide => 2,
-                                HostWindowAction::Unavailable => 3,
-                            };
-                            unsafe {
-                                PostMessageW(hwnd_bits as HWND, WM_HOST_VISIBILITY, code, 0) != 0
-                            }
-                        },
-                    ));
-                    // CR-31：退出收尾在窗口线程执行专用清理（托盘、WebView、销毁窗口）。
-                    // 用有界超时的消息等待，窗口线程在模态循环/异常回调中无响应时
-                    // 不能无限阻塞最终化；超时/失败返回 Err，由调用方决定语义：
-                    // 普通退出记诊断后继续，专用 UpdateRestart 如实报告失败、不标记完成。
-                    inner.set_exit_host_cleanup(move || unsafe {
-                        let mut result: usize = 0;
-                        let delivered = SendMessageTimeoutW(
-                            hwnd_bits as HWND,
-                            WM_HOST_UPDATE_RESTART_EXIT,
-                            0,
-                            0,
-                            SMTO_ABORTIFHUNG | SMTO_BLOCK,
-                            2000,
-                            &mut result,
-                        );
-                        if delivered == 0 {
-                            let code = GetLastError();
-                            return Err(format!(
-                                "等待窗口线程退出清理超时或失败（Win32 错误 {code}）"
-                            ));
-                        }
-                        Ok(())
-                    });
+            if role == WindowRole::Main
+                && let Some(inner) = host.as_ref()
+            {
+                if inner.window_visibility() != WindowVisibility::Visible {
+                    inner.set_window_visibility(WindowVisibility::Visible);
                 }
+                let hwnd_bits = hwnd as isize;
+                host_watcher = Some(spawn_host_visibility_watcher(
+                    Arc::clone(inner),
+                    move |action| {
+                        let code: WPARAM = match action {
+                            HostWindowAction::Show => 1,
+                            HostWindowAction::Hide => 2,
+                            HostWindowAction::Unavailable => 3,
+                        };
+                        unsafe { PostMessageW(hwnd_bits as HWND, WM_HOST_VISIBILITY, code, 0) != 0 }
+                    },
+                ));
+                // CR-31：退出收尾在窗口线程执行专用清理（托盘、WebView、销毁窗口）。
+                // 用有界超时的消息等待，窗口线程在模态循环/异常回调中无响应时
+                // 不能无限阻塞最终化；超时/失败返回 Err，由调用方决定语义：
+                // 普通退出记诊断后继续，专用 UpdateRestart 如实报告失败、不标记完成。
+                inner.set_exit_host_cleanup(move || unsafe {
+                    let mut result: usize = 0;
+                    let delivered = SendMessageTimeoutW(
+                        hwnd_bits as HWND,
+                        WM_HOST_UPDATE_RESTART_EXIT,
+                        0,
+                        0,
+                        SMTO_ABORTIFHUNG | SMTO_BLOCK,
+                        2000,
+                        &mut result,
+                    );
+                    if delivered == 0 {
+                        let code = GetLastError();
+                        return Err(format!(
+                            "等待窗口线程退出清理超时或失败（Win32 错误 {code}）"
+                        ));
+                    }
+                    Ok(())
+                });
             }
 
             if let Err(e) = std::fs::create_dir_all(&data_dir) {
@@ -2035,7 +2021,10 @@ mod tests {
             None,
             "DSH Web UI 窗口不得注入宿主凭据"
         );
-        assert_eq!(window_initialization_script(WindowRole::DshWebUi, None), None);
+        assert_eq!(
+            window_initialization_script(WindowRole::DshWebUi, None),
+            None
+        );
     }
 
     #[test]
@@ -2227,7 +2216,9 @@ mod tests {
                 HostWindowAction::Hide
             };
             assert_eq!(host_window_action(&state), normal);
-            state.close_prompt = Some(ClosePromptView { id: "prompt-1".into() });
+            state.close_prompt = Some(ClosePromptView {
+                id: "prompt-1".into(),
+            });
             assert_eq!(host_window_action(&state), HostWindowAction::Show);
             state.close_prompt = None;
             state.exit_guard = Some(ExitGuardView {
@@ -2238,12 +2229,19 @@ mod tests {
                 reason: None,
             });
             assert_eq!(host_window_action(&state), HostWindowAction::Show);
-            state.close_prompt = Some(ClosePromptView { id: "prompt-1".into() });
+            state.close_prompt = Some(ClosePromptView {
+                id: "prompt-1".into(),
+            });
             assert_eq!(host_window_action(&state), HostWindowAction::Show);
         }
         let mut unavailable = window_state_for(WindowVisibility::Unavailable);
-        assert_eq!(host_window_action(&unavailable), HostWindowAction::Unavailable);
-        unavailable.close_prompt = Some(ClosePromptView { id: "prompt-1".into() });
+        assert_eq!(
+            host_window_action(&unavailable),
+            HostWindowAction::Unavailable
+        );
+        unavailable.close_prompt = Some(ClosePromptView {
+            id: "prompt-1".into(),
+        });
         unavailable.exit_guard = Some(ExitGuardView {
             id: "guard-1".into(),
             operations: Vec::new(),
@@ -2251,7 +2249,10 @@ mod tests {
             update_will_abort: None,
             reason: None,
         });
-        assert_eq!(host_window_action(&unavailable), HostWindowAction::Unavailable);
+        assert_eq!(
+            host_window_action(&unavailable),
+            HostWindowAction::Unavailable
+        );
     }
 
     #[test]
@@ -2309,31 +2310,49 @@ mod tests {
 
     #[test]
     fn main_close_action_maps_all_three_configured_policies() {
-        assert_eq!(main_close_action(CloseWindowAction::Ask), MainCloseAction::Ask);
+        assert_eq!(
+            main_close_action(CloseWindowAction::Ask),
+            MainCloseAction::Ask
+        );
         assert_eq!(
             main_close_action(CloseWindowAction::Minimize),
             MainCloseAction::Minimize
         );
-        assert_eq!(main_close_action(CloseWindowAction::Quit), MainCloseAction::Quit);
+        assert_eq!(
+            main_close_action(CloseWindowAction::Quit),
+            MainCloseAction::Quit
+        );
     }
 
     #[test]
     fn hosted_policy_uses_coordinator_without_side_effecting_persistence() {
         let path = std::env::temp_dir().join("dsh-host-visibility-policy-never-written.json");
         let ask = Inner::new(path.clone(), crate::config::Config::default(), 0, None);
-        assert_eq!(request_main_close_for_policy(&ask), MainCloseOutcome::Prompt {
-            prompt_id: "prompt-1".into(),
-            created: true,
-        });
+        assert_eq!(
+            request_main_close_for_policy(&ask),
+            MainCloseOutcome::Prompt {
+                prompt_id: "prompt-1".into(),
+                created: true,
+            }
+        );
         assert_eq!(ask.lifecycle.phase(), LifecyclePhase::ClosePrompt);
-        assert_eq!(request_main_close_for_policy(&ask), MainCloseOutcome::Prompt {
-            prompt_id: "prompt-1".into(),
-            created: false,
-        });
+        assert_eq!(
+            request_main_close_for_policy(&ask),
+            MainCloseOutcome::Prompt {
+                prompt_id: "prompt-1".into(),
+                created: false,
+            }
+        );
 
-        let mut minimize_cfg = crate::config::Config::default();
-        minimize_cfg.close_window_action = CloseWindowAction::Minimize;
-        let minimize = Inner::new(path.clone(), minimize_cfg, 0, None);
+        let minimize = Inner::new(
+            path.clone(),
+            crate::config::Config {
+                close_window_action: CloseWindowAction::Minimize,
+                ..Default::default()
+            },
+            0,
+            None,
+        );
         let outcome = request_main_close_for_policy(&minimize);
         assert_eq!(outcome, MainCloseOutcome::Minimize);
         assert!(should_hide_after_main_close(
@@ -2342,11 +2361,20 @@ mod tests {
             minimize.window_visibility()
         ));
 
-        let mut quit_cfg = crate::config::Config::default();
-        quit_cfg.close_window_action = CloseWindowAction::Quit;
-        let quit = Inner::new(path.clone(), quit_cfg, 0, None);
+        let quit = Inner::new(
+            path.clone(),
+            crate::config::Config {
+                close_window_action: CloseWindowAction::Quit,
+                ..Default::default()
+            },
+            0,
+            None,
+        );
         let outcome = request_main_close_for_policy(&quit);
-        assert_eq!(outcome, MainCloseOutcome::Exit(crate::lifecycle::ExitAdmission::Finalizing));
+        assert_eq!(
+            outcome,
+            MainCloseOutcome::Exit(crate::lifecycle::ExitAdmission::Finalizing)
+        );
         assert!(!should_hide_after_main_close(
             &outcome,
             quit.lifecycle.phase(),
@@ -2379,7 +2407,10 @@ mod tests {
         ));
         assert_eq!(wait().unwrap(), HostWindowAction::Show);
         // 已发送同一意图时不重复做宿主操作。
-        assert!(rx.recv_timeout(std::time::Duration::from_millis(150)).is_err());
+        assert!(
+            rx.recv_timeout(std::time::Duration::from_millis(150))
+                .is_err()
+        );
         drop(watcher);
         assert!(!path.exists());
     }
@@ -2409,7 +2440,10 @@ mod tests {
         assert_eq!(wait().unwrap(), HostWindowAction::Show);
         // 重复关闭复用同一弹框、无状态广播，也必须重新显示/聚焦该弹框。
         match inner.request_main_close(MainCloseAction::Ask) {
-            MainCloseOutcome::Prompt { prompt_id: same, created } => {
+            MainCloseOutcome::Prompt {
+                prompt_id: same,
+                created,
+            } => {
                 assert!(!created);
                 assert_eq!(same, prompt_id);
             }
@@ -2455,7 +2489,10 @@ mod tests {
         assert_eq!(wait().unwrap(), HostWindowAction::Show);
         // 重复显式退出只合并到既有守卫，不广播 WindowState，仍须聚焦已有守卫。
         match inner.try_admit_exit(ExitSource::Signal) {
-            ExitAdmission::GuardPending { guard_id: same, created } => {
+            ExitAdmission::GuardPending {
+                guard_id: same,
+                created,
+            } => {
                 assert!(!created);
                 assert_eq!(same, guard_id);
             }

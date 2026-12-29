@@ -22,7 +22,7 @@ pub fn find_browser() -> Option<PathBuf> {
     {
         let bases: Vec<PathBuf> = ["ProgramFiles", "ProgramFiles(x86)", "LocalAppData"]
             .iter()
-            .filter_map(|k| std::env::var_os(k))
+            .filter_map(std::env::var_os)
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
             .collect();
@@ -71,28 +71,28 @@ pub fn app_launch_args(url: &str, profile_dir: &str) -> Vec<String> {
 
 /// 执行打开；mode: app（Edge/Chrome --app，失败回退）| browser（默认浏览器）。
 pub fn open_url(url: &str, window_mode: &str) -> OpenResult {
-    if window_mode == "app" {
-        if let Some(exe) = find_browser() {
-            let profile = window_profile_dir();
-            let _ = std::fs::create_dir_all(&profile);
-            let args = app_launch_args(url, &profile.to_string_lossy());
-            let mut cmd = std::process::Command::new(&exe);
-            cmd.args(&args);
-            cmd.stdin(Stdio::null());
-            cmd.stdout(Stdio::null());
-            cmd.stderr(Stdio::null());
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                cmd.creation_flags(CREATE_NO_WINDOW);
-            }
-            if cmd.spawn().is_ok() {
-                return OpenResult {
-                    ok: true,
-                    mode: "app".to_string(),
-                    url: url.to_string(),
-                };
-            }
+    if window_mode == "app"
+        && let Some(exe) = find_browser()
+    {
+        let profile = window_profile_dir();
+        let _ = std::fs::create_dir_all(&profile);
+        let args = app_launch_args(url, &profile.to_string_lossy());
+        let mut cmd = std::process::Command::new(&exe);
+        cmd.args(&args);
+        cmd.stdin(Stdio::null());
+        cmd.stdout(Stdio::null());
+        cmd.stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        if cmd.spawn().is_ok() {
+            return OpenResult {
+                ok: true,
+                mode: "app".to_string(),
+                url: url.to_string(),
+            };
         }
     }
     match open_default_browser(url) {
@@ -147,7 +147,9 @@ pub fn validate_external_url(raw: &str) -> Result<String, String> {
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err("外部链接不能包含凭据".to_string());
     }
-    let host = parsed.host_str().ok_or_else(|| "外部链接缺少主机".to_string())?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "外部链接缺少主机".to_string())?;
     if !is_public_external_host(host) {
         return Err("外部链接不能指向本机、私网或保留地址".to_string());
     }
@@ -185,15 +187,16 @@ pub fn downloads_dir_for_home(home: &Path) -> PathBuf {
 pub fn default_downloads_dir() -> Result<PathBuf, String> {
     #[cfg(target_os = "windows")]
     {
-        if let Ok(profile) = std::env::var("USERPROFILE") {
-            if !profile.trim().is_empty() {
-                return Ok(downloads_dir_for_home(Path::new(&profile)));
-            }
+        if let Ok(profile) = std::env::var("USERPROFILE")
+            && !profile.trim().is_empty()
+        {
+            return Ok(downloads_dir_for_home(Path::new(&profile)));
         }
-        if let (Ok(drive), Ok(path)) = (std::env::var("HOMEDRIVE"), std::env::var("HOMEPATH")) {
-            if !drive.trim().is_empty() && !path.trim().is_empty() {
-                return Ok(downloads_dir_for_home(Path::new(&format!("{drive}{path}"))));
-            }
+        if let (Ok(drive), Ok(path)) = (std::env::var("HOMEDRIVE"), std::env::var("HOMEPATH"))
+            && !drive.trim().is_empty()
+            && !path.trim().is_empty()
+        {
+            return Ok(downloads_dir_for_home(Path::new(&format!("{drive}{path}"))));
         }
         Err("无法定位用户下载目录：缺少 USERPROFILE 或 HOMEDRIVE/HOMEPATH".to_string())
     }
@@ -231,7 +234,9 @@ impl OpenFolder for SystemOpenFolder {
             let _ = highlight;
             let mut cmd = std::process::Command::new("explorer");
             cmd.arg(folder);
-            cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            cmd.stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
             cmd.spawn()
                 .map(|_| ())
                 .map_err(|e| format!("无法调用系统文件管理器：{e}"))
@@ -244,7 +249,9 @@ impl OpenFolder for SystemOpenFolder {
             } else {
                 cmd.arg(folder);
             }
-            cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            cmd.stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
             cmd.spawn()
                 .map(|_| ())
                 .map_err(|e| format!("无法在 Finder 中显示下载文件夹：{e}"))
@@ -254,7 +261,9 @@ impl OpenFolder for SystemOpenFolder {
             let _ = highlight;
             let mut cmd = std::process::Command::new("xdg-open");
             cmd.arg(folder);
-            cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            cmd.stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
             cmd.spawn()
                 .map(|_| ())
                 .map_err(|e| format!("无法调用系统文件管理器：{e}"))
@@ -295,13 +304,17 @@ fn is_public_external_host(host: &str) -> bool {
     }
     // 单标签域名（含 localhost）无法是公网站点；只允许至少两个非空标签。
     let labels: Vec<&str> = host.split('.').collect();
-    if labels.len() < 2 || labels.iter().any(|label| {
-        label.is_empty()
-            || label.len() > 63
-            || label.starts_with('-')
-            || label.ends_with('-')
-            || !label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-    }) {
+    if labels.len() < 2
+        || labels.iter().any(|label| {
+            label.is_empty()
+                || label.len() > 63
+                || label.starts_with('-')
+                || label.ends_with('-')
+                || !label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+    {
         return false;
     }
     let lower = host.to_ascii_lowercase();
@@ -349,12 +362,7 @@ fn is_public_ipv4(ip: Ipv4Addr) -> bool {
 }
 
 fn ipv4_embedded(high: u16, low: u16) -> Ipv4Addr {
-    Ipv4Addr::new(
-        (high >> 8) as u8,
-        high as u8,
-        (low >> 8) as u8,
-        low as u8,
-    )
+    Ipv4Addr::new((high >> 8) as u8, high as u8, (low >> 8) as u8, low as u8)
 }
 
 fn is_public_ipv6(ip: Ipv6Addr) -> bool {
@@ -366,7 +374,8 @@ fn is_public_ipv6(ip: Ipv6Addr) -> bool {
         || (s[0] & 0xffc0) == 0xfe80    // fe80::/10 link-local
         || (s[0] & 0xffc0) == 0xfec0    // fec0::/10 deprecated site-local
         || (s[0] == 0x2001 && s[1] == 0x0db8) // 2001:db8::/32 documentation
-        || (s[0] == 0x2001 && s[1] <= 0x0003) // 2001::/32 Teredo / legacy special
+        || (s[0] == 0x2001 && s[1] <= 0x0003)
+    // 2001::/32 Teredo / legacy special
     {
         return false;
     }

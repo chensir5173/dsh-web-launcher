@@ -1,7 +1,7 @@
 //! 版本查询与升级（npm view / npm install -g，流式日志与状态）。
 
-use crate::logbuf::strip_ansi;
 use crate::lifecycle::{LifecyclePhase, RegisterError};
+use crate::logbuf::strip_ansi;
 use crate::operations::NewOperation;
 use crate::process::{ActiveOperation, Inner, RunState, StartError, Status, UpgradeStatus};
 use crate::runner::run_streaming_in_scope;
@@ -29,10 +29,10 @@ pub struct VersionsResponse {
 
 /// npm 可执行文件：默认 npm.cmd（Windows）/ npm；测试可用 DSH_LAUNCHER_NPM 覆盖。
 pub fn npm_program() -> String {
-    if let Some(v) = std::env::var_os("DSH_LAUNCHER_NPM") {
-        if !v.is_empty() {
-            return v.to_string_lossy().to_string();
-        }
+    if let Some(v) = std::env::var_os("DSH_LAUNCHER_NPM")
+        && !v.is_empty()
+    {
+        return v.to_string_lossy().to_string();
     }
     #[cfg(windows)]
     {
@@ -211,11 +211,11 @@ pub async fn fetch_versions(inner: &Arc<Inner>, refresh: bool) -> VersionsRespon
             let cache = inner.versions_cache.lock().unwrap();
             cache.clone()
         };
-        if let Some((at, mut resp)) = cached {
-            if now_unix().saturating_sub(at) < VERSIONS_CACHE_TTL_SECS {
-                resp.current = current;
-                return resp;
-            }
+        if let Some((at, mut resp)) = cached
+            && now_unix().saturating_sub(at) < VERSIONS_CACHE_TTL_SECS
+        {
+            resp.current = current;
+            return resp;
         }
     }
 
@@ -421,13 +421,19 @@ async fn run_upgrade_task(
     ];
     let inner_line = Arc::clone(&inner);
     let scope = operation.scope().clone();
-    let outcome = run_streaming_in_scope(&scope, &npm, &args, INSTALL_TIMEOUT, move |text, _is_err| {
-        let cleaned = strip_ansi(text);
-        let line = cleaned.trim_end();
-        if !line.trim().is_empty() {
-            inner_line.add_log("upgrade", line.to_string());
-        }
-    })
+    let outcome = run_streaming_in_scope(
+        &scope,
+        &npm,
+        &args,
+        INSTALL_TIMEOUT,
+        move |text, _is_err| {
+            let cleaned = strip_ansi(text);
+            let line = cleaned.trim_end();
+            if !line.trim().is_empty() {
+                inner_line.add_log("upgrade", line.to_string());
+            }
+        },
+    )
     .await;
 
     let (ok, mut message) = match outcome {
@@ -936,7 +942,11 @@ exit 0
             let err = start_upgrade(&inner, "1.2.3".to_string(), false).unwrap_err();
             assert_eq!(err.code, 409);
             assert_eq!(err.message, "正在等待退出确认，暂时不能开始新操作");
-            assert_eq!(inner.upgrade_status(), before_upgrade, "拒绝不得改 upgrade 状态");
+            assert_eq!(
+                inner.upgrade_status(),
+                before_upgrade,
+                "拒绝不得改 upgrade 状态"
+            );
             assert_eq!(
                 inner.lifecycle.registry().snapshot(),
                 before_ops,
@@ -975,17 +985,18 @@ exit 0
 
             let admission = inner.try_admit_exit(ExitSource::Tray);
             assert_eq!(admission, ExitAdmission::Finalizing);
-            assert_eq!(
-                inner.lifecycle.snapshot().phase,
-                LifecyclePhase::Finalizing
-            );
+            assert_eq!(inner.lifecycle.snapshot().phase, LifecyclePhase::Finalizing);
             let before_upgrade = inner.upgrade_status();
             assert!(inner.lifecycle.registry().is_empty());
 
             let err = start_upgrade(&inner, "1.2.3".to_string(), false).unwrap_err();
             assert_eq!(err.code, 409);
             assert_eq!(err.message, "启动器正在退出，不能开始新操作");
-            assert_eq!(inner.upgrade_status(), before_upgrade, "拒绝不得改 upgrade 状态");
+            assert_eq!(
+                inner.upgrade_status(),
+                before_upgrade,
+                "拒绝不得改 upgrade 状态"
+            );
             assert!(
                 inner.lifecycle.registry().is_empty(),
                 "Finalizing 时登记表必须仍为空"
@@ -1038,12 +1049,7 @@ exit 0
 
         #[tokio::test]
         async fn is_upgrading_derives_from_registry_not_running_flag() {
-            let inner = Inner::new(
-                PathBuf::from("unused.json"),
-                Config::default(),
-                0,
-                None,
-            );
+            let inner = Inner::new(PathBuf::from("unused.json"), Config::default(), 0, None);
             assert!(!is_upgrading(&inner));
             let operation = inner
                 .begin_operation(NewOperation::upgrade("测试升级", "进行中"))

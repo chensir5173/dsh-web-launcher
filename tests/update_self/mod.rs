@@ -13,14 +13,16 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
-use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
 use windows_sys::Win32::Foundation::CloseHandle;
+use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
 
 pub const CREATE_NEW_PROCESS_GROUP_FLAG: u32 = 0x0000_0200;
 pub const CREATE_NEW_CONSOLE_FLAG: u32 = 0x0000_0010;
 
 pub fn kill_pid(pid: u32) {
-    if pid == 0 { return; }
+    if pid == 0 {
+        return;
+    }
     unsafe {
         let h = OpenProcess(PROCESS_TERMINATE, 0, pid);
         if !h.is_null() {
@@ -100,18 +102,44 @@ impl Sandbox {
         let ctrl_script = temp.join("send_ctrl_c.ps1");
         fs::write(&ctrl_script, CTRL_C_SCRIPT).expect("write ctrl-c helper script");
         let mut env = vec![
-            ("FAKE_DSH_LOG".to_string(), fake_log.to_string_lossy().into_owned()),
-            ("FAKE_DSH_APPEND_LOG".to_string(), append_log.to_string_lossy().into_owned()),
-            ("FAKE_DSH_PID_FILE".to_string(), pid_file.to_string_lossy().into_owned()),
+            (
+                "FAKE_DSH_LOG".to_string(),
+                fake_log.to_string_lossy().into_owned(),
+            ),
+            (
+                "FAKE_DSH_APPEND_LOG".to_string(),
+                append_log.to_string_lossy().into_owned(),
+            ),
+            (
+                "FAKE_DSH_PID_FILE".to_string(),
+                pid_file.to_string_lossy().into_owned(),
+            ),
             ("FAKE_DSH_READY_DELAY_MS".to_string(), "120".to_string()),
             ("FAKE_DSH_HEARTBEAT_MS".to_string(), "150".to_string()),
             ("FAKE_DSH_EXIT_AFTER_MS".to_string(), "0".to_string()),
         ];
         // 防止外部环境变量意外改变语义。
-        for k in ["FAKE_DSH_NO_URL", "FAKE_DSH_FAIL_START", "FAKE_DSH_IGNORE_SIGNALS"] {
+        for k in [
+            "FAKE_DSH_NO_URL",
+            "FAKE_DSH_FAIL_START",
+            "FAKE_DSH_IGNORE_SIGNALS",
+        ] {
             env.push((k.to_string(), "0".to_string()));
         }
-        Sandbox { temp, config, api_port, dsh_port, fake_log, append_log, pid_file, launcher: None, owned_pids: Vec::new(), env, launcher_stdout: Vec::new(), ctrl_script }
+        Sandbox {
+            temp,
+            config,
+            api_port,
+            dsh_port,
+            fake_log,
+            append_log,
+            pid_file,
+            launcher: None,
+            owned_pids: Vec::new(),
+            env,
+            launcher_stdout: Vec::new(),
+            ctrl_script,
+        }
     }
 
     pub fn set_env(&mut self, key: &str, value: &str) {
@@ -133,44 +161,81 @@ impl Sandbox {
             windows_sys::Win32::System::Console::SetConsoleCtrlHandler(None, 0);
         }
         let mut cmd = Command::new(exe);
-        cmd.arg("--api-port").arg(self.api_port.to_string())
-            .arg("--config").arg(&self.config)
+        cmd.arg("--api-port")
+            .arg(self.api_port.to_string())
+            .arg("--config")
+            .arg(&self.config)
             .args(["serve", "--no-window"]);
-        for (k, v) in &self.env { cmd.env(k, v); }
-        for k in ["DSH_LAUNCHER_INTERNAL_SUPERVISED_TX", "DSH_LAUNCHER_INTERNAL_HEALTH_FD", "DSH_LAUNCHER_INTERNAL_SUPERVISOR_ID", "DSH_LAUNCHER_INTERNAL_SUPERVISOR", "DSH_LAUNCHER_CONFIG"] { cmd.env_remove(k); }
+        for (k, v) in &self.env {
+            cmd.env(k, v);
+        }
+        for k in [
+            "DSH_LAUNCHER_INTERNAL_SUPERVISED_TX",
+            "DSH_LAUNCHER_INTERNAL_HEALTH_FD",
+            "DSH_LAUNCHER_INTERNAL_SUPERVISOR_ID",
+            "DSH_LAUNCHER_INTERNAL_SUPERVISOR",
+            "DSH_LAUNCHER_CONFIG",
+        ] {
+            cmd.env_remove(k);
+        }
         // 独立新控制台：只让本测试创建的 launcher 拥有 Ctrl+C 目标控制台。
         cmd.creation_flags(CREATE_NEW_CONSOLE_FLAG);
         let guard = ChildGuard::spawn(cmd, "cr26-launcher");
         self.launcher = Some(guard);
-        assert!(support::wait_until(Duration::from_secs(20), || {
-            support::http_get("127.0.0.1", self.api_port, "/api/health").map(|r| r.status == 200).unwrap_or(false)
-        }), "launcher API 未在 20s 内起来: {}", self.debug_text());
+        assert!(
+            support::wait_until(Duration::from_secs(20), || {
+                support::http_get("127.0.0.1", self.api_port, "/api/health")
+                    .map(|r| r.status == 200)
+                    .unwrap_or(false)
+            }),
+            "launcher API 未在 20s 内起来: {}",
+            self.debug_text()
+        );
     }
 
     pub fn api(&self, method: &str, path: &str, body: Option<&str>) -> (u16, String) {
         let body_text = body.unwrap_or("");
-        let mut stream = TcpStream::connect(("127.0.0.1", self.api_port)).expect("connect launcher API");
-        stream.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
-        stream.set_write_timeout(Some(Duration::from_secs(10))).unwrap();
-        let req = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body_text}", self.api_port, body_text.len());
+        let mut stream =
+            TcpStream::connect(("127.0.0.1", self.api_port)).expect("connect launcher API");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(30)))
+            .unwrap();
+        stream
+            .set_write_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let req = format!(
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body_text}",
+            self.api_port,
+            body_text.len()
+        );
         stream.write_all(req.as_bytes()).unwrap();
         stream.flush().unwrap();
         let mut raw = Vec::new();
         let _ = stream.read_to_end(&mut raw);
         let text = String::from_utf8_lossy(&raw).into_owned();
         let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
-        let status = head.lines().next().and_then(|l| l.split_whitespace().nth(1)).and_then(|s| s.parse::<u16>().ok()).unwrap_or(0);
+        let status = head
+            .lines()
+            .next()
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|s| s.parse::<u16>().ok())
+            .unwrap_or(0);
         (status, body.to_string())
     }
 
     pub fn status(&self) -> serde_json::Value {
         let (status, body) = self.api("GET", "/api/status", None);
         assert_eq!(status, 200, "GET /api/status 应 200: {body}");
-        serde_json::from_str(&body).unwrap_or_else(|e| panic!("status JSON 解析失败: {e}; body={body}"))
+        serde_json::from_str(&body)
+            .unwrap_or_else(|e| panic!("status JSON 解析失败: {e}; body={body}"))
     }
 
     pub fn state(&self) -> String {
-        self.status().get("state").and_then(|v| v.as_str()).unwrap_or("").to_string()
+        self.status()
+            .get("state")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
     }
 
     pub fn wait_state(&self, want: &str, timeout: Duration) -> bool {
@@ -180,20 +245,48 @@ impl Sandbox {
     pub fn start(&mut self) -> u32 {
         let (status, body) = self.api("POST", "/api/start", Some("{}"));
         assert_eq!(status, 200, "POST /api/start 应 200: {body}");
-        assert!(self.wait_state("running", Duration::from_secs(20)), "start 后未到 running: {}", self.debug_text());
-        assert!(support::wait_until(Duration::from_secs(10), || fs::read_to_string(&self.pid_file).ok().and_then(|s| s.trim().parse::<u32>().ok()).is_some()), "fake dsh pid file 未出现: {}", self.debug_text());
-        let root = self.status().get("pid").and_then(|v| v.as_u64()).expect("running status.pid") as u32;
+        assert!(
+            self.wait_state("running", Duration::from_secs(20)),
+            "start 后未到 running: {}",
+            self.debug_text()
+        );
+        assert!(
+            support::wait_until(Duration::from_secs(10), || fs::read_to_string(
+                &self.pid_file
+            )
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .is_some()),
+            "fake dsh pid file 未出现: {}",
+            self.debug_text()
+        );
+        let root = self
+            .status()
+            .get("pid")
+            .and_then(|v| v.as_u64())
+            .expect("running status.pid") as u32;
         let node = self.fake_pid();
-        assert!(support::pid_alive(root), "launcher 记录的 dsh 根进程应存活: {root}");
+        assert!(
+            support::pid_alive(root),
+            "launcher 记录的 dsh 根进程应存活: {root}"
+        );
         assert!(support::pid_alive(node), "fake-dsh node 进程应存活: {node}");
-        for pid in [root, node] { if !self.owned_pids.contains(&pid) { self.owned_pids.push(pid); } }
+        for pid in [root, node] {
+            if !self.owned_pids.contains(&pid) {
+                self.owned_pids.push(pid);
+            }
+        }
         root
     }
 
     /// fake-dsh.mjs 自己写出的 node 进程 PID；Windows 下 launcher 跟踪的是
     /// fake-dsh.cmd (cmd.exe) 根进程，二者必须分别取证，不能用其中一个冒充另一个。
     pub fn fake_pid(&self) -> u32 {
-        fs::read_to_string(&self.pid_file).unwrap_or_default().trim().parse().unwrap_or(0)
+        fs::read_to_string(&self.pid_file)
+            .unwrap_or_default()
+            .trim()
+            .parse()
+            .unwrap_or(0)
     }
 
     pub fn stop(&self) {
@@ -216,24 +309,41 @@ impl Sandbox {
         let guard = self.launcher.as_ref().expect("launcher 已启动");
         let pid = guard.pid();
         let mut cmd = Command::new("powershell.exe");
-        cmd.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
-            .arg(&self.ctrl_script)
-            .arg("-TargetPid")
-            .arg(pid.to_string())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::piped());
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+        ])
+        .arg(&self.ctrl_script)
+        .arg("-TargetPid")
+        .arg(pid.to_string())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
         let mut child = cmd.spawn().expect("spawn powershell ctrl-c helper");
         let deadline = std::time::Instant::now() + Duration::from_secs(15);
         loop {
             match child.try_wait().expect("poll ctrl-c helper") {
                 Some(status) => {
                     let mut err = String::new();
-                    if let Some(mut stderr) = child.stderr.take() { let _ = stderr.read_to_string(&mut err); }
-                    assert!(status.success(), "ctrl-c helper 失败: status={status:?} stderr={err}");
+                    if let Some(mut stderr) = child.stderr.take() {
+                        let _ = stderr.read_to_string(&mut err);
+                    }
+                    assert!(
+                        status.success(),
+                        "ctrl-c helper 失败: status={status:?} stderr={err}"
+                    );
                     return;
                 }
-                None if std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
-                None => { let _ = child.kill(); let _ = child.wait(); panic!("ctrl-c helper 超时 15s"); }
+                None if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20))
+                }
+                None => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("ctrl-c helper 超时 15s");
+                }
             }
         }
     }
@@ -241,23 +351,32 @@ impl Sandbox {
     pub fn wait_launcher_exit(&mut self, timeout: Duration) -> Option<std::process::ExitStatus> {
         let guard = self.launcher.as_mut().expect("launcher 已启动");
         let out = guard.wait_timeout(timeout);
-        if out.is_some() { self.launcher_stdout = guard.stdout().lines(); }
+        if out.is_some() {
+            self.launcher_stdout = guard.stdout().lines();
+        }
         out
     }
 
     pub fn debug_text(&self) -> String {
         let mut out = String::new();
         if let Some(g) = &self.launcher {
-            out.push_str("\n--- launcher stdout ---\n"); out.push_str(&g.stdout().lines().join("\n"));
-            out.push_str("\n--- launcher stderr ---\n"); out.push_str(&g.stderr().lines().join("\n"));
+            out.push_str("\n--- launcher stdout ---\n");
+            out.push_str(&g.stdout().lines().join("\n"));
+            out.push_str("\n--- launcher stderr ---\n");
+            out.push_str(&g.stderr().lines().join("\n"));
         }
-        out.push_str("\n--- fake append log ---\n"); out.push_str(&fs::read_to_string(&self.append_log).unwrap_or_default());
-        out.push_str("\n--- fake events ---\n"); out.push_str(&fs::read_to_string(&self.fake_log).unwrap_or_default());
-        out.push_str("\n--- retained ---\n"); out.push_str(&fs::read_to_string(retention::record_path(&self.config)).unwrap_or_default());
+        out.push_str("\n--- fake append log ---\n");
+        out.push_str(&fs::read_to_string(&self.append_log).unwrap_or_default());
+        out.push_str("\n--- fake events ---\n");
+        out.push_str(&fs::read_to_string(&self.fake_log).unwrap_or_default());
+        out.push_str("\n--- retained ---\n");
+        out.push_str(&fs::read_to_string(retention::record_path(&self.config)).unwrap_or_default());
         out
     }
 
-    pub fn retained_path(&self) -> PathBuf { retention::record_path(&self.config) }
+    pub fn retained_path(&self) -> PathBuf {
+        retention::record_path(&self.config)
+    }
 }
 
 impl Drop for Sandbox {
@@ -265,11 +384,15 @@ impl Drop for Sandbox {
         // 先丢弃 launcher guard（仅终止本测试 spawn 的 launcher）。
         self.launcher = None;
         for pid in &self.owned_pids {
-            if support::pid_alive(*pid) { kill_pid(*pid); }
+            if support::pid_alive(*pid) {
+                kill_pid(*pid);
+            }
         }
     }
 }
 
 pub fn file_contains(path: &Path, needle: &str) -> bool {
-    fs::read_to_string(path).map(|s| s.contains(needle)).unwrap_or(false)
+    fs::read_to_string(path)
+        .map(|s| s.contains(needle))
+        .unwrap_or(false)
 }

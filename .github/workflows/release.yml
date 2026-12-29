@@ -127,6 +127,12 @@ jobs:
           Write-Host "runner os=$env:OS arch=$env:PROCESSOR_ARCHITECTURE expected=$env:EXPECTED_PLATFORM actual=$actualText"
           if ($env:OS -ne 'Windows_NT') { throw "当前 runner 不是 Windows（OS=$env:OS）" }
           if ($actualText -ne $env:EXPECTED_PLATFORM) { throw "runner 架构与矩阵平台不一致：期望 $env:EXPECTED_PLATFORM，实际 $actualText（PROCESSOR_ARCHITECTURE=$env:PROCESSOR_ARCHITECTURE）" }
+      - name: Prefetch Cargo dependencies for offline Windows gates
+        if: matrix.platform == 'windows-x64' && runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo fetch --locked
       - name: Run Windows native update gates
         if: matrix.platform == 'windows-x64' && runner.os == 'Windows'
         shell: bash

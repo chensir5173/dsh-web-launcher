@@ -174,21 +174,21 @@ mod tests {
                     break;
                 }
                 raw.extend_from_slice(&buf[..n]);
-                if header_end.is_none() {
-                    if let Some(pos) = find_subslice(&raw, b"\r\n\r\n") {
-                        header_end = Some(pos);
-                        let head = String::from_utf8_lossy(&raw[..pos]).to_ascii_lowercase();
-                        for line in head.split("\r\n") {
-                            if let Some(v) = line.strip_prefix("content-length:") {
-                                content_length = v.trim().parse().unwrap_or(0);
-                            }
+                if header_end.is_none()
+                    && let Some(pos) = find_subslice(&raw, b"\r\n\r\n")
+                {
+                    header_end = Some(pos);
+                    let head = String::from_utf8_lossy(&raw[..pos]).to_ascii_lowercase();
+                    for line in head.split("\r\n") {
+                        if let Some(v) = line.strip_prefix("content-length:") {
+                            content_length = v.trim().parse().unwrap_or(0);
                         }
                     }
                 }
-                if let Some(pos) = header_end {
-                    if raw.len() >= pos + 4 + content_length {
-                        break;
-                    }
+                if let Some(pos) = header_end
+                    && raw.len() >= pos + 4 + content_length
+                {
+                    break;
                 }
             }
             let text = String::from_utf8_lossy(&raw).to_string();

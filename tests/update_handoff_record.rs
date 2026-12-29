@@ -19,9 +19,7 @@ use dsh_web_launcher::retention::{
     SystemObserver, current_platform,
 };
 use dsh_web_launcher::runlog;
-use dsh_web_launcher::update::handoff::{
-    self, UpdateHandoffInput, UpdateHandoffStatus,
-};
+use dsh_web_launcher::update::handoff::{self, UpdateHandoffInput, UpdateHandoffStatus};
 use serde_json::{Value, json};
 use std::ffi::OsStr;
 use std::fs;
@@ -112,7 +110,9 @@ struct FakeObserver {
 
 impl FakeObserver {
     fn ok(identity: ProcessIdentity) -> Self {
-        Self { result: Ok(identity) }
+        Self {
+            result: Ok(identity),
+        }
     }
 
     fn err(error: ProcessObserveError) -> Self {
@@ -147,15 +147,16 @@ fn install_fake_env(env: &mut EnvRestore, dir: &TestDir) {
 }
 
 fn test_config(dsh_port: u16) -> Config {
-    let mut cfg = Config::default();
-    cfg.auto_start = false;
-    cfg.open_window_on_launch = false;
-    cfg.no_open = true;
-    cfg.log_buffer_size = 200;
-    cfg.port = Some(i64::from(dsh_port));
-    cfg.dsh_path = Some(fake_dsh_entry().to_string_lossy().into_owned());
-    cfg.auto_check_launcher_updates = false;
-    cfg
+    Config {
+        auto_start: false,
+        open_window_on_launch: false,
+        no_open: true,
+        log_buffer_size: 200,
+        port: Some(i64::from(dsh_port)),
+        dsh_path: Some(fake_dsh_entry().to_string_lossy().into_owned()),
+        auto_check_launcher_updates: false,
+        ..Default::default()
+    }
 }
 
 async fn start_fake_dsh(dir: &TestDir, cleanup: &mut FakeCleanup) -> (Arc<Inner>, PathBuf) {
@@ -169,7 +170,12 @@ async fn start_fake_dsh(dir: &TestDir, cleanup: &mut FakeCleanup) -> (Arc<Inner>
         (status.state == RunState::Running && status.pid.is_some() && status.url.is_some())
             .then_some(status.pid.unwrap())
     })
-    .unwrap_or_else(|| panic!("fake-dsh did not reach Running with URL; status={:?}", inner.status()));
+    .unwrap_or_else(|| {
+        panic!(
+            "fake-dsh did not reach Running with URL; status={:?}",
+            inner.status()
+        )
+    });
     cleanup.add(pid);
     (inner, config_path)
 }
@@ -178,7 +184,10 @@ async fn stop_and_assert_clean(inner: &Arc<Inner>, config_path: &Path) {
     let stopped = inner.stop_process().await;
     assert_eq!(stopped.state, RunState::Stopped, "stop status: {stopped:?}");
     assert!(inner.dsh_run().is_none(), "run must be retired after stop");
-    assert!(!retention::record_path(config_path).exists(), "stop must clean the retained/update record");
+    assert!(
+        !retention::record_path(config_path).exists(),
+        "stop must clean the retained/update record"
+    );
 }
 
 fn write_raw_record(record_path: &Path, value: &Value) {
@@ -362,7 +371,10 @@ fn legacy_v1_and_forged_records_never_pass_update_validation() {
     // 对应的合法 update 记录必须通过校验（避免测试只会拒绝）。
     write_raw_record(&record_path, &valid_raw);
     let status = handoff::handoff_status(&config_path, TX_ID, TARGET, &observer);
-    assert!(matches!(status, UpdateHandoffStatus::Valid { .. }), "{status:?}");
+    assert!(
+        matches!(status, UpdateHandoffStatus::Valid { .. }),
+        "{status:?}"
+    );
     let verified = handoff::verify_update_handoff(&config_path, TX_ID, TARGET, &observer)
         .expect("valid update record must verify");
     assert!(verified.record().is_update());
@@ -372,7 +384,10 @@ fn legacy_v1_and_forged_records_never_pass_update_validation() {
     // 非法期望绑定同样 Invalid，不会返回任何有效记录。
     for (tx, version) in [("bad id", TARGET), (TX_ID, "")] {
         let status = handoff::handoff_status(&config_path, tx, version, &observer);
-        assert!(matches!(status, UpdateHandoffStatus::Invalid { .. }), "{tx:?}/{version:?}: {status:?}");
+        assert!(
+            matches!(status, UpdateHandoffStatus::Invalid { .. }),
+            "{tx:?}/{version:?}: {status:?}"
+        );
         assert!(status.valid_record().is_none());
     }
 
@@ -390,7 +405,10 @@ async fn prepare_and_verify_keep_dsh_running_and_commit_is_bound_to_transaction(
 
     let run = inner.dsh_run().expect("managed run must be published");
     assert_eq!(run.origin, DshRunOrigin::Managed);
-    assert!(run.is_group_isolated(), "run must own an isolated process group");
+    assert!(
+        run.is_group_isolated(),
+        "run must own an isolated process group"
+    );
     let pid = run.pid;
     let log_path = run.log_path.clone();
     let log_len_before = fs::metadata(&log_path).unwrap().len();
@@ -410,9 +428,22 @@ async fn prepare_and_verify_keep_dsh_running_and_commit_is_bound_to_transaction(
     assert_eq!(prepared.record().url, run.url.clone().expect("run url"));
     assert_eq!(Path::new(&prepared.record().log_path), log_path.as_path());
     assert_eq!(prepared.record_path(), record_path);
-    assert!(!record_path.exists(), "prepare must not write retained-dsh.json");
-    assert_eq!(fs::metadata(&log_path).unwrap().len(), log_len_before, "prepare must not write the log");
-    assert_eq!(list_names(&retention::config_dir(&config_path)).iter().filter(|n| n.ends_with(".tmp")).count(), 0);
+    assert!(
+        !record_path.exists(),
+        "prepare must not write retained-dsh.json"
+    );
+    assert_eq!(
+        fs::metadata(&log_path).unwrap().len(),
+        log_len_before,
+        "prepare must not write the log"
+    );
+    assert_eq!(
+        list_names(&retention::config_dir(&config_path))
+            .iter()
+            .filter(|n| n.ends_with(".tmp"))
+            .count(),
+        0
+    );
     assert_eq!(inner.status().state, RunState::Running);
     assert_eq!(inner.status().pid, Some(pid));
     assert!(pid_alive(pid), "prepare must not signal/stop dsh");
@@ -452,7 +483,11 @@ async fn prepare_and_verify_keep_dsh_running_and_commit_is_bound_to_transaction(
         .expect("committed record must verify");
     assert!(verified.record().is_update());
     assert_eq!(verified.record().pid, pid);
-    assert!(verified.observed_identity().matches(run.identity.as_ref().expect("run identity")));
+    assert!(
+        verified
+            .observed_identity()
+            .matches(run.identity.as_ref().expect("run identity"))
+    );
     assert!(matches!(
         handoff::handoff_status(&config_path, TX_ID, TARGET, &SystemObserver),
         UpdateHandoffStatus::Valid { .. }
@@ -496,7 +531,10 @@ async fn prepare_and_verify_keep_dsh_running_and_commit_is_bound_to_transaction(
     stop_and_assert_clean(&inner, &config_path).await;
     assert!(!record_path.exists(), "stop must remove update record");
     assert!(!log_path.exists(), "stop must remove the run log");
-    assert!(wait_until(Duration::from_secs(5), || !pid_alive(pid)), "stopped dsh must exit");
+    assert!(
+        wait_until(Duration::from_secs(5), || !pid_alive(pid)),
+        "stopped dsh must exit"
+    );
     assert!(matches!(
         handoff::handoff_status(&config_path, TX_ID, TARGET, &SystemObserver),
         UpdateHandoffStatus::Absent
@@ -539,20 +577,43 @@ async fn prepare_rejects_missing_url_unwritable_log_unisolated_and_write_failure
     // 3) 非 Running、无独立生命周期（无进程组且未入 Job）、PID 不一致、身份缺失、平台不符。
     let mut stopped = base.clone();
     stopped.state = RunState::Stopped;
-    assert!(handoff::prepare_update_handoff(&stopped, &SystemObserver).expect_err("stopped").contains("Running"));
+    assert!(
+        handoff::prepare_update_handoff(&stopped, &SystemObserver)
+            .expect_err("stopped")
+            .contains("Running")
+    );
     let mut unisolated = base.clone();
     unisolated.run.as_mut().unwrap().process_group = None;
     unisolated.run.as_mut().unwrap().job_assigned = false;
-    assert!(handoff::prepare_update_handoff(&unisolated, &SystemObserver).expect_err("unisolated").contains("独立进程组"));
+    assert!(
+        handoff::prepare_update_handoff(&unisolated, &SystemObserver)
+            .expect_err("unisolated")
+            .contains("独立进程组")
+    );
     let mut wrong_pid = base.clone();
     wrong_pid.pid = Some(pid.wrapping_add(1));
     assert!(handoff::prepare_update_handoff(&wrong_pid, &SystemObserver).is_err());
     let mut no_identity = base.clone();
     no_identity.run.as_mut().unwrap().identity = None;
-    assert!(handoff::prepare_update_handoff(&no_identity, &SystemObserver).expect_err("no identity").contains("身份"));
+    assert!(
+        handoff::prepare_update_handoff(&no_identity, &SystemObserver)
+            .expect_err("no identity")
+            .contains("身份")
+    );
     let mut foreign_platform = base.clone();
-    let foreign = if current_platform() == "windows" { "macos" } else { "windows" };
-    foreign_platform.run.as_mut().unwrap().identity.as_mut().unwrap().platform = foreign.to_string();
+    let foreign = if current_platform() == "windows" {
+        "macos"
+    } else {
+        "windows"
+    };
+    foreign_platform
+        .run
+        .as_mut()
+        .unwrap()
+        .identity
+        .as_mut()
+        .unwrap()
+        .platform = foreign.to_string();
     assert!(handoff::prepare_update_handoff(&foreign_platform, &SystemObserver).is_err());
     let mut wrong_log = base.clone();
     wrong_log.run.as_mut().unwrap().log_path = dir.join("not-the-run.log");
@@ -562,10 +623,13 @@ async fn prepare_rejects_missing_url_unwritable_log_unisolated_and_write_failure
         start_token: "9999999999.000001".to_string(),
         ..run.identity.clone().expect("run identity")
     };
-    let err = handoff::prepare_update_handoff(&base, &FakeObserver::ok(mismatched)).expect_err("mismatch");
+    let err = handoff::prepare_update_handoff(&base, &FakeObserver::ok(mismatched))
+        .expect_err("mismatch");
     assert!(err.contains("身份"), "{err}");
     // 进程已退出 → 拒绝准备。
-    let err = handoff::prepare_update_handoff(&base, &FakeObserver::err(ProcessObserveError::NotFound)).expect_err("dead");
+    let err =
+        handoff::prepare_update_handoff(&base, &FakeObserver::err(ProcessObserveError::NotFound))
+            .expect_err("dead");
     assert!(err.contains("退出") || err.contains("不存在"), "{err}");
 
     // 以上全部失败都不得停止/杀 dsh，也不得留下记录或临时文件。
@@ -574,7 +638,13 @@ async fn prepare_rejects_missing_url_unwritable_log_unisolated_and_write_failure
     assert!(pid_alive(pid));
     assert!(inner.dsh_run().is_some());
     assert!(!record_path.exists());
-    assert_eq!(list_names(&retention::config_dir(&config_path)).iter().filter(|n| n.ends_with(".tmp")).count(), 0);
+    assert_eq!(
+        list_names(&retention::config_dir(&config_path))
+            .iter()
+            .filter(|n| n.ends_with(".tmp"))
+            .count(),
+        0
+    );
 
     // 4) 写失败：已有 legacy 记录不被替换、不留临时文件，且不能让旧记录变成有效更新交接。
     let legacy = RetainedRecord::new_retained(
@@ -592,31 +662,48 @@ async fn prepare_rejects_missing_url_unwritable_log_unisolated_and_write_failure
     let blocked_tmp = retention::config_dir(&config_path)
         .join(format!("retained-dsh.json.{}.tmp", std::process::id()));
     fs::create_dir(&blocked_tmp).unwrap();
-    let err = prepared.commit(&SystemObserver).expect_err("write failure must fail commit");
+    let err = prepared
+        .commit(&SystemObserver)
+        .expect_err("write failure must fail commit");
     assert!(err.contains("创建临时保留记录"), "{err}");
-    assert_eq!(fs::read_to_string(&record_path).unwrap(), legacy_before, "failed write must preserve the existing record");
+    assert_eq!(
+        fs::read_to_string(&record_path).unwrap(),
+        legacy_before,
+        "failed write must preserve the existing record"
+    );
     assert!(blocked_tmp.is_dir());
-    assert!(matches!(
-        handoff::handoff_status(&config_path, TX_ID, TARGET, &SystemObserver),
-        UpdateHandoffStatus::Legacy { .. }
-    ), "legacy record must not become a valid update handoff after failed write");
+    assert!(
+        matches!(
+            handoff::handoff_status(&config_path, TX_ID, TARGET, &SystemObserver),
+            UpdateHandoffStatus::Legacy { .. }
+        ),
+        "legacy record must not become a valid update handoff after failed write"
+    );
     assert!(handoff::verify_update_handoff(&config_path, TX_ID, TARGET, &SystemObserver).is_err());
     fs::remove_dir(&blocked_tmp).unwrap();
 
     // 解除写阻塞后提交成功；日志不可写时该记录也不被认作有效，恢复后可核验。
-    let committed = prepared.commit(&SystemObserver).expect("commit after unblock");
+    let committed = prepared
+        .commit(&SystemObserver)
+        .expect("commit after unblock");
     assert!(committed.record.is_update());
     assert_eq!(committed.record.log_path, run.log_path.to_string_lossy());
     fs::set_permissions(&run.log_path, fs::Permissions::from_mode(0o400)).unwrap();
     let status = handoff::handoff_status(&config_path, TX_ID, TARGET, &SystemObserver);
-    assert!(matches!(status, UpdateHandoffStatus::LogUnavailable { .. }), "{status:?}");
+    assert!(
+        matches!(status, UpdateHandoffStatus::LogUnavailable { .. }),
+        "{status:?}"
+    );
     assert!(status.valid_record().is_none());
     fs::set_permissions(&run.log_path, fs::Permissions::from_mode(0o600)).unwrap();
     assert!(matches!(
         handoff::handoff_status(&config_path, TX_ID, TARGET, &SystemObserver),
         UpdateHandoffStatus::Valid { .. }
     ));
-    assert!(pid_alive(pid), "handoff preparation/commit must never stop dsh");
+    assert!(
+        pid_alive(pid),
+        "handoff preparation/commit must never stop dsh"
+    );
 
     stop_and_assert_clean(&inner, &config_path).await;
     assert!(!record_path.exists());
@@ -662,7 +749,11 @@ async fn rebinding_reuses_process_and_log_and_ordinary_restart_stop_clean_update
     assert_eq!(committed2.record.log_path, old_log.to_string_lossy());
     assert_eq!(committed2.record.transaction_id.as_deref(), Some(TX_B));
     assert_eq!(committed2.record.target_version.as_deref(), Some(TARGET_B));
-    assert_eq!(list_names(&runs_dir), runs_before, "rebinding must not create or replace the run log");
+    assert_eq!(
+        list_names(&runs_dir),
+        runs_before,
+        "rebinding must not create or replace the run log"
+    );
     assert!(pid_alive(old_pid), "rebinding must not restart dsh");
     assert_eq!(inner.dsh_run().map(|r| r.pid), Some(old_pid));
     assert!(matches!(
@@ -682,17 +773,34 @@ async fn rebinding_reuses_process_and_log_and_ordinary_restart_stop_clean_update
             && status.pid.is_some()
             && status.pid != Some(old_pid)
             && status.url.is_some())
-            .then(|| status.pid.unwrap())
+        .then(|| status.pid.unwrap())
     })
-    .unwrap_or_else(|| panic!("restarted fake-dsh did not reach Running; status={:?}", inner.status()));
+    .unwrap_or_else(|| {
+        panic!(
+            "restarted fake-dsh did not reach Running; status={:?}",
+            inner.status()
+        )
+    });
     cleanup.add(new_pid);
-    assert!(!record_path.exists(), "ordinary restart must clean the old update handoff record");
-    assert!(!old_log.exists(), "ordinary restart must remove the old run log");
-    assert!(wait_until(Duration::from_secs(5), || !pid_alive(old_pid)), "old dsh {old_pid} must exit on restart");
+    assert!(
+        !record_path.exists(),
+        "ordinary restart must clean the old update handoff record"
+    );
+    assert!(
+        !old_log.exists(),
+        "ordinary restart must remove the old run log"
+    );
+    assert!(
+        wait_until(Duration::from_secs(5), || !pid_alive(old_pid)),
+        "old dsh {old_pid} must exit on restart"
+    );
     let new_run = inner.dsh_run().expect("new run after restart");
     assert_ne!(new_pid, old_pid);
     assert_ne!(new_run.run_id, old_run_id);
-    assert_eq!(new_run.log_path, runlog::log_path(&config_path, &new_run.run_id).unwrap());
+    assert_eq!(
+        new_run.log_path,
+        runlog::log_path(&config_path, &new_run.run_id).unwrap()
+    );
     assert!(matches!(
         handoff::handoff_status(&config_path, TX_B, TARGET_B, &SystemObserver),
         UpdateHandoffStatus::Absent
@@ -712,8 +820,14 @@ async fn rebinding_reuses_process_and_log_and_ordinary_restart_stop_clean_update
     ));
     let new_log = new_run.log_path.clone();
     stop_and_assert_clean(&inner, &config_path).await;
-    assert!(!record_path.exists(), "ordinary stop must clean update record");
-    assert!(!new_log.exists(), "ordinary stop must clean current run log");
+    assert!(
+        !record_path.exists(),
+        "ordinary stop must clean update record"
+    );
+    assert!(
+        !new_log.exists(),
+        "ordinary stop must clean current run log"
+    );
     assert!(matches!(
         handoff::handoff_status(&config_path, TX_ID, TARGET, &SystemObserver),
         UpdateHandoffStatus::Absent

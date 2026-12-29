@@ -139,7 +139,9 @@ impl OperationRegistry {
 
     fn lock(&self) -> MutexGuard<'_, RegistryInner> {
         // 登记表临界区不做可能 panic 的工作；即便外部发生 panic，Drop 清理也必须能拿到锁。
-        self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// 当前活动操作快照（按登记顺序）。
@@ -213,12 +215,7 @@ impl OperationRegistry {
         inner.entries.len() != before
     }
 
-    fn update(
-        &self,
-        id: &str,
-        detail: Option<String>,
-        progress: Option<(u64, u64)>,
-    ) -> bool {
+    fn update(&self, id: &str, detail: Option<String>, progress: Option<(u64, u64)>) -> bool {
         let mut inner = self.lock();
         match inner.entries.iter_mut().find(|e| e.id == id) {
             Some(entry) => {
@@ -284,7 +281,8 @@ impl OperationHandle {
 
     /// 更新批量进度（已完成 / 总数）。返回是否仍处于活动状态。
     pub fn set_progress(&self, completed: u64, total: u64) -> bool {
-        self.registry.update(&self.id, None, Some((completed, total)))
+        self.registry
+            .update(&self.id, None, Some((completed, total)))
     }
 
     /// 同时更新阶段说明与进度。
@@ -374,7 +372,10 @@ mod tests {
         let registry = Arc::new(OperationRegistry::new());
         let handle = registry.insert(batch());
         assert!(handle.update_detail("正在升级第 2 个插件"));
-        assert_eq!(registry.get(handle.id()).unwrap().detail, "正在升级第 2 个插件");
+        assert_eq!(
+            registry.get(handle.id()).unwrap().detail,
+            "正在升级第 2 个插件"
+        );
         assert_eq!(registry.get(handle.id()).unwrap().completed, Some(0));
         assert!(handle.set_progress(2, 3));
         let info = registry.get(handle.id()).unwrap();
@@ -424,7 +425,10 @@ mod tests {
             assert_eq!(registry.len(), 1);
         }
 
-        fn early_return(registry: &Arc<OperationRegistry>, stop: bool) -> Result<&'static str, &'static str> {
+        fn early_return(
+            registry: &Arc<OperationRegistry>,
+            stop: bool,
+        ) -> Result<&'static str, &'static str> {
             let _guard = registry.insert(batch());
             if stop {
                 return Err("前置检查失败");
@@ -462,10 +466,7 @@ mod tests {
         for i in 0..4 {
             let reg = Arc::clone(&registry);
             handles.push(std::thread::spawn(move || {
-                let h = reg.insert(NewOperation::plugin_write(
-                    format!("插件写 {i}"),
-                    "执行中",
-                ));
+                let h = reg.insert(NewOperation::plugin_write(format!("插件写 {i}"), "执行中"));
                 std::thread::sleep(std::time::Duration::from_millis(5));
                 h.id().to_string()
             }));

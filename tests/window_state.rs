@@ -25,11 +25,12 @@ use tokio::net::TcpStream;
 use tokio::net::tcp::OwnedReadHalf;
 
 fn basic_config() -> Config {
-    let mut cfg = Config::default();
-    cfg.auto_start = false;
-    cfg.open_window_on_launch = false;
-    cfg.log_buffer_size = 200;
-    cfg
+    Config {
+        auto_start: false,
+        open_window_on_launch: false,
+        log_buffer_size: 200,
+        ..Default::default()
+    }
 }
 
 async fn spawn_api(config_path: PathBuf, cfg: Config) -> (u16, Arc<Inner>) {
@@ -50,9 +51,8 @@ async fn http(
     headers: &[(&str, &str)],
 ) -> (u16, String, String) {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-    let mut request = format!(
-        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n"
-    );
+    let mut request =
+        format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n");
     for (name, value) in headers {
         request.push_str(&format!("{name}: {value}\r\n"));
     }
@@ -74,7 +74,9 @@ async fn http(
 }
 
 fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack.windows(needle.len()).position(|window| window == needle)
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
 }
 
 fn find_event_end(buf: &[u8]) -> Option<(usize, usize)> {
@@ -107,7 +109,10 @@ impl SseConn {
         let mut tmp = [0u8; 4096];
         let header_end = tokio::time::timeout(Duration::from_secs(3), async {
             loop {
-                assert!(!buf.windows(4).any(|window| window == b"\r\n\r\n") || buf.windows(4).any(|window| window == b"\r\n\r\n"));
+                assert!(
+                    !buf.windows(4).any(|window| window == b"\r\n\r\n")
+                        || buf.windows(4).any(|window| window == b"\r\n\r\n")
+                );
                 if let Some(pos) = find_bytes(&buf, b"\r\n\r\n") {
                     return pos + 4;
                 }
@@ -124,11 +129,13 @@ impl SseConn {
             "expected 200 for SSE subscription, got {head:?}"
         );
         assert!(
-            head.to_ascii_lowercase().contains("content-type: text/event-stream"),
+            head.to_ascii_lowercase()
+                .contains("content-type: text/event-stream"),
             "missing SSE content-type in {head:?}"
         );
         assert!(
-            head.to_ascii_lowercase().contains("transfer-encoding: chunked"),
+            head.to_ascii_lowercase()
+                .contains("transfer-encoding: chunked"),
             "test reader expects chunked SSE, got {head:?}"
         );
         let mut conn = Self {
@@ -250,7 +257,8 @@ async fn get_state(port: u16, token: &str) -> Value {
     )
     .await;
     assert_eq!(status, 200, "GET /api/window/state failed: {body}");
-    serde_json::from_str(&body).unwrap_or_else(|error| panic!("invalid snapshot JSON {body:?}: {error}"))
+    serde_json::from_str(&body)
+        .unwrap_or_else(|error| panic!("invalid snapshot JSON {body:?}: {error}"))
 }
 
 fn expected_normalized(cfg: &Config) -> Config {
@@ -267,9 +275,17 @@ async fn window_state_requires_valid_host_token_and_uses_http_contract() {
 
     // Missing header.
     let (status, _head, body) = http(port, "GET", "/api/window/state", &[]).await;
-    assert_eq!(status, 401, "missing Host token must be rejected, body={body}");
+    assert_eq!(
+        status, 401,
+        "missing Host token must be rejected, body={body}"
+    );
     let error: Value = serde_json::from_str(&body).unwrap();
-    assert!(error.get("error").and_then(Value::as_str).is_some_and(|msg| !msg.is_empty()));
+    assert!(
+        error
+            .get("error")
+            .and_then(Value::as_str)
+            .is_some_and(|msg| !msg.is_empty())
+    );
     assert!(!body.contains(&token));
 
     // Wrong token values, including a different length and a same-length token.
@@ -286,7 +302,10 @@ async fn window_state_requires_valid_host_token_and_uses_http_contract() {
             &[("x-launcher-host-token", wrong)],
         )
         .await;
-        assert_eq!(status, 401, "wrong token {wrong:?} must be rejected, body={body}");
+        assert_eq!(
+            status, 401,
+            "wrong token {wrong:?} must be rejected, body={body}"
+        );
         assert!(!body.contains(&token));
         assert!(!body.contains(wrong));
     }
@@ -296,7 +315,10 @@ async fn window_state_requires_valid_host_token_and_uses_http_contract() {
         port,
         "GET",
         "/api/window/state",
-        &[("x-launcher-host-token", &token), ("x-launcher-host-token", &token)],
+        &[
+            ("x-launcher-host-token", &token),
+            ("x-launcher-host-token", &token),
+        ],
     )
     .await;
     assert_eq!(status, 401, "duplicate host token headers must be rejected");
@@ -333,7 +355,9 @@ async fn window_state_sse_broadcasts_prompt_and_reload_reuses_same_id() {
     let initial_json = parse_event_data(&initial);
     assert_eq!(initial_json["state"], "stopped");
     assert!(
-        sse.wait_event("window-state", Duration::from_millis(200)).await.is_none(),
+        sse.wait_event("window-state", Duration::from_millis(200))
+            .await
+            .is_none(),
         "initial status subscription must not emit an unsolicited window-state snapshot"
     );
 
@@ -353,22 +377,33 @@ async fn window_state_sse_broadcasts_prompt_and_reload_reuses_same_id() {
     assert_eq!(snapshot["closePrompt"], json!({ "id": prompt_id }));
     assert!(snapshot["exitGuard"].is_null());
     assert!(snapshot["closePrompt"].get("remember").is_none());
-    assert_eq!(snapshot["effectiveConfig"], json!(expected_normalized(&cfg)));
+    assert_eq!(
+        snapshot["effectiveConfig"],
+        json!(expected_normalized(&cfg))
+    );
     assert_eq!(get_state(port, &token).await, snapshot);
 
     // Repeating Ask must not create a new id or re-broadcast.
     match inner.request_main_close(MainCloseAction::Ask) {
-        MainCloseOutcome::Prompt { prompt_id: again, created } => {
+        MainCloseOutcome::Prompt {
+            prompt_id: again,
+            created,
+        } => {
             assert!(!created);
             assert_eq!(again, prompt_id);
         }
         other => panic!("expected duplicate Prompt, got {other:?}"),
     }
     assert!(
-        sse.wait_event("window-state", Duration::from_millis(180)).await.is_none(),
+        sse.wait_event("window-state", Duration::from_millis(180))
+            .await
+            .is_none(),
         "duplicate request_main_close must not emit window-state"
     );
-    assert_eq!(get_state(port, &token).await["closePrompt"]["id"], prompt_id);
+    assert_eq!(
+        get_state(port, &token).await["closePrompt"]["id"],
+        prompt_id
+    );
 
     // Cancel clears the prompt and returns to normal.
     let outcome = inner
@@ -416,7 +451,10 @@ async fn window_state_sse_broadcasts_prompt_and_reload_reuses_same_id() {
     assert_eq!(snapshot["dsh"]["state"], "stopped");
 
     // Memory and disk agree after the durable write.
-    assert_eq!(inner.current_config().close_window_action, CloseWindowAction::Quit);
+    assert_eq!(
+        inner.current_config().close_window_action,
+        CloseWindowAction::Quit
+    );
     let saved: Config = serde_json::from_str(&fs::read_to_string(&config_path).unwrap()).unwrap();
     assert_eq!(saved.close_window_action, CloseWindowAction::Quit);
     let reloaded = get_state(port, &token).await;
@@ -437,7 +475,9 @@ async fn window_state_sse_reports_guard_operations_visibility_and_blocked_reason
     let token = inner.host_token().as_str().to_string();
     let mut sse = SseConn::connect(port).await;
     assert!(
-        sse.wait_event("status", Duration::from_secs(3)).await.is_some(),
+        sse.wait_event("status", Duration::from_secs(3))
+            .await
+            .is_some(),
         "SSE must deliver initial status"
     );
 
@@ -459,7 +499,11 @@ async fn window_state_sse_reports_guard_operations_visibility_and_blocked_reason
         other => panic!("expected Prompt, got {other:?}"),
     };
     // Consume the prompt transition before entering the guard.
-    assert!(sse.wait_event("window-state", Duration::from_secs(3)).await.is_some());
+    assert!(
+        sse.wait_event("window-state", Duration::from_secs(3))
+            .await
+            .is_some()
+    );
 
     let admission = inner.try_admit_exit(ExitSource::Tray);
     let guard_id = match admission {
@@ -507,7 +551,9 @@ async fn window_state_sse_reports_guard_operations_visibility_and_blocked_reason
         Err(RegisterError::GuardPending)
     ));
     assert!(
-        sse.wait_event("window-state", Duration::from_millis(150)).await.is_none(),
+        sse.wait_event("window-state", Duration::from_millis(150))
+            .await
+            .is_none(),
         "rejected registration must not emit window-state"
     );
 
@@ -519,7 +565,10 @@ async fn window_state_sse_reports_guard_operations_visibility_and_blocked_reason
         .expect("update_detail must broadcast window-state");
     let snapshot = parse_event_data(&event);
     assert_eq!(snapshot["exitGuard"]["id"], guard_id);
-    assert_eq!(snapshot["exitGuard"]["operations"][0]["detail"], "正在升级第 2 个插件");
+    assert_eq!(
+        snapshot["exitGuard"]["operations"][0]["detail"],
+        "正在升级第 2 个插件"
+    );
     assert_eq!(snapshot["exitGuard"]["operations"][0]["completed"], 0);
     assert_eq!(snapshot["exitGuard"]["operations"][0]["total"], 2);
 
@@ -546,7 +595,13 @@ async fn window_state_sse_reports_guard_operations_visibility_and_blocked_reason
     assert_eq!(snapshot["visibility"], "hiddenToTray");
     assert_eq!(snapshot["exitGuard"]["id"], guard_id);
     assert!(snapshot["exitGuard"].get("blockedReason").is_none());
-    assert_eq!(snapshot["exitGuard"]["operations"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        snapshot["exitGuard"]["operations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
 
     // Unavailable UI blocks confirmation and is reported in the same snapshot.
     assert!(inner.set_window_visibility(WindowVisibility::Unavailable));
@@ -557,13 +612,22 @@ async fn window_state_sse_reports_guard_operations_visibility_and_blocked_reason
     let snapshot = parse_event_data(&event);
     assert_eq!(snapshot["visibility"], "unavailable");
     assert_eq!(snapshot["exitGuard"]["id"], guard_id);
-    assert_eq!(snapshot["exitGuard"]["blockedReason"]["code"], "blockedNoUi");
+    assert_eq!(
+        snapshot["exitGuard"]["blockedReason"]["code"],
+        "blockedNoUi"
+    );
     assert!(
         snapshot["exitGuard"]["blockedReason"]["message"]
             .as_str()
             .is_some_and(|msg| !msg.is_empty())
     );
-    assert_eq!(snapshot["exitGuard"]["operations"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        snapshot["exitGuard"]["operations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
     assert_eq!(get_state(port, &token).await, snapshot);
     assert!(matches!(
         inner.begin_operation(NewOperation::upgrade("升级启动器", "下载并校验更新")),
@@ -582,7 +646,9 @@ async fn window_state_sse_reports_guard_operations_visibility_and_blocked_reason
     assert!(snapshot["exitGuard"].get("blockedReason").is_none());
     assert!(!inner.set_window_visibility(WindowVisibility::Visible));
     assert!(
-        sse.wait_event("window-state", Duration::from_millis(150)).await.is_none(),
+        sse.wait_event("window-state", Duration::from_millis(150))
+            .await
+            .is_none(),
         "no-op visibility must not emit window-state"
     );
 
@@ -608,9 +674,14 @@ async fn window_state_sse_reports_guard_operations_visibility_and_blocked_reason
     assert!(snapshot["exitGuard"].is_null());
     assert_eq!(snapshot["visibility"], "visible");
     assert_eq!(snapshot["dsh"]["state"], "running");
-    assert_eq!(inner.cancel_guard(&guard_id), Err(LifecycleError::InvalidGuardId));
+    assert_eq!(
+        inner.cancel_guard(&guard_id),
+        Err(LifecycleError::InvalidGuardId)
+    );
     assert!(
-        sse.wait_event("window-state", Duration::from_millis(150)).await.is_none(),
+        sse.wait_event("window-state", Duration::from_millis(150))
+            .await
+            .is_none(),
         "stale guard id must not broadcast window-state"
     );
 }
@@ -637,30 +708,58 @@ async fn window_state_persist_failure_is_atomic_and_retryable() {
         }
         other => panic!("expected Prompt, got {other:?}"),
     };
-    let guard_id = match inner.close_response(&prompt_id, CloseAction::Quit, true).unwrap() {
+    let guard_id = match inner
+        .close_response(&prompt_id, CloseAction::Quit, true)
+        .unwrap()
+    {
         CloseOutcome::GuardPending { guard_id } => guard_id,
         other => panic!("expected GuardPending, got {other:?}"),
     };
     let snapshot = get_state(port, &token).await;
     assert_eq!(snapshot["exitGuard"]["id"], guard_id);
-    assert_eq!(snapshot["exitGuard"]["operations"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        snapshot["exitGuard"]["operations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
     assert_eq!(snapshot["effectiveConfig"]["closeWindowAction"], "ask");
     assert_eq!(inner.current_config(), before);
 
-    let error = inner.confirm_guard(&guard_id).expect_err("persist must fail on directory target");
-    assert!(matches!(error, LifecycleError::PersistFailed(_)), "unexpected error: {error:?}");
-    let error2 = inner.confirm_guard(&guard_id).expect_err("retry must fail the same way");
-    assert!(matches!(error2, LifecycleError::PersistFailed(_)), "unexpected retry error: {error2:?}");
+    let error = inner
+        .confirm_guard(&guard_id)
+        .expect_err("persist must fail on directory target");
+    assert!(
+        matches!(error, LifecycleError::PersistFailed(_)),
+        "unexpected error: {error:?}"
+    );
+    let error2 = inner
+        .confirm_guard(&guard_id)
+        .expect_err("retry must fail the same way");
+    assert!(
+        matches!(error2, LifecycleError::PersistFailed(_)),
+        "unexpected retry error: {error2:?}"
+    );
 
     // Failed persistence leaves the guard pending, operation intact, preference unchanged.
     let snapshot = get_state(port, &token).await;
     assert_eq!(snapshot["exitGuard"]["id"], guard_id);
-    assert_eq!(snapshot["exitGuard"]["operations"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        snapshot["exitGuard"]["operations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
     assert!(snapshot["exitGuard"].get("blockedReason").is_none());
     assert_eq!(snapshot["effectiveConfig"]["closeWindowAction"], "ask");
     assert_eq!(inner.current_config(), before);
     assert_eq!(inner.lifecycle.phase(), LifecyclePhase::GuardPending);
-    assert!(config_path.is_dir(), "original config-as-directory must remain untouched");
+    assert!(
+        config_path.is_dir(),
+        "original config-as-directory must remain untouched"
+    );
     // Guard remains active so new operations are still rejected.
     assert!(matches!(
         inner.begin_operation(NewOperation::upgrade("升级启动器", "下载并校验更新")),
@@ -669,11 +768,14 @@ async fn window_state_persist_failure_is_atomic_and_retryable() {
 
     // Cancel is still possible after a failed confirm, and never reuses the guard id.
     assert_eq!(inner.cancel_guard(&guard_id), Ok(()));
-    assert_eq!(inner.cancel_guard(&guard_id), Err(LifecycleError::InvalidGuardId));
+    assert_eq!(
+        inner.cancel_guard(&guard_id),
+        Err(LifecycleError::InvalidGuardId)
+    );
     assert_eq!(inner.lifecycle.phase(), LifecyclePhase::Normal);
     assert_eq!(inner.current_config(), before);
     drop(op);
-    assert!(sse_has_no_temp_file(&dir.path()));
+    assert!(sse_has_no_temp_file(dir.path()));
 
     // Case 2: no active operation; persistent failure must keep the close prompt.
     let prompt_id = match inner.request_main_close(MainCloseAction::Ask) {
@@ -686,7 +788,10 @@ async fn window_state_persist_failure_is_atomic_and_retryable() {
     let error = inner
         .close_response(&prompt_id, CloseAction::Quit, true)
         .expect_err("persist failure must not finalize");
-    assert!(matches!(error, LifecycleError::PersistFailed(_)), "unexpected error: {error:?}");
+    assert!(
+        matches!(error, LifecycleError::PersistFailed(_)),
+        "unexpected error: {error:?}"
+    );
     let snapshot = get_state(port, &token).await;
     assert_eq!(snapshot["closePrompt"]["id"], prompt_id);
     assert!(snapshot["exitGuard"].is_null());
@@ -696,7 +801,10 @@ async fn window_state_persist_failure_is_atomic_and_retryable() {
 
     // Same prompt and id remain valid; retry still fails atomically.
     match inner.request_main_close(MainCloseAction::Ask) {
-        MainCloseOutcome::Prompt { prompt_id: again, created } => {
+        MainCloseOutcome::Prompt {
+            prompt_id: again,
+            created,
+        } => {
             assert!(!created);
             assert_eq!(again, prompt_id);
         }
@@ -705,11 +813,17 @@ async fn window_state_persist_failure_is_atomic_and_retryable() {
     let error = inner
         .close_response(&prompt_id, CloseAction::Quit, true)
         .expect_err("retry persist failure must not finalize");
-    assert!(matches!(error, LifecycleError::PersistFailed(_)), "unexpected retry error: {error:?}");
-    assert_eq!(get_state(port, &token).await["closePrompt"]["id"], prompt_id);
+    assert!(
+        matches!(error, LifecycleError::PersistFailed(_)),
+        "unexpected retry error: {error:?}"
+    );
+    assert_eq!(
+        get_state(port, &token).await["closePrompt"]["id"],
+        prompt_id
+    );
     assert_eq!(inner.current_config(), before);
     assert!(config_path.is_dir());
-    assert!(sse_has_no_temp_file(&dir.path()));
+    assert!(sse_has_no_temp_file(dir.path()));
 
     // User can still cancel; state returns to Normal with no persisted change.
     match inner.close_response(&prompt_id, CloseAction::Cancel, false) {
@@ -736,7 +850,11 @@ async fn window_state_guard_confirm_persists_then_finalizes_and_retires_ids() {
     let (port, inner) = spawn_api(config_path.clone(), cfg).await;
     let token = inner.host_token().as_str().to_string();
     let mut sse = SseConn::connect(port).await;
-    assert!(sse.wait_event("status", Duration::from_secs(3)).await.is_some());
+    assert!(
+        sse.wait_event("status", Duration::from_secs(3))
+            .await
+            .is_some()
+    );
 
     let op = inner
         .begin_operation(NewOperation::plugin_write("写入插件", "正在写入插件文件"))
@@ -749,8 +867,15 @@ async fn window_state_guard_confirm_persists_then_finalizes_and_retires_ids() {
         }
         other => panic!("expected Prompt, got {other:?}"),
     };
-    assert!(sse.wait_event("window-state", Duration::from_secs(3)).await.is_some());
-    let guard_id = match inner.close_response(&prompt_id, CloseAction::Quit, true).unwrap() {
+    assert!(
+        sse.wait_event("window-state", Duration::from_secs(3))
+            .await
+            .is_some()
+    );
+    let guard_id = match inner
+        .close_response(&prompt_id, CloseAction::Quit, true)
+        .unwrap()
+    {
         CloseOutcome::GuardPending { guard_id } => guard_id,
         other => panic!("expected GuardPending, got {other:?}"),
     };
@@ -762,13 +887,22 @@ async fn window_state_guard_confirm_persists_then_finalizes_and_retires_ids() {
     assert_eq!(snapshot["exitGuard"]["id"], guard_id);
     assert_eq!(snapshot["exitGuard"]["operations"][0]["id"], operation_id);
     assert_eq!(snapshot["effectiveConfig"]["closeWindowAction"], "ask");
-    assert_eq!(inner.current_config().close_window_action, CloseWindowAction::Ask);
-    assert!(!config_path.exists(), "config must not be written before guard confirmation");
+    assert_eq!(
+        inner.current_config().close_window_action,
+        CloseWindowAction::Ask
+    );
+    assert!(
+        !config_path.exists(),
+        "config must not be written before guard confirmation"
+    );
 
     // Confirmation is the commit point: persist first, then enter Finalizing.
     assert_eq!(inner.confirm_guard(&guard_id), Ok(()));
     assert_eq!(inner.lifecycle.phase(), LifecyclePhase::Finalizing);
-    assert_eq!(inner.current_config().close_window_action, CloseWindowAction::Quit);
+    assert_eq!(
+        inner.current_config().close_window_action,
+        CloseWindowAction::Quit
+    );
     let saved: Config = serde_json::from_str(&fs::read_to_string(&config_path).unwrap()).unwrap();
     assert_eq!(saved.close_window_action, CloseWindowAction::Quit);
     let event = sse
@@ -782,14 +916,23 @@ async fn window_state_guard_confirm_persists_then_finalizes_and_retires_ids() {
     assert_eq!(get_state(port, &token).await, snapshot);
 
     // One-shot guard id: replay through either confirmation path is rejected without side effects.
-    assert_eq!(inner.confirm_guard(&guard_id), Err(LifecycleError::InvalidGuardId));
-    let exited = inner.exit_response(&guard_id, true)
+    assert_eq!(
+        inner.confirm_guard(&guard_id),
+        Err(LifecycleError::InvalidGuardId)
+    );
+    let exited = inner
+        .exit_response(&guard_id, true)
         .expect_err("stale guard id must be rejected through the OS exit path");
     assert!(matches!(exited, LifecycleError::InvalidGuardId));
     assert_eq!(inner.lifecycle.phase(), LifecyclePhase::Finalizing);
-    assert_eq!(inner.current_config().close_window_action, CloseWindowAction::Quit);
+    assert_eq!(
+        inner.current_config().close_window_action,
+        CloseWindowAction::Quit
+    );
     assert!(
-        sse.wait_event("window-state", Duration::from_millis(150)).await.is_none(),
+        sse.wait_event("window-state", Duration::from_millis(150))
+            .await
+            .is_none(),
         "stale guard rejection must not emit window-state"
     );
 
@@ -799,7 +942,11 @@ async fn window_state_guard_confirm_persists_then_finalizes_and_retires_ids() {
         Err(RegisterError::Finalizing)
     ));
     drop(op);
-    assert!(sse.wait_event("window-state", Duration::from_secs(3)).await.is_some());
+    assert!(
+        sse.wait_event("window-state", Duration::from_secs(3))
+            .await
+            .is_some()
+    );
     assert_eq!(inner.abort_finalizing(), Ok(()));
     assert_eq!(inner.lifecycle.phase(), LifecyclePhase::Normal);
     let next = inner
@@ -808,7 +955,11 @@ async fn window_state_guard_confirm_persists_then_finalizes_and_retires_ids() {
     assert_ne!(next.id(), operation_id);
     drop(next);
     // Give the RAII notification a chance to flush before the runtime shuts down.
-    assert!(sse.wait_event("window-state", Duration::from_secs(3)).await.is_some());
+    assert!(
+        sse.wait_event("window-state", Duration::from_secs(3))
+            .await
+            .is_some()
+    );
     let final_state = get_state(port, &token).await;
     assert_eq!(final_state["effectiveConfig"]["closeWindowAction"], "quit");
     assert!(final_state["exitGuard"].is_null());

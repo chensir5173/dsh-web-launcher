@@ -17,7 +17,7 @@
 mod support;
 
 use dsh_web_launcher::config::{Config, save_config_atomic};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -69,15 +69,21 @@ fn force_kill_group(pgid: u32) {
     }
 }
 
-fn test_config(dsh_port: u16, keep_dsh_on_exit: bool, auto_start: bool, log_buffer_size: usize) -> Config {
-    let mut cfg = Config::default();
-    cfg.dsh_path = Some(fake_dsh_entry().to_string_lossy().into_owned());
-    cfg.port = Some(i64::from(dsh_port));
-    cfg.auto_start = auto_start;
-    cfg.open_window_on_launch = false;
-    cfg.keep_dsh_on_exit = keep_dsh_on_exit;
-    cfg.log_buffer_size = log_buffer_size;
-    cfg
+fn test_config(
+    dsh_port: u16,
+    keep_dsh_on_exit: bool,
+    auto_start: bool,
+    log_buffer_size: usize,
+) -> Config {
+    Config {
+        dsh_path: Some(fake_dsh_entry().to_string_lossy().into_owned()),
+        port: Some(i64::from(dsh_port)),
+        auto_start,
+        open_window_on_launch: false,
+        keep_dsh_on_exit,
+        log_buffer_size,
+        ..Default::default()
+    }
 }
 
 fn write_config(dir: &TestDir, cfg: &Config) -> PathBuf {
@@ -171,11 +177,7 @@ fn wait_running(child: &ChildGuard, api_port: u16) -> (u32, String) {
 fn wait_child_pid(dir: &TestDir) -> u32 {
     let path = dir.join("fake-child.pid");
     wait_for(DEFAULT_WAIT, || {
-        fs::read_to_string(&path)
-            .ok()?
-            .trim()
-            .parse::<u32>()
-            .ok()
+        fs::read_to_string(&path).ok()?.trim().parse::<u32>().ok()
     })
     .unwrap_or_else(|| panic!("等待 fake dsh 子进程 PID 超时：{}", path.display()))
 }
@@ -318,7 +320,8 @@ fn default_exit_stops_dsh_with_its_child_tree_and_never_retains() {
         launcher.stderr().text()
     );
     assert!(
-        wait_until(DEFAULT_WAIT, || !pid_alive(dsh_pid) && !pid_alive(child_pid)),
+        wait_until(DEFAULT_WAIT, || !pid_alive(dsh_pid)
+            && !pid_alive(child_pid)),
         "keepDshOnExit=false 时退出应终止 dsh 根进程和子进程"
     );
     assert!(
@@ -486,7 +489,8 @@ fn keep_true_relaunch_adopts(label: &str, auto_start: bool) {
     let stopped = wait_status_state(api_port2, "stopped");
     assert_eq!(stopped["state"], "stopped");
     assert!(
-        wait_until(DEFAULT_WAIT, || !pid_alive(dsh_pid) && !pid_alive(child_pid)),
+        wait_until(DEFAULT_WAIT, || !pid_alive(dsh_pid)
+            && !pid_alive(child_pid)),
         "online stop 必须终止接管 dsh 的根进程和子进程"
     );
     assert!(
@@ -499,10 +503,18 @@ fn keep_true_relaunch_adopts(label: &str, auto_start: bool) {
     assert_eq!(health.status, 200, "stop 后启动器 API 应仍可用");
 
     // 收尾：state=stopped 下正常退出不写新记录。
-    assert!(send_signal(launcher2.pid(), SIGTERM), "停止后向启动器发送 SIGTERM");
+    assert!(
+        send_signal(launcher2.pid(), SIGTERM),
+        "停止后向启动器发送 SIGTERM"
+    );
     let exit2 = launcher2
         .wait_timeout(Duration::from_secs(20))
-        .unwrap_or_else(|| panic!("停止 dsh 后启动器未退出：stderr={}", launcher2.stderr().text()));
+        .unwrap_or_else(|| {
+            panic!(
+                "停止 dsh 后启动器未退出：stderr={}",
+                launcher2.stderr().text()
+            )
+        });
     assert!(exit2.success(), "停止 dsh 后退出启动器应成功：{exit2:?}");
     cleanup.disarm();
 }
@@ -555,30 +567,65 @@ fn retained_tree_is_visible_and_stoppable_by_offline_cli() {
     let starts_before = events_named(&events, "start").len();
     let status = run_cli(&config_path, offline_api_port, &["status"]);
     let status_text = describe(&status);
-    assert_eq!(status.status.code(), Some(0), "离线 status 应退出 0：{status_text}");
+    assert_eq!(
+        status.status.code(),
+        Some(0),
+        "离线 status 应退出 0：{status_text}"
+    );
     let status_stdout = String::from_utf8_lossy(&status.stdout);
-    assert!(status_stdout.contains("retained"), "离线 status 应报告 retained：{status_text}");
-    assert!(status_stdout.contains(&format!("pid: {dsh_pid}")), "离线 status 应报告 PID：{status_text}");
-    assert!(status_stdout.contains(&url), "离线 status 应报告 URL：{status_text}");
+    assert!(
+        status_stdout.contains("retained"),
+        "离线 status 应报告 retained：{status_text}"
+    );
+    assert!(
+        status_stdout.contains(&format!("pid: {dsh_pid}")),
+        "离线 status 应报告 PID：{status_text}"
+    );
+    assert!(
+        status_stdout.contains(&url),
+        "离线 status 应报告 URL：{status_text}"
+    );
     assert_eq!(
         fs::read(&config_path).expect("读取离线后配置"),
         config_before,
         "离线 status 不得改配置"
     );
-    assert!(pid_alive(dsh_pid) && pid_alive(child_pid), "离线 status 不得触碰进程");
-    assert_eq!(events_named(&events, "start").len(), starts_before, "离线 status 不得启动 dsh");
+    assert!(
+        pid_alive(dsh_pid) && pid_alive(child_pid),
+        "离线 status 不得触碰进程"
+    );
+    assert_eq!(
+        events_named(&events, "start").len(),
+        starts_before,
+        "离线 status 不得启动 dsh"
+    );
 
     let stop = run_cli(&config_path, offline_api_port, &["stop"]);
     let stop_text = describe(&stop);
-    assert_eq!(stop.status.code(), Some(0), "离线 stop 应退出 0：{stop_text}");
+    assert_eq!(
+        stop.status.code(),
+        Some(0),
+        "离线 stop 应退出 0：{stop_text}"
+    );
     let stop_stdout = String::from_utf8_lossy(&stop.stdout);
-    assert!(stop_stdout.contains("stopped"), "离线 stop 应报告 stopped：{stop_text}");
     assert!(
-        wait_until(DEFAULT_WAIT, || !pid_alive(dsh_pid) && !pid_alive(child_pid)),
+        stop_stdout.contains("stopped"),
+        "离线 stop 应报告 stopped：{stop_text}"
+    );
+    assert!(
+        wait_until(DEFAULT_WAIT, || !pid_alive(dsh_pid)
+            && !pid_alive(child_pid)),
         "离线 stop 必须终止经身份校验的保留 dsh 整棵树"
     );
-    assert!(!dir.join("retained-dsh.json").exists(), "离线 stop 后记录应删除");
+    assert!(
+        !dir.join("retained-dsh.json").exists(),
+        "离线 stop 后记录应删除"
+    );
     assert!(!log_path.exists(), "离线 stop 后该运行日志应删除");
-    assert_eq!(events_named(&events, "start").len(), starts_before, "离线 stop 不得启动 dsh");
+    assert_eq!(
+        events_named(&events, "start").len(),
+        starts_before,
+        "离线 stop 不得启动 dsh"
+    );
     cleanup.disarm();
 }

@@ -1,20 +1,24 @@
 //! 进程管理、状态、日志广播与 URL 解析（核心运行时）。
 
-use crate::args::{apply_dsh_process_isolation, command_preview, launch_spec, parse_version_output};
+use crate::args::{
+    apply_dsh_process_isolation, command_preview, launch_spec, parse_version_output,
+};
 use crate::config::{CloseWindowAction, Config, normalize, save_config, validate};
 use crate::hosttoken::HostToken;
 use crate::lifecycle::{
     CloseAction, CloseOutcome, ClosePromptView, ExitAdmission, ExitGuardView, ExitResponseOutcome,
-    LifecycleCoordinator, LifecycleError, MainCloseAction, MainCloseOutcome, OperationScope, ProcessControlPermit,
-    RegisterError,
+    LifecycleCoordinator, LifecycleError, MainCloseAction, MainCloseOutcome, OperationScope,
+    ProcessControlPermit, RegisterError,
 };
 use crate::logbuf::{LogBuffer, LogLine, strip_ansi};
 use crate::operations::{NewOperation, OperationHandle, OperationInfo};
 use crate::retention::{self, ProcessIdentity, RetainedRecord};
 use crate::runlog::{LogFollower, RunLogFile, backfill_and_follow, new_run_id, remove_log_file};
 use crate::timefmt::now_rfc3339;
+use crate::update::service::{
+    LauncherUpdateSnapshot, UpdateActionError, UpdateBlockedReason, UpdateService,
+};
 use crate::upgrade::VersionsResponse;
-use crate::update::service::{LauncherUpdateSnapshot, UpdateActionError, UpdateBlockedReason, UpdateService};
 use serde::{Deserialize, Serialize};
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
@@ -214,7 +218,10 @@ pub struct ActiveOperation {
 
 impl ActiveOperation {
     pub fn id(&self) -> &str {
-        self.operation.as_ref().expect("active operation handle").id()
+        self.operation
+            .as_ref()
+            .expect("active operation handle")
+            .id()
     }
 
     /// 该操作拥有的子进程/任务取消域。
@@ -231,26 +238,33 @@ impl ActiveOperation {
     }
 
     fn notify_if(&self, updated: bool) -> bool {
-        if updated {
-            if let Some(inner) = self.inner.upgrade() {
-                inner.broadcast_window_state();
-            }
+        if updated && let Some(inner) = self.inner.upgrade() {
+            inner.broadcast_window_state();
         }
         updated
     }
 
     pub fn update_detail(&self, detail: impl Into<String>) -> bool {
-        let updated = self.operation.as_ref().is_some_and(|op| op.update_detail(detail));
+        let updated = self
+            .operation
+            .as_ref()
+            .is_some_and(|op| op.update_detail(detail));
         self.notify_if(updated)
     }
 
     pub fn set_progress(&self, completed: u64, total: u64) -> bool {
-        let updated = self.operation.as_ref().is_some_and(|op| op.set_progress(completed, total));
+        let updated = self
+            .operation
+            .as_ref()
+            .is_some_and(|op| op.set_progress(completed, total));
         self.notify_if(updated)
     }
 
     pub fn update(&self, detail: impl Into<String>, completed: u64, total: u64) -> bool {
-        let updated = self.operation.as_ref().is_some_and(|op| op.update(detail, completed, total));
+        let updated = self
+            .operation
+            .as_ref()
+            .is_some_and(|op| op.update(detail, completed, total));
         self.notify_if(updated)
     }
 }
@@ -266,13 +280,13 @@ impl Drop for ActiveOperation {
             }
             // 正常完成时通常已无登记子进程；若失败路径留下存活子进程，取消并兜底清理。
             self.scope.cancel();
-            if self.scope.has_tracked_children() {
-                if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                    let scope = Arc::clone(&self.scope);
-                    handle.spawn(async move {
-                        let _ = scope.cancel_and_terminate().await;
-                    });
-                }
+            if self.scope.has_tracked_children()
+                && let Ok(handle) = tokio::runtime::Handle::try_current()
+            {
+                let scope = Arc::clone(&self.scope);
+                handle.spawn(async move {
+                    let _ = scope.cancel_and_terminate().await;
+                });
             }
             inner.broadcast_window_state();
         }
@@ -351,6 +365,7 @@ pub struct DshRun {
 
 /// 显式退出收尾的最终落点；由宿主在收到任一结果后负责其平台级退出动作。
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
 pub enum ExitCompletion {
     /// keepDshOnExit=true：保留记录已原子落盘，dsh 未被发信号且仍在运行。
     Retained {
@@ -808,7 +823,7 @@ impl Inner {
         };
         // 校验已通过；接管尾部（含日志回填与身份跟随）与更新交接共用，
         // 不改变普通冷启动 legacy 接管的行为。
-        return self.adopt_verified_dsh(record, observed);
+        self.adopt_verified_dsh(record, observed)
     }
 
     /// 仅接管已经由更新交接规则核验的原 dsh：保留其 PID/URL/日志与跟随。
@@ -937,10 +952,10 @@ impl Inner {
                     .and_then(|value| value.as_str())
                     .map(str::to_owned)
             });
-        if let Some(run_id) = run_id {
-            if let Err(error) = remove_log_file(&config_path, &run_id) {
-                self.add_log("system", format!("清理无效保留记录的旧日志失败：{error}"));
-            }
+        if let Some(run_id) = run_id
+            && let Err(error) = remove_log_file(&config_path, &run_id)
+        {
+            self.add_log("system", format!("清理无效保留记录的旧日志失败：{error}"));
         }
         if let Err(error) = retention::delete_record(&config_path) {
             self.add_log("system", format!("清理无效保留记录失败：{error}"));
@@ -962,7 +977,9 @@ impl Inner {
 
     /// 启动 dsh。冲突/升级中返回 409，配置无效返回 400；spawn 失败返回 200（state=error）Status。
     pub fn start_process(self: &Arc<Self>) -> Result<Status, StartError> {
-        let control = self.lifecycle.acquire_process_control()
+        let control = self
+            .lifecycle
+            .acquire_process_control()
             .map_err(|error| StartError::new(error.http_status(), error.message()))?;
         let upgrade_guard = {
             let upgrade = self.upgrade.lock().unwrap();
@@ -980,7 +997,9 @@ impl Inner {
     /// 仅供升级任务在停止旧 dsh 后自动恢复/重启时调用。升级状态此时仍为 running，
     /// 对外 API/CLI 的 start/restart 继续被拦截，直到升级任务完成。
     pub(crate) fn start_process_for_upgrade(self: &Arc<Self>) -> Result<Status, StartError> {
-        let control = self.lifecycle.acquire_process_control()
+        let control = self
+            .lifecycle
+            .acquire_process_control()
             .map_err(|error| StartError::new(error.http_status(), error.message()))?;
         self.start_process_with_guard(None, &control)
     }
@@ -1071,8 +1090,6 @@ impl Inner {
             Ok(mut child) => {
                 let pid = child.id();
                 let started_at = now_rfc3339();
-                #[cfg(windows)]
-                let mut job_assigned = false;
                 #[cfg(not(windows))]
                 let job_assigned = false;
                 // Windows：子进程以挂起态创建。先创建并分配无 KILL_ON_JOB_CLOSE 的 Job，
@@ -1083,9 +1100,7 @@ impl Inner {
                         let job = winjob::create_job()
                             .ok_or_else(|| "无法创建 Windows Job Object".to_string())?;
                         if !winjob::assign_pid(&job, pid) {
-                            return Err(format!(
-                                "无法把 dsh（PID {pid}）加入 Windows Job Object"
-                            ));
+                            return Err(format!("无法把 dsh（PID {pid}）加入 Windows Job Object"));
                         }
                         if let Err(error) = crate::wintree::resume_suspended_process(pid) {
                             job.kill();
@@ -1116,8 +1131,9 @@ impl Inner {
                     }
                 };
                 #[cfg(windows)]
+                let job_assigned = true;
+                #[cfg(windows)]
                 {
-                    job_assigned = true;
                     let mut slot = self.job.lock().unwrap();
                     if let Some(old) = slot.take() {
                         old.kill();
@@ -1220,7 +1236,9 @@ impl Inner {
 
     /// 用户控制面停止：被统一准入拒绝时返回 409，不改写 dsh 状态或错误字段。
     pub async fn stop_process_request(self: &Arc<Self>) -> Result<Status, StartError> {
-        let control = self.lifecycle.acquire_process_control()
+        let control = self
+            .lifecycle
+            .acquire_process_control()
             .map_err(|error| StartError::new(error.http_status(), error.message()))?;
         Ok(self.stop_process_permitted(control).await)
     }
@@ -1245,7 +1263,9 @@ impl Inner {
 
     /// 停止 dsh 并返回可判定的失败：超时/仍存活，或已停止进程的旧保留记录删除失败。
     async fn stop_process_checked(self: &Arc<Self>) -> Result<(), String> {
-        let _control = self.lifecycle.acquire_process_control()
+        let _control = self
+            .lifecycle
+            .acquire_process_control()
             .map_err(|error| error.message().to_string())?;
         self.stop_process_checked_permitted(&_control).await
     }
@@ -1519,11 +1539,9 @@ impl Inner {
                     let report = crate::update::restart::perform_update_restart(
                         &inner.lifecycle,
                         &transaction_id,
-                        || {
-                            match cleanup {
-                                Some(cleanup) => cleanup(),
-                                None => Ok(()),
-                            }
+                        || match cleanup {
+                            Some(cleanup) => cleanup(),
+                            None => Ok(()),
                         },
                     );
                     {
@@ -1557,8 +1575,11 @@ impl Inner {
         &self,
         transaction_id: &str,
         target_version: &str,
-    ) -> Result<crate::lifecycle::UpdateCommitLease, crate::update::service::UpdateActionError> {
-        self.update_service.commit_prepared_update(transaction_id, target_version).await
+    ) -> Result<crate::lifecycle::UpdateCommitLease, crate::update::service::UpdateActionError>
+    {
+        self.update_service
+            .commit_prepared_update(transaction_id, target_version)
+            .await
     }
 
     /// 可注入端口提交入口：与生产路径共用同一服务/生命周期/事务接线。
@@ -1568,9 +1589,15 @@ impl Inner {
         target_version: &str,
         preparation: Arc<dyn crate::update::commit::UpdateCommitPreparation>,
         supervisor: Arc<dyn crate::update::commit::UpdateCommitSupervisor>,
-    ) -> Result<crate::lifecycle::UpdateCommitLease, crate::update::service::UpdateActionError> {
+    ) -> Result<crate::lifecycle::UpdateCommitLease, crate::update::service::UpdateActionError>
+    {
         self.update_service
-            .commit_prepared_update_with_ports(transaction_id, target_version, preparation, supervisor)
+            .commit_prepared_update_with_ports(
+                transaction_id,
+                target_version,
+                preparation,
+                supervisor,
+            )
             .await
     }
 
@@ -1581,7 +1608,11 @@ impl Inner {
     ) -> Option<watch::Receiver<Option<ExitReport>>> {
         // 提交成功后的旧退出只能走专用 UpdateRestart；即使有迟到的 Finalizing 驱动也不得
         // 启动普通收尾去取消更新/保留或停止 dsh/产生第二 finalization。
-        if self.lifecycle.update_commit_view().is_some_and(|view| view.is_committed()) {
+        if self
+            .lifecycle
+            .update_commit_view()
+            .is_some_and(|view| view.is_committed())
+        {
             return None;
         }
         let phase = self.lifecycle.snapshot().phase;
@@ -1649,11 +1680,11 @@ impl Inner {
         let outcome = match self.finalize_exit_once(&mut warnings).await {
             Ok(completion) => {
                 let cleanup = self.exit_host_cleanup.lock().unwrap().take();
-                if let Some(cleanup) = cleanup {
-                    if let Err(error) = cleanup() {
-                        // 普通退出沿用既有语义：宿主清理失败只留诊断，不阻塞最终化。
-                        self.add_log("system", format!("宿主清理失败，继续退出：{error}"));
-                    }
+                if let Some(cleanup) = cleanup
+                    && let Err(error) = cleanup()
+                {
+                    // 普通退出沿用既有语义：宿主清理失败只留诊断，不阻塞最终化。
+                    self.add_log("system", format!("宿主清理失败，继续退出：{error}"));
                 }
                 if self.lifecycle.mark_exited() {
                     Ok(completion)
@@ -1682,10 +1713,7 @@ impl Inner {
             .cancel_for_exit(crate::update::guard::EXIT_CANCEL_REASON)
             .await
         {
-            return Err(format!(
-                "取消启动器更新失败，退出已中止：{}",
-                error.message
-            ));
+            return Err(format!("取消启动器更新失败，退出已中止：{}", error.message));
         }
 
         // 1) 取消活动操作任务并终止它们拥有的外部子进程树；不等业务操作自然完成。
@@ -1705,22 +1733,24 @@ impl Inner {
             .clone()
             .filter(|run| Some(run.pid) == pid);
 
-        let completion = if cfg.keep_dsh_on_exit && state == RunState::Running && url.is_some() {
-            let url = url.expect("checked Some URL above");
-            self.retain_live_dsh(pid, &url, run.as_ref())?
-        } else {
-            let prior_pid = pid;
-            self.stop_process_checked().await?;
-            let after = self.status();
-            if after.pid.is_some() {
-                return Err(format!(
-                    "dsh 尚未停止（PID {}），无法完成退出",
-                    after.pid.unwrap_or_default()
-                ));
+        let completion = match url {
+            Some(url) if cfg.keep_dsh_on_exit && state == RunState::Running => {
+                self.retain_live_dsh(pid, &url, run.as_ref())?
             }
-            ExitCompletion::Stopped {
-                pid: prior_pid,
-                state: after.state,
+            _ => {
+                let prior_pid = pid;
+                self.stop_process_checked().await?;
+                let after = self.status();
+                if after.pid.is_some() {
+                    return Err(format!(
+                        "dsh 尚未停止（PID {}），无法完成退出",
+                        after.pid.unwrap_or_default()
+                    ));
+                }
+                ExitCompletion::Stopped {
+                    pid: prior_pid,
+                    state: after.state,
+                }
             }
         };
 
@@ -1761,10 +1791,7 @@ impl Inner {
             .append(true)
             .open(&run.log_path)
             .map_err(|error| {
-                format!(
-                    "dsh 持久运行日志不可写 {}：{error}",
-                    run.log_path.display()
-                )
+                format!("dsh 持久运行日志不可写 {}：{error}", run.log_path.display())
             })?;
         let record = RetainedRecord::new_retained(
             &self.config_path,
@@ -1791,7 +1818,9 @@ impl Inner {
 
     /// 重启：先停后启；升级进行中直接拒绝，避免误停正在升级的 dsh。
     pub async fn restart_process(self: &Arc<Self>) -> Result<Status, StartError> {
-        let control = self.lifecycle.acquire_process_control()
+        let control = self
+            .lifecycle
+            .acquire_process_control()
             .map_err(|error| StartError::new(error.http_status(), error.message()))?;
         if self.upgrade.lock().unwrap().running {
             return Err(StartError::new(
@@ -1799,9 +1828,11 @@ impl Inner {
                 "dsh 升级进行中，暂不能重启 dsh，请等待升级完成",
             ));
         }
-        self.stop_process_checked_permitted(&control).await.map_err(|error| {
-            StartError::new(500, format!("无法停止旧 dsh，未启动新的 dsh：{error}"))
-        })?;
+        self.stop_process_checked_permitted(&control)
+            .await
+            .map_err(|error| {
+                StartError::new(500, format!("无法停止旧 dsh，未启动新的 dsh：{error}"))
+            })?;
         let upgrade_guard = {
             let upgrade = self.upgrade.lock().unwrap();
             if upgrade.running {
@@ -1859,7 +1890,10 @@ impl Inner {
     pub fn try_admit_exit(&self, source: crate::lifecycle::ExitSource) -> ExitAdmission {
         let admission = self.lifecycle.try_admit_exit(source);
         // 已有守卫时再次退出只合并到同一弹框，不再广播状态；仍须聚焦已有守卫。
-        if matches!(&admission, ExitAdmission::GuardPending { created: false, .. }) {
+        if matches!(
+            &admission,
+            ExitAdmission::GuardPending { created: false, .. }
+        ) {
             let _ = self.request_host_show();
         }
         admission
@@ -1888,8 +1922,9 @@ impl Inner {
 
     /// 确认待处理守卫（一次性 id）；来自关闭弹框的 rememberQuit 在此刻落盘。
     pub fn confirm_guard(&self, guard_id: &str) -> Result<(), LifecycleError> {
-        self.lifecycle
-            .confirm_guard(guard_id, || self.persist_close_window_action(CloseWindowAction::Quit))
+        self.lifecycle.confirm_guard(guard_id, || {
+            self.persist_close_window_action(CloseWindowAction::Quit)
+        })
     }
 
     /// 退出确认弹框响应。
@@ -1898,10 +1933,9 @@ impl Inner {
         guard_id: &str,
         confirm: bool,
     ) -> Result<ExitResponseOutcome, LifecycleError> {
-        self.lifecycle
-            .exit_response(guard_id, confirm, || {
-                self.persist_close_window_action(CloseWindowAction::Quit)
-            })
+        self.lifecycle.exit_response(guard_id, confirm, || {
+            self.persist_close_window_action(CloseWindowAction::Quit)
+        })
     }
 
     pub fn abort_finalizing(&self) -> Result<(), LifecycleError> {
@@ -1958,10 +1992,11 @@ const RUN_LOG_STREAM: &str = "stdout";
 
 fn update_run_log_position(inner: &Inner, pid: u32, run_id: &str, position: u64) {
     let mut slot = inner.run.lock().unwrap();
-    if let Some(run) = slot.as_mut() {
-        if run.pid == pid && run.run_id == run_id {
-            run.log_position = position;
-        }
+    if let Some(run) = slot.as_mut()
+        && run.pid == pid
+        && run.run_id == run_id
+    {
+        run.log_position = position;
     }
 }
 
@@ -1991,13 +2026,10 @@ fn follow_persistent_log(
 /// 进程身份探活。进程消失或 PID 被复用时只收敛状态并清理，绝不发送信号。
 fn monitor_adopted_dsh(inner: Arc<Inner>, pid: u32, run_id: &str, mut follower: LogFollower) {
     let mut inaccessible_reported = false;
-    loop {
-        let Some(run) = inner
-            .dsh_run()
-            .filter(|run| run.pid == pid && run.run_id == run_id)
-        else {
-            break;
-        };
+    while let Some(run) = inner
+        .dsh_run()
+        .filter(|run| run.pid == pid && run.run_id == run_id)
+    {
         let Some(identity) = run.identity.clone() else {
             inner.add_log(
                 "system",
@@ -2082,10 +2114,7 @@ fn finish_adopted_dsh(inner: &Arc<Inner>, pid: u32, run_id: &str) {
         }
     }
     if let Err(error) = cleanup_result {
-        inner.add_log(
-            "system",
-            format!("清理已退出 dsh 的记录/日志失败：{error}"),
-        );
+        inner.add_log("system", format!("清理已退出 dsh 的记录/日志失败：{error}"));
     }
     inner.cleanup_orphan_artifacts();
     if stopped_by_user {
@@ -2190,18 +2219,18 @@ fn update_url(inner: &Arc<Inner>, pid: u32, url: String) {
         info.error = None;
         {
             let mut slot = inner.run.lock().unwrap();
-            if let Some(run) = slot.as_mut() {
-                if run.pid == pid {
-                    run.url = Some(url.clone());
-                    // spawn 后、exec 前立即观察可能拿到启动器/解释器切换前的身份。
-                    // dsh 打印 URL 说明真实进程已就绪，此时刷新为稳定身份，供保留/在线 stop 校验。
-                    // 接管的身份来自已验证的保留记录，绝不能被 PID 复用后的新进程覆盖。
-                    if run.origin == DshRunOrigin::Managed
-                        && let Ok(identity) = crate::retention::read_process_identity(pid)
-                        && identity.is_complete()
-                    {
-                        run.identity = Some(identity);
-                    }
+            if let Some(run) = slot.as_mut()
+                && run.pid == pid
+            {
+                run.url = Some(url.clone());
+                // spawn 后、exec 前立即观察可能拿到启动器/解释器切换前的身份。
+                // dsh 打印 URL 说明真实进程已就绪，此时刷新为稳定身份，供保留/在线 stop 校验。
+                // 接管的身份来自已验证的保留记录，绝不能被 PID 复用后的新进程覆盖。
+                if run.origin == DshRunOrigin::Managed
+                    && let Ok(identity) = crate::retention::read_process_identity(pid)
+                    && identity.is_complete()
+                {
+                    run.identity = Some(identity);
                 }
             }
         }
@@ -2280,10 +2309,7 @@ fn finish_process(
         None => Ok(()),
     };
     if let Err(error) = cleanup_result {
-        inner.add_log(
-            "system",
-            format!("清理已退出 dsh 的记录/日志失败：{error}"),
-        );
+        inner.add_log("system", format!("清理已退出 dsh 的记录/日志失败：{error}"));
     }
     inner.cleanup_orphan_artifacts();
     inner.add_log("system", message);
@@ -2511,10 +2537,16 @@ mod tests {
 
         // 主窗口已 Visible 时，重复的显式请求仍要逐次广播，不能被状态去重吞掉。
         assert!(inner.request_host_show());
-        assert!(matches!(rx.try_recv().unwrap(), AppEvent::HostShowRequested));
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            AppEvent::HostShowRequested
+        ));
         assert_eq!(inner.window_state().visibility, WindowVisibility::Visible);
         assert!(inner.request_host_show());
-        assert!(matches!(rx.try_recv().unwrap(), AppEvent::HostShowRequested));
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            AppEvent::HostShowRequested
+        ));
 
         inner.set_window_visibility(WindowVisibility::Unavailable);
         while rx.try_recv().is_ok() {}
@@ -2551,7 +2583,12 @@ mod tests {
         let stopped = tokio::time::timeout(Duration::from_secs(7), inner.stop_process())
             .await
             .expect("启动中调用停止应在超时内返回");
-        assert_eq!(stopped.state, RunState::Stopped, "error={:?}", stopped.error);
+        assert_eq!(
+            stopped.state,
+            RunState::Stopped,
+            "error={:?}",
+            stopped.error
+        );
         assert_eq!(stopped.pid, None);
         assert!(stopped.error.is_none());
         assert!(
@@ -2582,10 +2619,8 @@ mod tests {
     #[cfg(unix)]
     impl Cb27Workspace {
         fn new(label: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!(
-                "dsh-process-cb27-{}-{label}",
-                std::process::id()
-            ));
+            let dir = std::env::temp_dir()
+                .join(format!("dsh-process-cb27-{}-{label}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).expect("创建 CB-27 单测临时目录");
             Self(dir)
@@ -2715,10 +2750,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn cb27_spawn_fake(
-        events: &Path,
-        log_path: &Path,
-    ) -> (std::process::Child, u32, String) {
+    fn cb27_spawn_fake(events: &Path, log_path: &Path) -> (std::process::Child, u32, String) {
         use std::os::unix::process::CommandExt;
         let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests")
@@ -2733,10 +2765,9 @@ mod tests {
             .arg("--port")
             .arg(&port_text)
             .arg("--no-open");
-        for (key, value) in cb27_fake_env_pairs(
-            &events.to_string_lossy(),
-            &log_path.to_string_lossy(),
-        ) {
+        for (key, value) in
+            cb27_fake_env_pairs(&events.to_string_lossy(), &log_path.to_string_lossy())
+        {
             command.env(key, value);
         }
         command
@@ -2898,7 +2929,12 @@ mod tests {
         let stopped = tokio::time::timeout(Duration::from_secs(8), fixture.inner.stop_process())
             .await
             .expect("停止接管 dsh 不应超时");
-        assert_eq!(stopped.state, RunState::Stopped, "error={:?}", stopped.error);
+        assert_eq!(
+            stopped.state,
+            RunState::Stopped,
+            "error={:?}",
+            stopped.error
+        );
         assert_eq!(stopped.pid, None);
         assert_eq!(stopped.url, None);
         assert_eq!(stopped.exit_code, None);
@@ -2924,9 +2960,7 @@ mod tests {
             let events = dir.join("restart-events.jsonl");
             let mut text = String::from("#!/bin/sh");
             text.push('\n');
-            for (key, value) in
-                cb27_fake_env_pairs(&events.to_string_lossy(), "")
-            {
+            for (key, value) in cb27_fake_env_pairs(&events.to_string_lossy(), "") {
                 text.push_str(&format!("export {key}='{value}'"));
                 text.push('\n');
             }
@@ -2997,7 +3031,12 @@ mod tests {
         let stopped = tokio::time::timeout(Duration::from_secs(8), fixture.inner.stop_process())
             .await
             .expect("新 managed dsh 停止不应超时");
-        assert_eq!(stopped.state, RunState::Stopped, "error={:?}", stopped.error);
+        assert_eq!(
+            stopped.state,
+            RunState::Stopped,
+            "error={:?}",
+            stopped.error
+        );
         assert_eq!(stopped.pid, None);
         assert!(!new_run.log_path.exists());
         assert!(!retention::record_path(&fixture.config_path).exists());
@@ -3109,5 +3148,4 @@ mod tests {
         assert!(live_tmp.exists(), "其他存活 PID 的临时文件必须保留");
         drop(live_reaper);
     }
-
 }

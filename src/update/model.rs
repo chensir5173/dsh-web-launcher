@@ -74,8 +74,14 @@ impl UpdateManifest {
         if self.version.trim().is_empty() || self.tag.trim().is_empty() {
             return Err("更新清单缺少 version 或 tag".to_string());
         }
-        if self.version.chars().any(|c| c.is_whitespace() || c.is_control())
-            || self.tag.chars().any(|c| c.is_whitespace() || c.is_control())
+        if self
+            .version
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control())
+            || self
+                .tag
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control())
         {
             return Err("更新清单的 version 或 tag 含非法字符".to_string());
         }
@@ -119,8 +125,7 @@ impl CandidateSnapshot {
         {
             return Err("候选快照的 version 或 tag 含非法字符".to_string());
         }
-        if self.published_at.trim().is_empty()
-            || self.published_at.chars().any(|c| c.is_control())
+        if self.published_at.trim().is_empty() || self.published_at.chars().any(|c| c.is_control())
         {
             return Err("候选快照缺少合法的 publishedAt".to_string());
         }
@@ -134,7 +139,11 @@ impl CandidateSnapshot {
 
 /// 一次已结束检查的结果。失败不影响此前仍有效的候选快照。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "kebab-case", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
 pub enum CheckOutcome {
     /// 没有高于当前版本的正式版；可记录最高正式版用于展示。
     UpToDate { latest_version: Option<String> },
@@ -150,14 +159,17 @@ impl CheckOutcome {
     pub fn validate(&self) -> Result<(), String> {
         match self {
             Self::UpToDate { latest_version } => {
-                if let Some(v) = latest_version {
-                    if v.trim().is_empty() || v.chars().any(|c| c.is_whitespace() || c.is_control()) {
-                        return Err("最近检查的 latestVersion 无效".to_string());
-                    }
+                if let Some(v) = latest_version
+                    && (v.trim().is_empty()
+                        || v.chars().any(|c| c.is_whitespace() || c.is_control()))
+                {
+                    return Err("最近检查的 latestVersion 无效".to_string());
                 }
             }
             Self::Available { version } => {
-                if version.trim().is_empty() || version.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                if version.trim().is_empty()
+                    || version.chars().any(|c| c.is_whitespace() || c.is_control())
+                {
                     return Err("最近检查的候选版本无效".to_string());
                 }
             }
@@ -181,9 +193,7 @@ pub struct CheckRecord {
 
 impl CheckRecord {
     pub fn validate(&self) -> Result<(), String> {
-        if self.checked_at.trim().is_empty()
-            || self.checked_at.chars().any(|c| c.is_control())
-        {
+        if self.checked_at.trim().is_empty() || self.checked_at.chars().any(|c| c.is_control()) {
             return Err("最近检查缺少合法的 checkedAt".to_string());
         }
         self.outcome.validate()

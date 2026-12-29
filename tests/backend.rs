@@ -1,6 +1,10 @@
 //! 后端集成测试：真实绑定 127.0.0.1:0，用工作区内的假 dsh.cmd / npm.cmd shim
 //! 走通 HTTP API、SSE、静态托管、升级流程与 CLI 子命令。
 
+// `SERIAL` 互斥锁刻意覆盖整个异步测试体以串行化共享假 dsh 环境的测试，
+// 这是测试设计而非遗漏；关闭 await_holding_lock 告警。
+#![allow(clippy::await_holding_lock)]
+
 use dsh_web_launcher::api;
 use dsh_web_launcher::config::{self, Config};
 use dsh_web_launcher::http_client::{self, HttpResponse};
@@ -231,11 +235,13 @@ try {
 }
 
 fn base_config(dir: &Path, dsh: &Path) -> Config {
-    let mut cfg = Config::default();
-    cfg.dsh_path = Some(dsh.to_string_lossy().to_string());
-    cfg.auto_start = false;
-    cfg.open_window_on_launch = false;
-    cfg.log_buffer_size = 200;
+    let cfg = Config {
+        dsh_path: Some(dsh.to_string_lossy().to_string()),
+        auto_start: false,
+        open_window_on_launch: false,
+        log_buffer_size: 200,
+        ..Default::default()
+    };
     let _ = dir;
     cfg
 }
@@ -680,7 +686,7 @@ async fn api_core_flow_start_stop_restart_config_logs_sse_static() {
     }
 
     // logs 分页
-    let page = get_json(port, &format!("/api/logs?after=0&limit=1")).await;
+    let page = get_json(port, "/api/logs?after=0&limit=1").await;
     assert_eq!(page["lines"].as_array().unwrap().len(), 1);
     assert_eq!(page["lines"][0]["seq"], 1);
     assert_eq!(page["nextSeq"], 1);
@@ -1120,11 +1126,11 @@ async fn upgrade_stops_starting_dsh_before_npm_then_restarts_and_restores_on_fai
     let pid1 = st.pid.unwrap();
     let mut node_pid1 = 0u32;
     for _ in 0..80 {
-        if let Ok(text) = std::fs::read_to_string(&lock_pid) {
-            if let Ok(pid) = text.trim().parse::<u32>() {
-                node_pid1 = pid;
-                break;
-            }
+        if let Ok(text) = std::fs::read_to_string(&lock_pid)
+            && let Ok(pid) = text.trim().parse::<u32>()
+        {
+            node_pid1 = pid;
+            break;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
@@ -2012,13 +2018,9 @@ async fn plugins_disable_enable_batch_writes_pretty_manifest_and_is_idempotent()
         v["warning"].is_null(),
         "未运行 DSH 时 warning 应为 null：{v}"
     );
-    assert_eq!(
-        plugin_enabled(&v, "dsh-alpha"),
-        false,
-        "响应 plugins 应刷新：{v}"
-    );
-    assert_eq!(plugin_enabled(&v, "dsh-local"), false);
-    assert_eq!(plugin_enabled(&v, "dsh-beta"), false);
+    assert!(!plugin_enabled(&v, "dsh-alpha"), "响应 plugins 应刷新：{v}");
+    assert!(!plugin_enabled(&v, "dsh-local"));
+    assert!(!plugin_enabled(&v, "dsh-beta"));
     // 官方、其他未请求名保留在 bundles；非依赖名不出现
     let names = plugin_names(&v["plugins"]);
     assert_eq!(names.len(), 6, "plugins 只含 6 个第三方：{names:?}");
@@ -2061,7 +2063,7 @@ async fn plugins_disable_enable_batch_writes_pretty_manifest_and_is_idempotent()
     assert_eq!(v["restarted"], false);
     assert!(v["warning"].is_null());
     for name in ["dsh-alpha", "dsh-local", "dsh-beta"] {
-        assert_eq!(plugin_enabled(&v, name), true, "{name} 应开启：{v}");
+        assert!(plugin_enabled(&v, name), "{name} 应开启：{v}");
     }
     assert_eq!(find_plugin(&v["plugins"], "dsh-local")["version"], "1.0.0");
     let mut expected2 = original.clone();
@@ -2221,9 +2223,9 @@ async fn plugins_disable_enable_reject_invalid_requests_without_writing() {
     // 状态未变：alpha 仍开启、beta/local 仍关闭；未调用 dsh plugin
     let v = get_json(port, "/api/plugins").await;
     assert_eq!(v["error"], serde_json::Value::Null);
-    assert_eq!(plugin_enabled(&v, "dsh-alpha"), true);
-    assert_eq!(plugin_enabled(&v, "dsh-beta"), false);
-    assert_eq!(plugin_enabled(&v, "dsh-local"), false);
+    assert!(plugin_enabled(&v, "dsh-alpha"));
+    assert!(!plugin_enabled(&v, "dsh-beta"));
+    assert!(!plugin_enabled(&v, "dsh-local"));
     assert!(read_calls(&dir.join("dsh-plugin-calls.txt")).is_empty());
 }
 
@@ -2871,11 +2873,7 @@ async fn plugins_write_routes_reject_cross_origin_and_get_ignores_origin() {
     }
     assert_eq!(std::fs::read(&manifest_path).unwrap(), original_bytes);
     let v = get_json(port, "/api/plugins").await;
-    assert_eq!(
-        plugin_enabled(&v, "dsh-alpha"),
-        true,
-        "被拒写操作不应改变状态"
-    );
+    assert!(plugin_enabled(&v, "dsh-alpha"), "被拒写操作不应改变状态");
 
     // GET 不受 Origin 限制：带恶意 Origin 仍 200
     let resp = origin_get(port, "/api/plugins", "https://evil.example").await;
@@ -2886,7 +2884,7 @@ async fn plugins_write_routes_reject_cross_origin_and_get_ignores_origin() {
     );
     let v: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
     assert_eq!(v["error"], serde_json::Value::Null);
-    assert_eq!(plugin_enabled(&v, "dsh-alpha"), true);
+    assert!(plugin_enabled(&v, "dsh-alpha"));
     let resp = origin_get(
         port,
         "/api/plugins/versions?name=dsh-alpha",
@@ -2920,7 +2918,7 @@ async fn plugins_write_routes_reject_cross_origin_and_get_ignores_origin() {
     assert_eq!(v["changed"], serde_json::json!(["dsh-alpha"]), "{v}");
     assert_eq!(v["unchanged"], serde_json::json!([]));
     assert_eq!(v["restarted"], false);
-    assert_eq!(plugin_enabled(&v, "dsh-alpha"), false);
+    assert!(!plugin_enabled(&v, "dsh-alpha"));
     let saved = read_json(&manifest_path);
     assert_eq!(
         saved["dsh"]["profile"]["bundles"],
@@ -2943,7 +2941,7 @@ async fn plugins_write_routes_reject_cross_origin_and_get_ignores_origin() {
     );
     let v: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
     assert_eq!(v["changed"], serde_json::json!(["dsh-alpha"]), "{v}");
-    assert_eq!(plugin_enabled(&v, "dsh-alpha"), true);
+    assert!(plugin_enabled(&v, "dsh-alpha"));
     let saved = read_json(&manifest_path);
     assert_eq!(
         saved["dsh"]["profile"]["bundles"],
@@ -2996,7 +2994,7 @@ async fn plugins_runtime_active_operations_stop_and_restart_dsh() {
     assert_eq!(v["unchanged"], serde_json::json!([]));
     assert_eq!(v["restarted"], true, "运行中写操作应重启 dsh：{v}");
     assert!(v["warning"].is_null(), "重启成功不应有 warning：{v}");
-    assert_eq!(plugin_enabled(&v, "dsh-alpha"), false);
+    assert!(!plugin_enabled(&v, "dsh-alpha"));
     let st = wait_status(
         port,
         |s| s.state == RunState::Running && s.pid != Some(pid0),
@@ -3022,8 +3020,8 @@ async fn plugins_runtime_active_operations_stop_and_restart_dsh() {
     assert_eq!(v["unchanged"], serde_json::json!([]));
     assert_eq!(v["restarted"], true, "{v}");
     assert!(v["warning"].is_null(), "{v}");
-    assert_eq!(plugin_enabled(&v, "dsh-alpha"), true);
-    assert_eq!(plugin_enabled(&v, "dsh-local"), true);
+    assert!(plugin_enabled(&v, "dsh-alpha"));
+    assert!(plugin_enabled(&v, "dsh-local"));
     let st = wait_status(
         port,
         |s| s.state == RunState::Running && s.pid != Some(pid1),

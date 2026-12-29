@@ -22,9 +22,7 @@ use dsh_web_launcher::lifecycle::{
 };
 use dsh_web_launcher::process::{ExitCompletion, ExitReport, Inner, RunState};
 use dsh_web_launcher::update::guard::EXIT_CANCEL_REASON;
-use dsh_web_launcher::update::model::{
-    CandidateSnapshot, UpdateManifest, UpdatePackage,
-};
+use dsh_web_launcher::update::model::{CandidateSnapshot, UpdateManifest, UpdatePackage};
 use dsh_web_launcher::update::release::host_platform;
 use dsh_web_launcher::update::service::{
     InstallCancelFuture, InstallCompletion, InstallFuture, InstallOutcome, InstallRequest,
@@ -35,7 +33,7 @@ use dsh_web_launcher::update::transaction::{
     self as tx, LaunchContext, TransactionPhase, TransactionSpec,
 };
 use support::*;
-use tokio::sync::{oneshot, watch, Semaphore};
+use tokio::sync::{Semaphore, oneshot, watch};
 
 static ENV_LOCK: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync::Mutex::new(()));
 const TEST_VERSION: &str = "99.0.0";
@@ -89,14 +87,15 @@ fn baseline_env(env: &mut EnvRestore, dir: &TestDir) -> PathBuf {
 }
 
 fn config_for(keep_dsh_on_exit: bool) -> Config {
-    let mut cfg = Config::default();
-    cfg.auto_start = false;
-    cfg.open_window_on_launch = false;
-    cfg.log_buffer_size = 200;
-    cfg.port = Some(free_port() as i64);
-    cfg.dsh_path = Some(fake_dsh_entry().to_string_lossy().into_owned());
-    cfg.keep_dsh_on_exit = keep_dsh_on_exit;
-    cfg
+    Config {
+        auto_start: false,
+        open_window_on_launch: false,
+        log_buffer_size: 200,
+        port: Some(free_port() as i64),
+        dsh_path: Some(fake_dsh_entry().to_string_lossy().into_owned()),
+        keep_dsh_on_exit,
+        ..Default::default()
+    }
 }
 
 struct GroupCleanup {
@@ -130,8 +129,8 @@ fn force_kill_pid(pid: u32) {
     unsafe {
         use windows_sys::Win32::Foundation::CloseHandle;
         use windows_sys::Win32::System::Threading::{
-            OpenProcess, TerminateProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
-            PROCESS_TERMINATE,
+            OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess,
+            WaitForSingleObject,
         };
         let handle = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, 0, pid);
         if !handle.is_null() {
@@ -334,12 +333,7 @@ fn make_inner(
 ) -> (Arc<Inner>, Arc<AtomicBool>) {
     let config_path = dir.join("config.json");
     write_candidate(&config_path);
-    let inner = Inner::new(
-        config_path,
-        config_for(keep_dsh_on_exit),
-        free_port(),
-        None,
-    );
+    let inner = Inner::new(config_path, config_for(keep_dsh_on_exit), free_port(), None);
     inner.update_service().configure_update_install(install);
     let called = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&called);
@@ -391,7 +385,10 @@ fn start_fake_dsh(inner: &Arc<Inner>, dir: &TestDir) -> (u32, u32, GroupCleanup)
         .trim()
         .parse()
         .expect("fake-dsh PID 应为整数");
-    assert!(pid_alive(script_pid), "fake-dsh 脚本进程应存活，pid={script_pid}");
+    assert!(
+        pid_alive(script_pid),
+        "fake-dsh 脚本进程应存活，pid={script_pid}"
+    );
     let mut cleanup = cleanup;
     cleanup.also(script_pid);
     (pid, script_pid, cleanup)
@@ -418,15 +415,28 @@ fn assert_update_guard_view(inner: &Arc<Inner>, guard_id: &str, phase: &str) {
         guard.operations[0].kind,
         dsh_web_launcher::operations::OperationKind::LauncherUpdate
     );
-    assert_eq!(guard.update_will_abort, Some(true), "可取消更新应真实承诺中止");
+    assert_eq!(
+        guard.update_will_abort,
+        Some(true),
+        "可取消更新应真实承诺中止"
+    );
     let reason = guard.reason.expect("更新守卫必须有真实原因");
     assert!(
         reason.contains("退出将中止正在进行的启动器更新"),
         "守卫原因未说明更新将中止：{reason}"
     );
-    assert!(reason.contains(phase), "守卫原因缺少当前阶段 {phase}：{reason}");
-    assert!(!reason.contains("保留"), "更新守卫不得冒用保 dsh 承诺：{reason}");
-    assert!(!reason.contains("保持运行"), "更新守卫不得承诺更新或 dsh 保持运行：{reason}");
+    assert!(
+        reason.contains(phase),
+        "守卫原因缺少当前阶段 {phase}：{reason}"
+    );
+    assert!(
+        !reason.contains("保留"),
+        "更新守卫不得冒用保 dsh 承诺：{reason}"
+    );
+    assert!(
+        !reason.contains("保持运行"),
+        "更新守卫不得承诺更新或 dsh 保持运行：{reason}"
+    );
 }
 
 async fn wait_report(inner: &Arc<Inner>) -> ExitReport {
@@ -472,10 +482,15 @@ async fn all_exit_entries_guard_only_cancellable_update_and_cancel_guard_resumes
         // 重复同一入口和其他入口都只合并到同一个守卫，不确认/不取消更新。
         for repeated in [source, ExitSource::Menu, ExitSource::Signal] {
             match inner.try_admit_exit(repeated) {
-                ExitAdmission::GuardPending { guard_id: same, created: false } => {
+                ExitAdmission::GuardPending {
+                    guard_id: same,
+                    created: false,
+                } => {
                     assert_eq!(same, guard_id);
                 }
-                other => panic!("{source:?}/{repeated:?}: 重复退出应合并到同一守卫，实际 {other:?}"),
+                other => {
+                    panic!("{source:?}/{repeated:?}: 重复退出应合并到同一守卫，实际 {other:?}")
+                }
             }
         }
         assert_eq!(
@@ -485,8 +500,14 @@ async fn all_exit_entries_guard_only_cancellable_update_and_cancel_guard_resumes
         assert_eq!(inner.lifecycle.phase(), LifecyclePhase::Normal);
         assert_eq!(inner.lifecycle.registry().len(), 1, "取消守卫不得取消更新");
         let snap = inner.launcher_update_snapshot();
-        assert_eq!(snap.progress.as_ref().map(|p| p.transaction_id.as_str()), Some(transaction_id.as_str()));
-        assert_eq!(snap.progress.as_ref().map(|p| p.phase.as_str()), Some("downloading"));
+        assert_eq!(
+            snap.progress.as_ref().map(|p| p.transaction_id.as_str()),
+            Some(transaction_id.as_str())
+        );
+        assert_eq!(
+            snap.progress.as_ref().map(|p| p.phase.as_str()),
+            Some("downloading")
+        );
         assert!(snap.result.is_none(), "取消守卫不能写更新结果");
         let port = install.snapshot();
         assert!(port.cancel_calls.is_empty(), "取消守卫不得调用更新取消");
@@ -534,7 +555,10 @@ async fn all_exit_entries_guard_only_cancellable_update_and_cancel_guard_resumes
         )
         .expect("取消守卫后更新继续");
     let snap = inner.launcher_update_snapshot();
-    assert_eq!(snap.progress.as_ref().map(|p| p.phase.as_str()), Some("verifying"));
+    assert_eq!(
+        snap.progress.as_ref().map(|p| p.phase.as_str()),
+        Some("verifying")
+    );
     assert!(snap.result.is_none());
     assert_eq!(install.snapshot().cancel_calls.len(), 0);
 
@@ -553,7 +577,10 @@ async fn all_exit_entries_guard_only_cancellable_update_and_cancel_guard_resumes
     assert_eq!(guard.update_will_abort, Some(true));
     for repeated in [ExitSource::Signal, ExitSource::Signal, ExitSource::Tray] {
         match inner.try_admit_exit(repeated) {
-            ExitAdmission::GuardPending { guard_id, created: false } => assert_eq!(guard_id, blocked_guard),
+            ExitAdmission::GuardPending {
+                guard_id,
+                created: false,
+            } => assert_eq!(guard_id, blocked_guard),
             other => panic!("blockedNoUi 重复入口不得确认，实际 {other:?}"),
         }
     }
@@ -561,7 +588,11 @@ async fn all_exit_entries_guard_only_cancellable_update_and_cancel_guard_resumes
     assert!(install.snapshot().cancel_calls.is_empty());
     assert!(inner.launcher_update_snapshot().result.is_none());
     assert!(inner.lifecycle.set_ui_available(true));
-    let guard = inner.lifecycle.snapshot().exit_guard.expect("guard stays pending");
+    let guard = inner
+        .lifecycle
+        .snapshot()
+        .exit_guard
+        .expect("guard stays pending");
     assert_eq!(guard.id, blocked_guard);
     assert!(guard.blocked_reason.is_none());
     assert_eq!(inner.lifecycle.phase(), LifecyclePhase::GuardPending);
@@ -587,18 +618,30 @@ async fn confirmed_exit_waits_update_cleanup_then_keep_false_stops_and_records_a
 
     inner.confirm_guard(&guard_id).expect("确认退出守卫");
     assert_eq!(inner.lifecycle.phase(), LifecyclePhase::Finalizing);
-    assert!(inner.confirm_guard(&guard_id).is_err(), "确认必须一次性消费守卫");
-    assert_eq!(inner.try_admit_exit(ExitSource::Tray), ExitAdmission::Finalizing);
+    assert!(
+        inner.confirm_guard(&guard_id).is_err(),
+        "确认必须一次性消费守卫"
+    );
+    assert_eq!(
+        inner.try_admit_exit(ExitSource::Tray),
+        ExitAdmission::Finalizing
+    );
     assert!(inner.exit_response(&guard_id, true).is_err());
 
     let _rx = inner.start_exit_finalization().expect("启动唯一收尾任务");
     wait_cancel_entered(&install).await;
     assert!(pid_alive(dsh_pid), "端口清理确认前不得停止 dsh");
     assert_eq!(inner.status().state, RunState::Running);
-    assert!(!cleanup_called.load(Ordering::SeqCst), "清理确认前不得执行宿主清理");
+    assert!(
+        !cleanup_called.load(Ordering::SeqCst),
+        "清理确认前不得执行宿主清理"
+    );
     assert!(inner.exit_report().is_none(), "清理确认前不得发布退出报告");
     let snap = inner.launcher_update_snapshot();
-    assert_eq!(snap.progress.as_ref().map(|p| p.transaction_id.as_str()), Some(transaction_id.as_str()));
+    assert_eq!(
+        snap.progress.as_ref().map(|p| p.transaction_id.as_str()),
+        Some(transaction_id.as_str())
+    );
     assert!(snap.result.is_none(), "清理确认前不得先写取消结果");
     let mid = install.snapshot();
     assert!(mid.worker_alive && mid.artifact_present && !mid.cleaned);
@@ -617,7 +660,10 @@ async fn confirmed_exit_waits_update_cleanup_then_keep_false_stops_and_records_a
         other => panic!("keepDshOnExit=false 应停止 dsh，report={report:?}, other={other:?}"),
     }
     assert_eq!(inner.lifecycle.phase(), LifecyclePhase::Exited);
-    assert!(cleanup_called.load(Ordering::SeqCst), "普通收尾完成后才调用宿主清理");
+    assert!(
+        cleanup_called.load(Ordering::SeqCst),
+        "普通收尾完成后才调用宿主清理"
+    );
     assert!(
         wait_until(Duration::from_secs(5), || !pid_alive(dsh_pid)),
         "确认退出并完成更新清理后应停止 fake-dsh {dsh_pid}"
@@ -636,7 +682,11 @@ async fn confirmed_exit_waits_update_cleanup_then_keep_false_stops_and_records_a
     assert!(port.cleaned && !port.artifact_present && !port.worker_alive);
     let effects = port.side_effects;
     tokio::time::sleep(Duration::from_millis(80)).await;
-    assert_eq!(install.snapshot().side_effects, effects, "取消确认后不得再产生副作用");
+    assert_eq!(
+        install.snapshot().side_effects,
+        effects,
+        "取消确认后不得再产生副作用"
+    );
     let snap = inner.launcher_update_snapshot();
     assert!(snap.progress.is_none(), "取消完成后必须释放活动更新登记");
     let result = snap.result.expect("取消结果应保留");
@@ -644,9 +694,21 @@ async fn confirmed_exit_waits_update_cleanup_then_keep_false_stops_and_records_a
     assert_eq!(result.version, TEST_VERSION);
     assert_eq!(result.outcome, InstallOutcome::Cancelled);
     assert!(!result.phase.is_empty());
-    assert!(result.message.contains(EXIT_CANCEL_REASON), "结果缺少退出中止原因：{}", result.message);
-    assert!(result.message.contains("downloading"), "结果缺少取消时阶段：{}", result.message);
-    assert_eq!(inner.lifecycle.registry().len(), 0, "完成取消后更新操作必须解除登记");
+    assert!(
+        result.message.contains(EXIT_CANCEL_REASON),
+        "结果缺少退出中止原因：{}",
+        result.message
+    );
+    assert!(
+        result.message.contains("downloading"),
+        "结果缺少取消时阶段：{}",
+        result.message
+    );
+    assert_eq!(
+        inner.lifecycle.registry().len(),
+        0,
+        "完成取消后更新操作必须解除登记"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -671,7 +733,10 @@ async fn confirmed_exit_with_keep_true_retains_live_dsh_after_update_cleanup() {
     let report = wait_report(&inner).await;
     match &report.outcome {
         Ok(ExitCompletion::Retained { record, .. }) => {
-            assert_eq!(record.pid, dsh_pid, "有效配置 true 且 dsh Running 时必须走原 retain_live_dsh");
+            assert_eq!(
+                record.pid, dsh_pid,
+                "有效配置 true 且 dsh Running 时必须走原 retain_live_dsh"
+            );
         }
         other => panic!("keepDshOnExit=true 应保留 dsh，report={report:?}, other={other:?}"),
     }
@@ -681,7 +746,10 @@ async fn confirmed_exit_with_keep_true_retains_live_dsh_after_update_cleanup() {
         wait_until(Duration::from_secs(3), || pid_alive(dsh_pid)),
         "保留分支不得错误地杀掉或停止 dsh {dsh_pid}"
     );
-    assert!(pid_alive(script_pid), "保留分支不得杀掉 fake-dsh 脚本进程 {script_pid}");
+    assert!(
+        pid_alive(script_pid),
+        "保留分支不得杀掉 fake-dsh 脚本进程 {script_pid}"
+    );
     let port = install.snapshot();
     assert_eq!(port.cancel_calls.len(), 1);
     assert_eq!(port.cancel_calls[0].0, transaction_id);
@@ -711,14 +779,30 @@ async fn unconfirmed_port_cancel_aborts_exit_and_keeps_update_task_and_dsh_alive
     let _rx = inner.start_exit_finalization().expect("启动唯一收尾任务");
     let report = wait_report(&inner).await;
     let error = report.outcome.expect_err("端口未确认清理时退出必须失败");
-    assert!(error.contains("取消启动器更新失败，退出已中止"), "error={error}");
+    assert!(
+        error.contains("取消启动器更新失败，退出已中止"),
+        "error={error}"
+    );
     assert!(error.contains("模拟安装端口清理失败"), "error={error}");
-    assert_eq!(inner.lifecycle.phase(), LifecyclePhase::Normal, "失败后恢复 Normal 可重试退出");
-    assert!(!cleanup_called.load(Ordering::SeqCst), "中止退出不得执行宿主清理");
+    assert_eq!(
+        inner.lifecycle.phase(),
+        LifecyclePhase::Normal,
+        "失败后恢复 Normal 可重试退出"
+    );
+    assert!(
+        !cleanup_called.load(Ordering::SeqCst),
+        "中止退出不得执行宿主清理"
+    );
     assert!(pid_alive(dsh_pid), "中止退出不得停止或误杀 dsh");
-    assert!(pid_alive(script_pid), "中止退出不得停止或误杀 fake-dsh 脚本进程");
+    assert!(
+        pid_alive(script_pid),
+        "中止退出不得停止或误杀 fake-dsh 脚本进程"
+    );
     assert_eq!(inner.status().state, RunState::Running);
-    assert!(inner.lifecycle.snapshot().exit_guard.is_none(), "旧守卫 id 已被消费，不得复活");
+    assert!(
+        inner.lifecycle.snapshot().exit_guard.is_none(),
+        "旧守卫 id 已被消费，不得复活"
+    );
     assert!(inner.confirm_guard(&guard_id).is_err());
     let snap = inner.launcher_update_snapshot();
     let progress = snap.progress.expect("端口失败后活动更新必须保留");
@@ -726,7 +810,11 @@ async fn unconfirmed_port_cancel_aborts_exit_and_keeps_update_task_and_dsh_alive
     assert_eq!(progress.phase, "downloading");
     assert!(progress.cancellable);
     assert!(snap.result.is_none(), "端口未确认清理不得写取消结果");
-    assert_eq!(inner.lifecycle.registry().len(), 1, "更新操作登记不得错误释放");
+    assert_eq!(
+        inner.lifecycle.registry().len(),
+        1,
+        "更新操作登记不得错误释放"
+    );
     let port = install.snapshot();
     assert_eq!(port.cancel_calls.len(), 1);
     assert!(port.worker_alive && port.artifact_present && !port.cleaned);
@@ -738,14 +826,21 @@ async fn unconfirmed_port_cancel_aborts_exit_and_keeps_update_task_and_dsh_alive
     );
     // 重试退出得到全新的守卫，仍需用户再次明确确认。
     match inner.try_admit_exit(ExitSource::Tray) {
-        ExitAdmission::GuardPending { guard_id: retry, created: true } => {
+        ExitAdmission::GuardPending {
+            guard_id: retry,
+            created: true,
+        } => {
             assert_ne!(retry, guard_id);
             assert_update_guard_view(&inner, &retry, "downloading");
             inner.cancel_guard(&retry).expect("取消重试守卫");
         }
         other => panic!("失败后重试退出应新建守卫，实际 {other:?}"),
     }
-    assert_eq!(install.snapshot().cancel_calls.len(), 1, "取消新守卫不得再次调用端口取消");
+    assert_eq!(
+        install.snapshot().cancel_calls.len(),
+        1,
+        "取消新守卫不得再次调用端口取消"
+    );
     drop(dsh_cleanup);
 }
 
@@ -774,11 +869,22 @@ async fn non_cancellable_commit_phase_refuses_cancel_and_guard_view_flips_truthf
             false,
         )
         .expect("推进到提交阶段");
-    let guard = inner.lifecycle.snapshot().exit_guard.expect("同一守卫保持待确认");
+    let guard = inner
+        .lifecycle
+        .snapshot()
+        .exit_guard
+        .expect("同一守卫保持待确认");
     assert_eq!(guard.id, guard_id);
-    assert_eq!(guard.update_will_abort, Some(false), "提交阶段不得再承诺中止更新");
+    assert_eq!(
+        guard.update_will_abort,
+        Some(false),
+        "提交阶段不得再承诺中止更新"
+    );
     let reason = guard.reason.expect("不可取消更新原因");
-    assert!(!reason.contains("退出将中止"), "不可取消阶段不得说更新将中止：{reason}");
+    assert!(
+        !reason.contains("退出将中止"),
+        "不可取消阶段不得说更新将中止：{reason}"
+    );
     assert!(reason.contains("不会中止"), "应明确说明不会中止：{reason}");
     assert!(reason.contains("提交") || reason.contains("不可取消"));
     assert!(install.snapshot().cancel_calls.is_empty());
@@ -787,7 +893,10 @@ async fn non_cancellable_commit_phase_refuses_cancel_and_guard_view_flips_truthf
     let _rx = inner.start_exit_finalization().expect("启动唯一收尾任务");
     let report = wait_report(&inner).await;
     let error = report.outcome.expect_err("不可取消更新不能按普通退出清理");
-    assert!(error.contains("取消启动器更新失败，退出已中止"), "error={error}");
+    assert!(
+        error.contains("取消启动器更新失败，退出已中止"),
+        "error={error}"
+    );
     assert!(error.contains("不可取消"), "error={error}");
     assert_eq!(inner.lifecycle.phase(), LifecyclePhase::Normal);
     assert!(!cleanup_called.load(Ordering::SeqCst));
@@ -795,7 +904,10 @@ async fn non_cancellable_commit_phase_refuses_cancel_and_guard_view_flips_truthf
     assert!(pid_alive(script_pid));
     assert_eq!(inner.status().state, RunState::Running);
     let port = install.snapshot();
-    assert!(port.cancel_calls.is_empty(), "不可取消阶段绝不能调用端口取消或 abort");
+    assert!(
+        port.cancel_calls.is_empty(),
+        "不可取消阶段绝不能调用端口取消或 abort"
+    );
     assert!(port.worker_alive && port.artifact_present && !port.cleaned);
     let snap = inner.launcher_update_snapshot();
     let progress = snap.progress.expect("不可取消的活动更新必须保留");
@@ -803,7 +915,11 @@ async fn non_cancellable_commit_phase_refuses_cancel_and_guard_view_flips_truthf
     assert_eq!(progress.phase, "committing");
     assert!(!progress.cancellable);
     assert!(snap.result.is_none(), "不得写入 Cancelled 结果");
-    assert_eq!(inner.lifecycle.registry().len(), 1, "不可取消的操作登记必须保留");
+    assert_eq!(
+        inner.lifecycle.registry().len(),
+        1,
+        "不可取消的操作登记必须保留"
+    );
     drop(dsh_cleanup);
 }
 
@@ -826,30 +942,58 @@ async fn cleanup_confirmed_but_unpersistable_abort_blocks_exit_and_update_retry(
     inner.confirm_guard(&guard_id).expect("确认退出守卫");
     let _rx = inner.start_exit_finalization().expect("启动唯一收尾任务");
     let report = wait_report(&inner).await;
-    let error = report.outcome.expect_err("无法确认提交前中止时退出必须失败");
-    assert!(error.contains("取消启动器更新失败，退出已中止"), "error={error}");
+    let error = report
+        .outcome
+        .expect_err("无法确认提交前中止时退出必须失败");
+    assert!(
+        error.contains("取消启动器更新失败，退出已中止"),
+        "error={error}"
+    );
     assert!(error.contains("取消清理已由安装端口确认"), "error={error}");
     assert!(error.contains("无法确认取消发生在提交前"), "error={error}");
     assert_eq!(inner.lifecycle.phase(), LifecyclePhase::Normal);
     assert!(!cleanup_called.load(Ordering::SeqCst));
-    assert!(pid_alive(dsh_pid), "结果未能落盘时不得继续普通退出或停止 dsh");
-    assert!(pid_alive(script_pid), "结果未能落盘时不得停止 fake-dsh 脚本进程");
+    assert!(
+        pid_alive(dsh_pid),
+        "结果未能落盘时不得继续普通退出或停止 dsh"
+    );
+    assert!(
+        pid_alive(script_pid),
+        "结果未能落盘时不得停止 fake-dsh 脚本进程"
+    );
     assert_eq!(inner.status().state, RunState::Running);
     let port = install.snapshot();
     assert_eq!(port.cancel_calls.len(), 1);
-    assert!(port.cleaned && !port.artifact_present && !port.worker_alive, "端口清理已实际完成");
+    assert!(
+        port.cleaned && !port.artifact_present && !port.worker_alive,
+        "端口清理已实际完成"
+    );
     let snap = inner.launcher_update_snapshot();
     let progress = snap.progress.expect("未确认中止的活动更新不得被释放");
     assert_eq!(progress.transaction_id, transaction_id);
     assert_eq!(progress.phase, "cancel-unconfirmed");
-    assert!(!progress.cancellable, "未确认中止的更新不得继续声称可取消或可更新");
-    assert!(progress.detail.contains("无法确认取消发生在提交前"), "detail={}", progress.detail);
+    assert!(
+        !progress.cancellable,
+        "未确认中止的更新不得继续声称可取消或可更新"
+    );
+    assert!(
+        progress.detail.contains("无法确认取消发生在提交前"),
+        "detail={}",
+        progress.detail
+    );
     assert!(snap.result.is_none(), "不得写入虚假的 Cancelled 结果");
-    assert_eq!(inner.lifecycle.registry().len(), 1, "未确认中止时操作登记必须保留");
+    assert_eq!(
+        inner.lifecycle.registry().len(),
+        1,
+        "未确认中止时操作登记必须保留"
+    );
 
     // 再次退出不调用端口取消：实时守卫视图显示不可取消，确认后仍安全中止退出。
     match inner.try_admit_exit(ExitSource::Tray) {
-        ExitAdmission::GuardPending { guard_id, created: true } => {
+        ExitAdmission::GuardPending {
+            guard_id,
+            created: true,
+        } => {
             let guard = inner.lifecycle.snapshot().exit_guard.expect("retry guard");
             assert_eq!(guard.id, guard_id);
             assert_eq!(guard.update_will_abort, Some(false));
@@ -860,15 +1004,27 @@ async fn cleanup_confirmed_but_unpersistable_abort_blocks_exit_and_update_retry(
     }
     let _rx = inner.start_exit_finalization().expect("重试收尾");
     let report = wait_report(&inner).await;
-    let error = report.outcome.expect_err("cancel-unconfirmed 更新仍阻断普通退出");
-    assert!(error.contains("取消启动器更新失败，退出已中止"), "error={error}");
+    let error = report
+        .outcome
+        .expect_err("cancel-unconfirmed 更新仍阻断普通退出");
+    assert!(
+        error.contains("取消启动器更新失败，退出已中止"),
+        "error={error}"
+    );
     assert!(error.contains("不可取消"), "error={error}");
     assert_eq!(inner.lifecycle.phase(), LifecyclePhase::Normal);
     assert!(!cleanup_called.load(Ordering::SeqCst));
     assert!(pid_alive(dsh_pid));
-    assert_eq!(install.snapshot().cancel_calls.len(), 1, "重试不得再次调用端口取消");
+    assert_eq!(
+        install.snapshot().cancel_calls.len(),
+        1,
+        "重试不得再次调用端口取消"
+    );
     let snap = inner.launcher_update_snapshot();
-    assert_eq!(snap.progress.as_ref().map(|p| p.phase.as_str()), Some("cancel-unconfirmed"));
+    assert_eq!(
+        snap.progress.as_ref().map(|p| p.phase.as_str()),
+        Some("cancel-unconfirmed")
+    );
     assert!(snap.result.is_none());
     assert_eq!(inner.lifecycle.registry().len(), 1);
     drop(dsh_cleanup);
@@ -884,12 +1040,9 @@ async fn persisted_precommit_abort_is_reported_with_exit_reason_and_phase() {
     let (inner, cleanup_called) = make_inner(&dir, false, Arc::clone(&install));
     let transaction_id = start_update(&inner);
     let config_path = dir.join("config.json");
-    let launch_context = LaunchContext::for_current_process(
-        &config_path,
-        env!("CARGO_PKG_VERSION"),
-        &[],
-    )
-    .expect("launch context");
+    let launch_context =
+        LaunchContext::for_current_process(&config_path, env!("CARGO_PKG_VERSION"), &[])
+            .expect("launch context");
     let spec = TransactionSpec {
         transaction_id: Some(transaction_id.clone()),
         version: TEST_VERSION.to_string(),
@@ -909,7 +1062,11 @@ async fn persisted_precommit_abort_is_reported_with_exit_reason_and_phase() {
     assert!(!cleanup_called.load(Ordering::SeqCst));
     install.allow_cleanup();
     let report = wait_report(&inner).await;
-    assert!(report.outcome.is_ok(), "无 dsh 时取消并持久中止后应完成普通收尾：{:?}", report);
+    assert!(
+        report.outcome.is_ok(),
+        "无 dsh 时取消并持久中止后应完成普通收尾：{:?}",
+        report
+    );
     assert_eq!(inner.lifecycle.phase(), LifecyclePhase::Exited);
     assert!(cleanup_called.load(Ordering::SeqCst));
     let snap = inner.launcher_update_snapshot();
@@ -918,8 +1075,16 @@ async fn persisted_precommit_abort_is_reported_with_exit_reason_and_phase() {
     assert_eq!(result.transaction_id, transaction_id);
     assert_eq!(result.outcome, InstallOutcome::Cancelled);
     assert_eq!(result.phase, "aborted");
-    assert!(result.message.contains(EXIT_CANCEL_REASON), "message={}", result.message);
-    assert!(result.message.contains("downloading"), "message={}", result.message);
+    assert!(
+        result.message.contains(EXIT_CANCEL_REASON),
+        "message={}",
+        result.message
+    );
+    assert!(
+        result.message.contains("downloading"),
+        "message={}",
+        result.message
+    );
     assert_eq!(install.snapshot().cancel_calls.len(), 1);
     let persisted: serde_json::Value = serde_json::from_str(
         &fs::read_to_string(txdir.join(tx::STATE_FILE)).expect("read persisted state"),
@@ -927,8 +1092,16 @@ async fn persisted_precommit_abort_is_reported_with_exit_reason_and_phase() {
     .expect("parse persisted state");
     assert_eq!(persisted["phase"], "aborted");
     assert_eq!(persisted["result"]["outcome"], "aborted");
-    let message = persisted["result"]["message"].as_str().expect("persisted message");
-    assert!(message.contains(EXIT_CANCEL_REASON), "persisted message={message}");
-    assert!(message.contains("downloading"), "persisted message={message}");
+    let message = persisted["result"]["message"]
+        .as_str()
+        .expect("persisted message");
+    assert!(
+        message.contains(EXIT_CANCEL_REASON),
+        "persisted message={message}"
+    );
+    assert!(
+        message.contains("downloading"),
+        "persisted message={message}"
+    );
     assert_eq!(inner.lifecycle.registry().len(), 0);
 }

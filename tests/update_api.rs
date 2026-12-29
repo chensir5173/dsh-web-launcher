@@ -4,40 +4,41 @@ mod support;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dsh_web_launcher::api;
-use dsh_web_launcher::config::{save_config_atomic, Config};
+use dsh_web_launcher::config::{Config, save_config_atomic};
 use dsh_web_launcher::hosttoken::HOST_TOKEN_HEADER;
 use dsh_web_launcher::operations::NewOperation;
 use dsh_web_launcher::process::{AppEvent, Inner};
 use dsh_web_launcher::update::release::{
-    canonical_asset_url, host_platform, release_page_url, releases_page_url, MANIFEST_ASSET_NAME,
+    MANIFEST_ASSET_NAME, canonical_asset_url, host_platform, release_page_url, releases_page_url,
 };
 use dsh_web_launcher::update::service::{
     InstallCompletion, InstallFuture, InstallOutcome, InstallRequest, UpdateInstall, UpdateService,
 };
 use dsh_web_launcher::update::store;
 use dsh_web_launcher::update::transport::{HttpFuture, HttpReply, HttpRequest, HttpTransport};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use support::TestDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{oneshot, Semaphore};
+use tokio::sync::{Semaphore, oneshot};
 use tokio::task::JoinHandle;
 
 const WAIT: Duration = Duration::from_secs(8);
 const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 fn standard_config(auto_check: bool) -> Config {
-    let mut cfg = Config::default();
-    cfg.auto_start = false;
-    cfg.open_window_on_launch = false;
-    cfg.log_buffer_size = 200;
-    cfg.auto_check_launcher_updates = auto_check;
-    cfg
+    Config {
+        auto_start: false,
+        open_window_on_launch: false,
+        log_buffer_size: 200,
+        auto_check_launcher_updates: auto_check,
+        ..Default::default()
+    }
 }
 
 #[derive(Clone)]
@@ -67,7 +68,10 @@ struct FakeTransport {
 impl FakeTransport {
     fn new() -> Self {
         Self {
-            state: Mutex::new(FakeState { routes: HashMap::new(), requests: Vec::new() }),
+            state: Mutex::new(FakeState {
+                routes: HashMap::new(),
+                requests: Vec::new(),
+            }),
             hold: AtomicBool::new(false),
             release: Semaphore::new(0),
         }
@@ -91,7 +95,13 @@ impl FakeTransport {
     }
 
     fn requested_urls(&self) -> Vec<String> {
-        self.state.lock().unwrap().requests.iter().map(|r| r.url.clone()).collect()
+        self.state
+            .lock()
+            .unwrap()
+            .requests
+            .iter()
+            .map(|r| r.url.clone())
+            .collect()
     }
 }
 
@@ -99,7 +109,11 @@ impl HttpTransport for FakeTransport {
     fn get(&self, request: HttpRequest) -> HttpFuture<'_> {
         Box::pin(async move {
             if self.hold.load(Ordering::SeqCst) {
-                let permit = self.release.acquire().await.expect("假传输的释放信号量未关闭");
+                let permit = self
+                    .release
+                    .acquire()
+                    .await
+                    .expect("假传输的释放信号量未关闭");
                 permit.forget();
             }
             let mut state = self.state.lock().unwrap();
@@ -115,7 +129,11 @@ impl HttpTransport for FakeTransport {
 }
 
 fn json_reply(value: &Value) -> HttpReply {
-    HttpReply { status: 200, body: serde_json::to_vec(value).unwrap(), ..Default::default() }
+    HttpReply {
+        status: 200,
+        body: serde_json::to_vec(value).unwrap(),
+        ..Default::default()
+    }
 }
 
 fn setup_candidate(fake: &FakeTransport, version: &str) -> CandidateSpec {
@@ -139,7 +157,14 @@ fn setup_candidate(fake: &FakeTransport, version: &str) -> CandidateSpec {
     let manifest_bytes = serde_json::to_vec(&manifest).unwrap();
     let manifest_len = manifest_bytes.len() as u64;
     let manifest_url = canonical_asset_url(&tag, MANIFEST_ASSET_NAME).unwrap();
-    fake.route(manifest_url.clone(), HttpReply { status: 200, body: manifest_bytes, ..Default::default() });
+    fake.route(
+        manifest_url.clone(),
+        HttpReply {
+            status: 200,
+            body: manifest_bytes,
+            ..Default::default()
+        },
+    );
     let release = json!({
         "id": 42,
         "tag_name": tag,
@@ -174,7 +199,10 @@ struct PendingInstall {
 
 impl PendingInstall {
     fn new() -> Arc<Self> {
-        Arc::new(Self { requests: Mutex::new(Vec::new()), sender: Mutex::new(None) })
+        Arc::new(Self {
+            requests: Mutex::new(Vec::new()),
+            sender: Mutex::new(None),
+        })
     }
 
     fn request_count(&self) -> usize {
@@ -182,7 +210,12 @@ impl PendingInstall {
     }
 
     fn complete(&self, outcome: InstallOutcome, phase: &str, message: &str) {
-        let sender = self.sender.lock().unwrap().take().expect("安装端口应有一个在途请求");
+        let sender = self
+            .sender
+            .lock()
+            .unwrap()
+            .take()
+            .expect("安装端口应有一个在途请求");
         sender
             .send(InstallCompletion {
                 outcome,
@@ -274,12 +307,21 @@ async fn harness(label: &str, auto_check: bool, version: &str) -> ApiHarness {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let inner = Inner::new(config_path.clone(), cfg, port, None);
-    inner.update_service().configure_update_transport(fake.clone());
+    inner
+        .update_service()
+        .configure_update_transport(fake.clone());
     let app = api::build_router(Arc::clone(&inner));
     let server = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
-    ApiHarness { config_path, fake, spec, port, inner, server }
+    ApiHarness {
+        config_path,
+        fake,
+        spec,
+        port,
+        inner,
+        server,
+    }
 }
 
 async fn http_raw(
@@ -291,7 +333,8 @@ async fn http_raw(
 ) -> (u16, String) {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     let payload = body.unwrap_or("");
-    let mut request = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n");
+    let mut request =
+        format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n");
     for (name, value) in headers {
         request.push_str(&format!("{name}: {value}\r\n"));
     }
@@ -325,7 +368,14 @@ fn parse_json(raw: &str) -> Value {
 }
 
 async fn post_json(port: u16, token: &str, path: &str, body: &str) -> (u16, Value) {
-    let (status, raw) = http_raw(port, "POST", path, &[(HOST_TOKEN_HEADER, token)], Some(body)).await;
+    let (status, raw) = http_raw(
+        port,
+        "POST",
+        path,
+        &[(HOST_TOKEN_HEADER, token)],
+        Some(body),
+    )
+    .await;
     (status, parse_json(&raw))
 }
 
@@ -356,7 +406,10 @@ async fn wait_for_install_requests(install: &PendingInstall, expected: usize) {
             return;
         }
         if tokio::time::Instant::now() >= deadline {
-            panic!("等待安装端口收到 {expected} 个请求超时，当前 {}", install.request_count());
+            panic!(
+                "等待安装端口收到 {expected} 个请求超时，当前 {}",
+                install.request_count()
+            );
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
@@ -366,13 +419,17 @@ fn assert_error(value: &Value, expected_status: u16, expected_code: &str, status
     assert_eq!(status, expected_status, "响应错误：{value}");
     assert_eq!(value["code"], expected_code, "响应错误：{value}");
     assert!(
-        value["error"].as_str().is_some_and(|message| !message.is_empty()),
+        value["error"]
+            .as_str()
+            .is_some_and(|message| !message.is_empty()),
         "错误必须带面向用户的 message：{value}"
     );
 }
 
 fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack.windows(needle.len()).position(|window| window == needle)
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
 }
 
 struct SseProbe {
@@ -385,13 +442,19 @@ impl SseProbe {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         let request = "GET /api/events HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: text/event-stream\r\nConnection: keep-alive\r\n\r\n";
         stream.write_all(request.as_bytes()).await.unwrap();
-        let mut probe = Self { stream, buf: Vec::new() };
+        let mut probe = Self {
+            stream,
+            buf: Vec::new(),
+        };
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         loop {
             if let Some(end) = find_subslice(&probe.buf, b"\r\n\r\n") {
                 let header = String::from_utf8_lossy(&probe.buf[..end]).into_owned();
                 assert!(header.starts_with("HTTP/1.1 200"), "SSE 连接失败：{header}");
-                assert!(header.to_ascii_lowercase().contains("text/event-stream"), "SSE 响应头：{header}");
+                assert!(
+                    header.to_ascii_lowercase().contains("text/event-stream"),
+                    "SSE 响应头：{header}"
+                );
                 break;
             }
             probe.read_more(deadline).await;
@@ -405,14 +468,21 @@ impl SseProbe {
             .await
             .expect("等待 SSE 数据超时")
             .unwrap_or_else(|error| panic!("读取 SSE 失败：{error}"));
-        assert!(count > 0, "SSE 在期望事件到达前关闭：{:?}", String::from_utf8_lossy(&self.buf));
+        assert!(
+            count > 0,
+            "SSE 在期望事件到达前关闭：{:?}",
+            String::from_utf8_lossy(&self.buf)
+        );
         self.buf.extend_from_slice(&chunk[..count]);
     }
 
     async fn wait_for_marks(&mut self, marks: &[&[u8]], timeout: Duration) -> String {
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
-            if marks.iter().all(|mark| find_subslice(&self.buf, mark).is_some()) {
+            if marks
+                .iter()
+                .all(|mark| find_subslice(&self.buf, mark).is_some())
+            {
                 return String::from_utf8_lossy(&self.buf).into_owned();
             }
             self.read_more(deadline).await;
@@ -438,7 +508,11 @@ async fn snapshot_get_is_read_only_and_actions_require_exact_host_token_and_vali
     assert!(before["warning"].is_null());
     let instance = before["instanceId"].as_str().unwrap();
     assert_eq!(instance.len(), 32);
-    assert!(instance.chars().all(|c| c.is_ascii_digit() || (c.is_ascii_lowercase() && c.is_ascii_hexdigit())));
+    assert!(
+        instance
+            .chars()
+            .all(|c| c.is_ascii_digit() || (c.is_ascii_lowercase() && c.is_ascii_hexdigit()))
+    );
     assert_ne!(instance, token);
     assert!(!before.to_string().contains(&token));
     assert_eq!(h.fake.request_count(), 0);
@@ -456,7 +530,14 @@ async fn snapshot_get_is_read_only_and_actions_require_exact_host_token_and_vali
         assert_error(&error, 401, "host_token_required", status);
         assert!(!raw.contains(&token));
         // 错凭据。
-        let (status, raw) = http_raw(h.port, "POST", path, &[(HOST_TOKEN_HEADER, "wrong-token")], Some(body)).await;
+        let (status, raw) = http_raw(
+            h.port,
+            "POST",
+            path,
+            &[(HOST_TOKEN_HEADER, "wrong-token")],
+            Some(body),
+        )
+        .await;
         let error = parse_json(&raw);
         assert_error(&error, 401, "host_token_required", status);
         // 重复的同一凭据头也不是恰好一个值。
@@ -464,7 +545,10 @@ async fn snapshot_get_is_read_only_and_actions_require_exact_host_token_and_vali
             h.port,
             "POST",
             path,
-            &[(HOST_TOKEN_HEADER, token.as_str()), (HOST_TOKEN_HEADER, token.as_str())],
+            &[
+                (HOST_TOKEN_HEADER, token.as_str()),
+                (HOST_TOKEN_HEADER, token.as_str()),
+            ],
             Some(body),
         )
         .await;
@@ -476,18 +560,34 @@ async fn snapshot_get_is_read_only_and_actions_require_exact_host_token_and_vali
     let invalid = [
         ("/api/launcher-update/check", r#"{"unknown":true}"#),
         ("/api/launcher-update/check", "not-json"),
-        ("/api/launcher-update/ignore", r#"{"version":"9.9.9","extra":1}"#),
+        (
+            "/api/launcher-update/ignore",
+            r#"{"version":"9.9.9","extra":1}"#,
+        ),
         ("/api/launcher-update/ignore", r#"{"version":"   "}"#),
         ("/api/launcher-update/ignore", r#"{"version":""}"#),
-        ("/api/launcher-update/start", r#"{"version":"9.9.9","unknown":1}"#),
-        ("/api/launcher-update/start", r#"{"version":"","transactionId":"x"}"#),
-        ("/api/launcher-update/start", r#"{"version":"9.9.9","transactionId":"  "}"#),
+        (
+            "/api/launcher-update/start",
+            r#"{"version":"9.9.9","unknown":1}"#,
+        ),
+        (
+            "/api/launcher-update/start",
+            r#"{"version":"","transactionId":"x"}"#,
+        ),
+        (
+            "/api/launcher-update/start",
+            r#"{"version":"9.9.9","transactionId":"  "}"#,
+        ),
     ];
     for (path, body) in invalid {
         let (status, error) = h.post(path, body).await;
         assert_error(&error, 422, "invalid_request", status);
     }
-    for path in ["/api/launcher-update/check", "/api/launcher-update/ignore", "/api/launcher-update/start"] {
+    for path in [
+        "/api/launcher-update/check",
+        "/api/launcher-update/ignore",
+        "/api/launcher-update/start",
+    ] {
         let oversized = " ".repeat(8193);
         let (status, error) = h.post(path, &oversized).await;
         assert_error(&error, 413, "request_too_large", status);
@@ -512,15 +612,22 @@ async fn manual_check_persists_candidate_and_emits_launcher_update_notification(
     let h = harness("update-api-check", false, "9.9.9").await;
     let token = h.token();
     let mut sse = SseProbe::connect(h.port).await;
-    sse.wait_for_marks(&[b"event: status"], Duration::from_secs(5)).await;
+    sse.wait_for_marks(&[b"event: status"], Duration::from_secs(5))
+        .await;
 
     h.fake.pause_requests();
     let (status, accepted) = h.post("/api/launcher-update/check", "").await;
     assert_eq!(status, 200);
-    assert_eq!(accepted["check"]["inProgress"], true, "手动检查应立刻处于在途状态：{accepted}");
+    assert_eq!(
+        accepted["check"]["inProgress"], true,
+        "手动检查应立刻处于在途状态：{accepted}"
+    );
     assert_eq!(accepted["check"]["trigger"], "manual");
     let marked = sse
-        .wait_for_marks(&[b"event: launcher-update", b"data: {}"], Duration::from_secs(5))
+        .wait_for_marks(
+            &[b"event: launcher-update", b"data: {}"],
+            Duration::from_secs(5),
+        )
         .await;
     assert!(marked.contains("event: launcher-update"));
     h.fake.release_requests();
@@ -543,8 +650,15 @@ async fn manual_check_persists_candidate_and_emits_launcher_update_notification(
     assert!(candidate["missingPlatformReason"].is_null());
     assert_eq!(candidate["ignored"], false);
     assert_eq!(candidate["canStart"], true);
-    assert_eq!(snap["check"]["outcome"], json!({"kind": "available", "version": "9.9.9"}));
-    assert!(snap["check"]["lastCheckedAt"].as_str().is_some_and(|s| !s.is_empty()));
+    assert_eq!(
+        snap["check"]["outcome"],
+        json!({"kind": "available", "version": "9.9.9"})
+    );
+    assert!(
+        snap["check"]["lastCheckedAt"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
     assert!(snap["check"]["manualFailure"].is_null());
     assert_eq!(snap["autoCheckEnabled"], false);
     assert!(snap["blockedReason"].is_null());
@@ -553,14 +667,21 @@ async fn manual_check_persists_candidate_and_emits_launcher_update_notification(
     assert!(!snap.to_string().contains(&token));
 
     let urls = h.fake.requested_urls();
-    assert_eq!(urls, vec![releases_page_url(1), h.spec.manifest_url.clone()]);
+    assert_eq!(
+        urls,
+        vec![releases_page_url(1), h.spec.manifest_url.clone()]
+    );
     let stored = store::load_state(&h.config_path).unwrap();
     let stored_candidate = stored.candidate.expect("检查成功应保存候选快照");
     assert_eq!(stored_candidate.version, "9.9.9");
     assert!(stored.last_check.is_some(), "最近检查结果应保存");
     assert!(stored.ignored_versions.is_empty());
     assert!(h.config_path.parent().unwrap().join("updater").exists());
-    assert_eq!(h.snapshot().await, snap, "重连读取只返回同一快照，不应触发检查");
+    assert_eq!(
+        h.snapshot().await,
+        snap,
+        "重连读取只返回同一快照，不应触发检查"
+    );
     assert_eq!(h.fake.request_count(), 2);
 }
 
@@ -579,7 +700,10 @@ async fn ignore_requires_confirmed_candidate_persists_across_restart_and_manual_
     assert_eq!(status, 200, "忽略当前候选应成功：{ignored}");
     assert_eq!(ignored["candidate"]["ignored"], true);
     assert_eq!(ignored["candidate"]["canStart"], false);
-    assert_eq!(ignored["check"]["outcome"], json!({"kind": "available", "version": "9.9.9"}));
+    assert_eq!(
+        ignored["check"]["outcome"],
+        json!({"kind": "available", "version": "9.9.9"})
+    );
     let stored = store::load_state(&h.config_path).unwrap();
     assert_eq!(stored.ignored_versions, vec!["9.9.9".to_string()]);
     assert!(stored.candidate.is_some());
@@ -592,7 +716,9 @@ async fn ignore_requires_confirmed_candidate_persists_across_restart_and_manual_
     assert_eq!(restarted["candidate"]["canStart"], false);
 
     let install = PendingInstall::new();
-    h.inner.update_service().configure_update_install(install.clone());
+    h.inner
+        .update_service()
+        .configure_update_install(install.clone());
     let (status, error) = h.post("/api/launcher-update/start", &ignore_body).await;
     assert_error(&error, 409, "candidate_ignored", status);
     assert_eq!(install.request_count(), 0);
@@ -608,9 +734,15 @@ async fn ignore_requires_confirmed_candidate_persists_across_restart_and_manual_
         })
         .await;
     assert_eq!(refreshed["candidate"]["canStart"], true);
-    assert_eq!(refreshed["check"]["outcome"], json!({"kind": "available", "version": "9.9.9"}));
+    assert_eq!(
+        refreshed["check"]["outcome"],
+        json!({"kind": "available", "version": "9.9.9"})
+    );
     let stored = store::load_state(&h.config_path).unwrap();
-    assert!(stored.ignored_versions.is_empty(), "同版本的手动检查成功应清除忽略：{stored:?}");
+    assert!(
+        stored.ignored_versions.is_empty(),
+        "同版本的手动检查成功应清除忽略：{stored:?}"
+    );
 }
 
 #[tokio::test]
@@ -618,7 +750,11 @@ async fn config_update_pushes_auto_check_setting_into_running_scheduler() {
     let h = harness("update-api-auto-config", false, "9.9.9").await;
     h.inner.update_service().start_background();
     tokio::time::sleep(Duration::from_millis(250)).await;
-    assert_eq!(h.fake.request_count(), 0, "autoCheck=false 时启动后不应自动检查");
+    assert_eq!(
+        h.fake.request_count(),
+        0,
+        "autoCheck=false 时启动后不应自动检查"
+    );
     assert_eq!(h.snapshot().await["autoCheckEnabled"], false);
 
     let enabled = standard_config(true);
@@ -642,7 +778,10 @@ async fn config_update_pushes_auto_check_setting_into_running_scheduler() {
                 && snap["check"]["inProgress"] == false
         })
         .await;
-    assert_eq!(snap["check"]["outcome"], json!({"kind": "available", "version": "9.9.9"}));
+    assert_eq!(
+        snap["check"]["outcome"],
+        json!({"kind": "available", "version": "9.9.9"})
+    );
     assert!(h.fake.request_count() > 0);
 
     let disabled = standard_config(false);
@@ -650,10 +789,17 @@ async fn config_update_pushes_auto_check_setting_into_running_scheduler() {
     let (status, raw) = http_raw(h.port, "PUT", "/api/config", &[], Some(&payload)).await;
     assert_eq!(status, 200, "保存关闭自动检查的配置失败：{raw}");
     let snap = h.wait_for(|snap| snap["autoCheckEnabled"] == false).await;
-    assert_eq!(snap["candidate"]["version"], "9.9.9", "关闭自动检查不应丢弃已有候选");
+    assert_eq!(
+        snap["candidate"]["version"], "9.9.9",
+        "关闭自动检查不应丢弃已有候选"
+    );
     let requests_before = h.fake.request_count();
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(h.fake.request_count(), requests_before, "关闭后不应再启动自动检查");
+    assert_eq!(
+        h.fake.request_count(),
+        requests_before,
+        "关闭后不应再启动自动检查"
+    );
 }
 
 #[tokio::test]
@@ -665,12 +811,17 @@ async fn default_install_port_refuses_start_without_consuming_transaction_or_cha
     assert_error(&error, 503, "update_unavailable", status);
     assert!(error["error"].as_str().unwrap().contains("尚未接入"));
     let after = h.snapshot().await;
-    assert_eq!(after, available, "未接线端口拒绝不应改变进度、结果或候选状态");
+    assert_eq!(
+        after, available,
+        "未接线端口拒绝不应改变进度、结果或候选状态"
+    );
     assert!(after["result"].is_null());
     assert!(after["progress"].is_null());
 
     let install = PendingInstall::new();
-    h.inner.update_service().configure_update_install(install.clone());
+    h.inner
+        .update_service()
+        .configure_update_install(install.clone());
     let (status, started) = h.post("/api/launcher-update/start", &body).await;
     assert_eq!(status, 200, "注入端口后的首次更新应被接受：{started}");
     let tx = started["progress"]["transactionId"].as_str().unwrap();
@@ -685,11 +836,16 @@ async fn wired_start_is_idempotent_by_transaction_and_success_is_read_from_snaps
     let available = h.ensure_candidate().await;
     let instance = available["instanceId"].as_str().unwrap().to_string();
     let install = PendingInstall::new();
-    h.inner.update_service().configure_update_install(install.clone());
+    h.inner
+        .update_service()
+        .configure_update_install(install.clone());
     let body = h.start_body().await;
     let (status, started) = h.post("/api/launcher-update/start", &body).await;
     assert_eq!(status, 200, "开始更新失败：{started}");
-    let tx = started["progress"]["transactionId"].as_str().unwrap().to_string();
+    let tx = started["progress"]["transactionId"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let tx_prefix = format!("upd-{}-", &instance[..8]);
     assert!(tx.starts_with(&tx_prefix), "事务编号前缀应来自实例：{tx}");
     assert!(tx.ends_with("-0001"), "首次事务应为 0001：{tx}");
@@ -716,7 +872,10 @@ async fn wired_start_is_idempotent_by_transaction_and_success_is_read_from_snaps
         assert_eq!(request.download.file, h.spec.file);
         assert_eq!(request.download.size, h.spec.size);
         assert_eq!(request.download.sha256, h.spec.sha256);
-        assert_eq!(request.download.url, canonical_asset_url(&h.spec.tag, &h.spec.file).unwrap());
+        assert_eq!(
+            request.download.url,
+            canonical_asset_url(&h.spec.tag, &h.spec.file).unwrap()
+        );
     }
 
     let (status, duplicate) = h.post("/api/launcher-update/start", &body).await;
@@ -729,11 +888,16 @@ async fn wired_start_is_idempotent_by_transaction_and_success_is_read_from_snaps
     assert_eq!(duplicate_with_tx, started);
     assert_eq!(install.request_count(), 1);
     let (status, error) = h
-        .post("/api/launcher-update/start", r#"{"version":"9.9.9","transactionId":"upd-wrong-9999"}"#)
+        .post(
+            "/api/launcher-update/start",
+            r#"{"version":"9.9.9","transactionId":"upd-wrong-9999"}"#,
+        )
         .await;
     assert_error(&error, 409, "transaction_stale", status);
     assert_eq!(install.request_count(), 1, "错误事务编号不得触发第二次安装");
-    let (status, error) = h.post("/api/launcher-update/start", r#"{"version":"9.9.8"}"#).await;
+    let (status, error) = h
+        .post("/api/launcher-update/start", r#"{"version":"9.9.8"}"#)
+        .await;
     assert_error(&error, 409, "candidate_stale", status);
     assert_eq!(install.request_count(), 1);
 
@@ -745,40 +909,66 @@ async fn wired_start_is_idempotent_by_transaction_and_success_is_read_from_snaps
     assert_eq!(finished["result"]["version"], "9.9.9");
     assert_eq!(finished["result"]["phase"], "success");
     assert_eq!(finished["result"]["message"], "启动器已成功更新");
-    assert!(finished["result"]["at"].as_str().is_some_and(|at| !at.is_empty()));
+    assert!(
+        finished["result"]["at"]
+            .as_str()
+            .is_some_and(|at| !at.is_empty())
+    );
     assert_eq!(install.request_count(), 1);
     let (status, repeated) = h.post("/api/launcher-update/start", &body).await;
     assert_eq!(status, 200, "成功终态的重复开始应幂等：{repeated}");
     assert_eq!(repeated["result"], finished["result"]);
     assert_eq!(install.request_count(), 1);
     let (status, error) = h
-        .post("/api/launcher-update/start", r#"{"version":"9.9.9","transactionId":"upd-goes-away"}"#)
+        .post(
+            "/api/launcher-update/start",
+            r#"{"version":"9.9.9","transactionId":"upd-goes-away"}"#,
+        )
         .await;
     assert_error(&error, 409, "transaction_stale", status);
 }
 
 #[tokio::test]
-async fn cancel_reports_terminal_cancelled_and_allows_a_new_attempt_without_old_attempt_overwriting_it() {
+async fn cancel_reports_terminal_cancelled_and_allows_a_new_attempt_without_old_attempt_overwriting_it()
+ {
     let h = harness("update-api-cancel", false, "9.9.9").await;
     let available = h.ensure_candidate().await;
     let instance = available["instanceId"].as_str().unwrap().to_string();
     let install = PendingInstall::new();
-    h.inner.update_service().configure_update_install(install.clone());
+    h.inner
+        .update_service()
+        .configure_update_install(install.clone());
     let body = h.start_body().await;
     let (status, started) = h.post("/api/launcher-update/start", &body).await;
     assert_eq!(status, 200);
-    let tx1 = started["progress"]["transactionId"].as_str().unwrap().to_string();
+    let tx1 = started["progress"]["transactionId"]
+        .as_str()
+        .unwrap()
+        .to_string();
     wait_for_install_requests(&install, 1).await;
 
-    let cancelled = h.inner.update_service().cancel_install(&tx1, "测试取消").unwrap();
+    let cancelled = h
+        .inner
+        .update_service()
+        .cancel_install(&tx1, "测试取消")
+        .unwrap();
     let cancelled = serde_json::to_value(cancelled).unwrap();
     assert!(cancelled["progress"].is_null());
     assert_eq!(cancelled["result"]["transactionId"], tx1);
     assert_eq!(cancelled["result"]["outcome"], "cancelled");
     assert_eq!(cancelled["result"]["phase"], "cancelled");
     assert_eq!(cancelled["result"]["message"], "测试取消");
-    let again = serde_json::to_value(h.inner.update_service().cancel_install(&tx1, "ignored").unwrap()).unwrap();
-    assert_eq!(again["result"], cancelled["result"], "对已取消的同一事务重复取消应幂等");
+    let again = serde_json::to_value(
+        h.inner
+            .update_service()
+            .cancel_install(&tx1, "ignored")
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        again["result"], cancelled["result"],
+        "对已取消的同一事务重复取消应幂等"
+    );
     assert_eq!(h.snapshot().await["result"]["outcome"], "cancelled");
 
     let old = json!({"version": "9.9.9", "transactionId": tx1}).to_string();
@@ -788,7 +978,10 @@ async fn cancel_reports_terminal_cancelled_and_allows_a_new_attempt_without_old_
 
     let (status, second) = h.post("/api/launcher-update/start", &body).await;
     assert_eq!(status, 200, "取消后应允许一个新的更新尝试：{second}");
-    let tx2 = second["progress"]["transactionId"].as_str().unwrap().to_string();
+    let tx2 = second["progress"]["transactionId"]
+        .as_str()
+        .unwrap()
+        .to_string();
     assert_ne!(tx2, tx1);
     assert_eq!(tx2, format!("upd-{}-0002", &instance[..8]));
     assert_eq!(second["progress"]["phase"], "starting");
@@ -817,7 +1010,9 @@ async fn update_operation_and_lifecycle_prompt_are_mirrored_as_blocked_reasons_a
     let h = harness("update-api-blockers", false, "9.9.9").await;
     h.ensure_candidate().await;
     let install = PendingInstall::new();
-    h.inner.update_service().configure_update_install(install.clone());
+    h.inner
+        .update_service()
+        .configure_update_install(install.clone());
     let body = h.start_body().await;
 
     let guard = h
@@ -826,30 +1021,54 @@ async fn update_operation_and_lifecycle_prompt_are_mirrored_as_blocked_reasons_a
         .unwrap();
     let blocked = h.snapshot().await;
     assert_eq!(blocked["blockedReason"]["kind"], "blocked-op");
-    assert!(blocked["blockedReason"]["message"].as_str().unwrap().contains("DSH 测试升级"));
+    assert!(
+        blocked["blockedReason"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("DSH 测试升级")
+    );
     let (status, error) = h.post("/api/launcher-update/start", &body).await;
     assert_error(&error, 409, "update_blocked", status);
     assert_eq!(install.request_count(), 0);
     assert!(h.snapshot().await["progress"].is_null());
     drop(guard);
     let unblocked = h.snapshot().await;
-    assert!(unblocked["blockedReason"].is_null(), "活动 DSH 操作结束后阻止原因应消失：{unblocked}");
+    assert!(
+        unblocked["blockedReason"].is_null(),
+        "活动 DSH 操作结束后阻止原因应消失：{unblocked}"
+    );
     let (status, started) = h.post("/api/launcher-update/start", &body).await;
     assert_eq!(status, 200, "解除 DSH 操作阻止后应能开始：{started}");
-    let tx = started["progress"]["transactionId"].as_str().unwrap().to_string();
+    let tx = started["progress"]["transactionId"]
+        .as_str()
+        .unwrap()
+        .to_string();
     wait_for_install_requests(&install, 1).await;
     install.complete(InstallOutcome::Success, "success", "成功");
-    h.wait_for(|snap| snap["result"]["outcome"] == "success").await;
-    assert!(h.inner.update_service().cancel_install(&tx, "不应影响").is_err());
+    h.wait_for(|snap| snap["result"]["outcome"] == "success")
+        .await;
+    assert!(
+        h.inner
+            .update_service()
+            .cancel_install(&tx, "不应影响")
+            .is_err()
+    );
 
     let h2 = harness("update-api-lifecycle-blocker", false, "9.8.8").await;
     h2.ensure_candidate().await;
-    h2.inner.request_main_close(dsh_web_launcher::lifecycle::MainCloseAction::Ask);
+    h2.inner
+        .request_main_close(dsh_web_launcher::lifecycle::MainCloseAction::Ask);
     let blocked = h2.snapshot().await;
     assert_eq!(blocked["blockedReason"]["kind"], "lifecycle");
-    assert!(blocked["blockedReason"]["message"].as_str().is_some_and(|m| !m.is_empty()));
+    assert!(
+        blocked["blockedReason"]["message"]
+            .as_str()
+            .is_some_and(|m| !m.is_empty())
+    );
     let install2 = PendingInstall::new();
-    h2.inner.update_service().configure_update_install(install2.clone());
+    h2.inner
+        .update_service()
+        .configure_update_install(install2.clone());
     let body2 = h2.start_body().await;
     let (status, error) = h2.post("/api/launcher-update/start", &body2).await;
     assert_error(&error, 409, "update_blocked", status);

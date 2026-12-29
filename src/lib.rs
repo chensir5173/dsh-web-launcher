@@ -27,6 +27,6 @@ mod startup_env;
 pub mod timefmt;
 pub mod update;
 pub mod upgrade;
+pub mod webview;
 #[cfg(windows)]
 pub mod wintree;
-pub mod webview;

@@ -118,13 +118,18 @@ impl InstallExpectation {
             return Err(format!("不支持的更新平台标识：{}", self.platform));
         }
         if arch_for_platform(&self.platform) != Some(self.arch.as_str()) {
-            return Err(format!("平台 {} 的架构期望无效：{}", self.platform, self.arch));
+            return Err(format!(
+                "平台 {} 的架构期望无效：{}",
+                self.platform, self.arch
+            ));
         }
         if entrypoint_for_platform(&self.platform) != Some(self.entrypoint.as_str()) {
-            return Err(format!("平台 {} 的入口期望无效：{}", self.platform, self.entrypoint));
+            return Err(format!(
+                "平台 {} 的入口期望无效：{}",
+                self.platform, self.entrypoint
+            ));
         }
-        SemVer::parse_strict_stable(&self.version)
-            .map_err(|e| format!("安装版本无效：{e}"))?;
+        SemVer::parse_strict_stable(&self.version).map_err(|e| format!("安装版本无效：{e}"))?;
         Ok(())
     }
 }
@@ -261,9 +266,7 @@ pub fn classify_install_from_facts(
         }
         "macos-x64" | "macos-arm64" => {
             if !facts.app_bundle_name_ok {
-                return unmanaged(format!(
-                    "安装根不是标准 {MACOS_APP_BUNDLE_NAME} 应用包"
-                ));
+                return unmanaged(format!("安装根不是标准 {MACOS_APP_BUNDLE_NAME} 应用包"));
             }
             if !facts.marker_is_file {
                 return unmanaged(format!("缺少 {INSTALL_MARKER_FILE} 受管安装标识"));
@@ -301,17 +304,15 @@ fn path_is_dir(path: &Path) -> bool {
 /// Windows 读取 `<root>/launcher-install.json`；macOS 读取
 /// `<app>/Contents/Resources/launcher-install.json`。
 /// 开发构建、无标识、未知布局与任何字段不一致都归 unmanaged。
-pub fn classify_install_root(
-    root: &Path,
-    expected: &InstallExpectation,
-) -> InstallClassification {
+pub fn classify_install_root(root: &Path, expected: &InstallExpectation) -> InstallClassification {
     if let Err(reason) = expected.validate() {
         return InstallClassification::Unmanaged {
             reason: format!("安装期望无效：{reason}"),
         };
     }
     let root_is_dir = path_is_dir(root);
-    let app_bundle_name_ok = root.file_name().and_then(|n| n.to_str()) == Some(MACOS_APP_BUNDLE_NAME);
+    let app_bundle_name_ok =
+        root.file_name().and_then(|n| n.to_str()) == Some(MACOS_APP_BUNDLE_NAME);
     let marker_rel = match marker_rel_path_for_platform(&expected.platform) {
         Some(rel) => rel,
         None => {
@@ -421,7 +422,11 @@ pub fn probe_install_root_writable(root: &Path) -> Result<(), String> {
     static PROBE_SEQ: AtomicU64 = AtomicU64::new(0);
     for _ in 0..64 {
         let seq = PROBE_SEQ.fetch_add(1, Ordering::Relaxed);
-        let probe = root.join(format!(".dsh-launcher-write-probe-{}-{}.tmp", std::process::id(), seq));
+        let probe = root.join(format!(
+            ".dsh-launcher-write-probe-{}-{}.tmp",
+            std::process::id(),
+            seq
+        ));
         match fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -534,7 +539,11 @@ pub struct DeliveryError {
 
 impl DeliveryError {
     fn new(kind: DeliveryErrorKind, retryable: bool, message: impl Into<String>) -> Self {
-        Self { kind, message: message.into(), retryable }
+        Self {
+            kind,
+            message: message.into(),
+            retryable,
+        }
     }
 }
 
@@ -567,7 +576,13 @@ impl DeliverySpec {
         let version = version.into();
         let platform = platform.into();
         let file = format!("dsh-web-launcher-{version}-{platform}.zip");
-        Self { version, platform, file, size, sha256: sha256.into() }
+        Self {
+            version,
+            platform,
+            file,
+            size,
+            sha256: sha256.into(),
+        }
     }
 
     /// 严格校验平台、版本、固定资产名、大小与 64 位小写十六进制摘要。
@@ -632,8 +647,7 @@ impl DeliveryManifest {
         if !SUPPORTED_PLATFORMS.contains(&self.platform.as_str()) {
             return Err(format!("交付清单平台标识无效：{}", self.platform));
         }
-        SemVer::parse_strict_stable(&self.version)
-            .map_err(|e| format!("交付清单版本无效：{e}"))?;
+        SemVer::parse_strict_stable(&self.version).map_err(|e| format!("交付清单版本无效：{e}"))?;
         self.package.validate(&self.platform)?;
         let expected_file = format!("dsh-web-launcher-{}-{}.zip", self.version, self.platform);
         if self.package.file != expected_file {
@@ -977,7 +991,10 @@ fn remove_if_exists(fs_impl: &dyn DeliveryFs, path: &Path, what: &str, warnings:
 
 /// 失败后清理本次创建的半成品：临时文件、本次新建且中途写入的成品文件、本次新建的空目录。
 /// 用户原有文件不删除；清理本身失败只作为警告返回，不掩盖原始错误。
-fn cleanup_failed_delivery(fs_impl: &dyn DeliveryFs, state: &mut DeliveryAttemptState) -> Vec<String> {
+fn cleanup_failed_delivery(
+    fs_impl: &dyn DeliveryFs,
+    state: &mut DeliveryAttemptState,
+) -> Vec<String> {
     let mut warnings = Vec::new();
     if let Some(path) = state.manifest_temp.take() {
         remove_if_exists(fs_impl, &path, "临时清单", &mut warnings);
@@ -987,11 +1004,21 @@ fn cleanup_failed_delivery(fs_impl: &dyn DeliveryFs, state: &mut DeliveryAttempt
     }
     if state.manifest_renamed && !state.manifest_existed {
         state.manifest_renamed = false;
-        remove_if_exists(fs_impl, &state.manifest_final, "未完成交付的清单", &mut warnings);
+        remove_if_exists(
+            fs_impl,
+            &state.manifest_final,
+            "未完成交付的清单",
+            &mut warnings,
+        );
     }
     if state.package_renamed && !state.package_existed {
         state.package_renamed = false;
-        remove_if_exists(fs_impl, &state.package_final, "未完成交付的安装包", &mut warnings);
+        remove_if_exists(
+            fs_impl,
+            &state.package_final,
+            "未完成交付的安装包",
+            &mut warnings,
+        );
     }
     for dir in state.created_dirs.drain(..).rev() {
         if let Err(e) = fs_impl.remove_dir(&dir) {
@@ -1029,37 +1056,37 @@ fn ensure_delivery_dirs(
         cur.push(part);
         match fs_impl.entry_kind(&cur) {
             Ok(FsEntryKind::Dir) => continue,
-            Ok(FsEntryKind::Missing) => {
-                match fs_impl.create_dir(&cur) {
-                    Ok(()) => state.created_dirs.push(cur.clone()),
-                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                        match fs_impl.entry_kind(&cur) {
-                            Ok(FsEntryKind::Dir) => {}
-                            Ok(FsEntryKind::Missing) | Ok(FsEntryKind::File) | Ok(FsEntryKind::Other) => {
-                                return Err(DeliveryError::new(
-                                    DeliveryErrorKind::DownloadsUnavailable,
-                                    true,
-                                    format!("交付目录 {} 被同名文件占用", cur.display()),
-                                ));
-                            }
-                            Err(e) => {
-                                return Err(DeliveryError::new(
-                                    DeliveryErrorKind::DownloadsUnavailable,
-                                    true,
-                                    format!("无法检查交付目录 {}：{e}", cur.display()),
-                                ));
-                            }
+            Ok(FsEntryKind::Missing) => match fs_impl.create_dir(&cur) {
+                Ok(()) => state.created_dirs.push(cur.clone()),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    match fs_impl.entry_kind(&cur) {
+                        Ok(FsEntryKind::Dir) => {}
+                        Ok(FsEntryKind::Missing)
+                        | Ok(FsEntryKind::File)
+                        | Ok(FsEntryKind::Other) => {
+                            return Err(DeliveryError::new(
+                                DeliveryErrorKind::DownloadsUnavailable,
+                                true,
+                                format!("交付目录 {} 被同名文件占用", cur.display()),
+                            ));
+                        }
+                        Err(e) => {
+                            return Err(DeliveryError::new(
+                                DeliveryErrorKind::DownloadsUnavailable,
+                                true,
+                                format!("无法检查交付目录 {}：{e}", cur.display()),
+                            ));
                         }
                     }
-                    Err(e) => {
-                        return Err(DeliveryError::new(
-                            DeliveryErrorKind::DownloadsUnavailable,
-                            true,
-                            format!("无法创建交付目录 {}：{e}", cur.display()),
-                        ));
-                    }
                 }
-            }
+                Err(e) => {
+                    return Err(DeliveryError::new(
+                        DeliveryErrorKind::DownloadsUnavailable,
+                        true,
+                        format!("无法创建交付目录 {}：{e}", cur.display()),
+                    ));
+                }
+            },
             Ok(_) => {
                 return Err(DeliveryError::new(
                     DeliveryErrorKind::DownloadsUnavailable,
@@ -1158,7 +1185,9 @@ pub fn deliver_package(
         ..DeliveryAttemptState::default()
     };
     if let Err(e) = ensure_delivery_dirs(fs_impl, &downloads_dir, &dest_dir, &mut state) {
-        return Err(cleanup_uncreated_dirs_after_early_error(fs_impl, &mut state, e));
+        return Err(cleanup_uncreated_dirs_after_early_error(
+            fs_impl, &mut state, e,
+        ));
     }
     let check_final_slot = |path: &Path, label: &str| -> Result<bool, DeliveryError> {
         match fs_impl.entry_kind(path) {
@@ -1178,21 +1207,34 @@ pub fn deliver_package(
     };
     match check_final_slot(&package_final, "安装包") {
         Ok(existed) => state.package_existed = existed,
-        Err(e) => return Err(cleanup_uncreated_dirs_after_early_error(fs_impl, &mut state, e)),
+        Err(e) => {
+            return Err(cleanup_uncreated_dirs_after_early_error(
+                fs_impl, &mut state, e,
+            ));
+        }
     }
     match check_final_slot(&manifest_final, "清单") {
         Ok(existed) => state.manifest_existed = existed,
-        Err(e) => return Err(cleanup_uncreated_dirs_after_early_error(fs_impl, &mut state, e)),
+        Err(e) => {
+            return Err(cleanup_uncreated_dirs_after_early_error(
+                fs_impl, &mut state, e,
+            ));
+        }
     }
     // 阶段一：同目录临时包文件 → 写入（边写边核对）→ 同步。
-    let (pkg_temp, mut pkg_writer, copy_result) = match create_temp_writer(fs_impl, &dest_dir, &spec.file) {
-        Ok((path, mut writer)) => {
-            state.package_temp = Some(path.clone());
-            let copy_result = copy_source_into_temp(source, writer.as_mut(), spec);
-            (path, writer, copy_result)
-        }
-        Err(e) => return Err(cleanup_uncreated_dirs_after_early_error(fs_impl, &mut state, e)),
-    };
+    let (pkg_temp, mut pkg_writer, copy_result) =
+        match create_temp_writer(fs_impl, &dest_dir, &spec.file) {
+            Ok((path, mut writer)) => {
+                state.package_temp = Some(path.clone());
+                let copy_result = copy_source_into_temp(source, writer.as_mut(), spec);
+                (path, writer, copy_result)
+            }
+            Err(e) => {
+                return Err(cleanup_uncreated_dirs_after_early_error(
+                    fs_impl, &mut state, e,
+                ));
+            }
+        };
     let _ = pkg_temp;
     if let Err(e) = copy_result {
         drop(pkg_writer);
@@ -1249,7 +1291,11 @@ pub fn deliver_package(
     }
     drop(man_writer);
     // 阶段三：先 rename 包，再 rename 清单；任一失败清理半成品。
-    let pkg_temp_path = state.package_temp.as_ref().expect("package_temp 已设置").clone();
+    let pkg_temp_path = state
+        .package_temp
+        .as_ref()
+        .expect("package_temp 已设置")
+        .clone();
     if let Err(e) = fs_impl.rename(&pkg_temp_path, &package_final) {
         return Err(fail_with_cleanup(
             fs_impl,
@@ -1257,13 +1303,21 @@ pub fn deliver_package(
             DeliveryError::new(
                 DeliveryErrorKind::RenameFailed,
                 true,
-                format!("重命名安装包 {} → {} 失败：{e}", pkg_temp_path.display(), package_final.display()),
+                format!(
+                    "重命名安装包 {} → {} 失败：{e}",
+                    pkg_temp_path.display(),
+                    package_final.display()
+                ),
             ),
         ));
     }
     state.package_temp = None;
     state.package_renamed = true;
-    let man_temp_path = state.manifest_temp.as_ref().expect("manifest_temp 已设置").clone();
+    let man_temp_path = state
+        .manifest_temp
+        .as_ref()
+        .expect("manifest_temp 已设置")
+        .clone();
     if let Err(e) = fs_impl.rename(&man_temp_path, &manifest_final) {
         return Err(fail_with_cleanup(
             fs_impl,
@@ -1271,7 +1325,11 @@ pub fn deliver_package(
             DeliveryError::new(
                 DeliveryErrorKind::RenameFailed,
                 true,
-                format!("重命名交付清单 {} → {} 失败：{e}", man_temp_path.display(), manifest_final.display()),
+                format!(
+                    "重命名交付清单 {} → {} 失败：{e}",
+                    man_temp_path.display(),
+                    manifest_final.display()
+                ),
             ),
         ));
     }

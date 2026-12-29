@@ -4,7 +4,7 @@
 //! 实例编号、旧服务占端口、重复实例、提前退出、报告管道异常、报告校验失败、
 //! 固定 60s 预算超时、旧进程仍存活不切换、切换校验失败不改安装根。
 
-use super::support::{pid_alive, send_signal, wait_until, TestDir, SIGKILL};
+use super::support::{SIGKILL, TestDir, pid_alive, send_signal, wait_until};
 use dsh_web_launcher::config::{Config, save_config_atomic};
 use dsh_web_launcher::retention::SystemObserver;
 use dsh_web_launcher::update::backup;
@@ -19,8 +19,8 @@ use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -247,32 +247,47 @@ fn write_macos_app(app_root: &Path, version: &str, platform: &str) {
     )
     .expect("Info.plist");
     fs::write(app_root.join("Contents/PkgInfo"), "APPL????").expect("PkgInfo");
-    fs::write(app_root.join("Contents/Resources/AppIcon.icns"), "icns-dummy").expect("AppIcon");
+    fs::write(
+        app_root.join("Contents/Resources/AppIcon.icns"),
+        "icns-dummy",
+    )
+    .expect("AppIcon");
     fs::write(app_root.join("README.md"), format!("README {version}")).expect("README");
 }
 
-fn render_script(behavior: &str, marker_dir: &Path, old_port: Option<u16>, dup_port: Option<u16>) -> String {
+fn render_script(
+    behavior: &str,
+    marker_dir: &Path,
+    old_port: Option<u16>,
+    dup_port: Option<u16>,
+) -> String {
     let marker_dir = marker_dir.to_string_lossy();
     let script = SCRIPT_TEMPLATE
         .replace("%BEHAVIOR%", behavior)
         .replace("%MARKER_DIR%", &marker_dir)
         .replace(
             "%OLD_PORT%",
-            &old_port.map(|p| p.to_string()).unwrap_or_else(|| "0".to_string()),
+            &old_port
+                .map(|p| p.to_string())
+                .unwrap_or_else(|| "0".to_string()),
         )
         .replace(
             "%DUP_PORT%",
-            &dup_port.map(|p| p.to_string()).unwrap_or_else(|| "0".to_string()),
+            &dup_port
+                .map(|p| p.to_string())
+                .unwrap_or_else(|| "0".to_string()),
         );
     // 原始字符串在首行引号后带了换行；shebang 必须是文件第一行，去掉前导空白。
     script.trim_start_matches('\n').to_string()
 }
 
 fn write_config(config: &Path) {
-    let mut cfg = Config::default();
-    cfg.auto_start = false;
-    cfg.open_window_on_launch = false;
-    cfg.auto_check_launcher_updates = false;
+    let cfg = Config {
+        auto_start: false,
+        open_window_on_launch: false,
+        auto_check_launcher_updates: false,
+        ..Default::default()
+    };
     save_config_atomic(config, &cfg).expect("save config");
 }
 
@@ -333,7 +348,11 @@ impl StaticServer {
                 }
             }
         });
-        Self { port, stop, join: Some(join) }
+        Self {
+            port,
+            stop,
+            join: Some(join),
+        }
     }
 }
 
@@ -421,12 +440,13 @@ fn wait_ready_or_exit(guard: &mut SupervisorGuard, tx_dir: &Path) -> Result<(), 
 }
 
 fn wait_for_lock_released(tx_dir: &Path) -> bool {
-    wait_until(Duration::from_secs(10), || {
-        match tx::inspect_transaction_lock(tx_dir, &SystemObserver) {
+    wait_until(
+        Duration::from_secs(10),
+        || match tx::inspect_transaction_lock(tx_dir, &SystemObserver) {
             Ok(status) => !status.held,
             Err(_) => false,
-        }
-    })
+        },
+    )
 }
 
 fn setup_install(
@@ -581,8 +601,8 @@ fn run_case(options: CaseOptions) -> CaseRun {
         old_port,
         dup_port,
     );
-    let spawned = supervisor::spawn_supervisor_from(Path::new(LAUNCHER), &tx_dir)
-        .expect("spawn supervisor");
+    let spawned =
+        supervisor::spawn_supervisor_from(Path::new(LAUNCHER), &tx_dir).expect("spawn supervisor");
     let mut guard = SupervisorGuard {
         child: spawned.child,
         pid: spawned.pid,
@@ -600,7 +620,10 @@ fn run_case(options: CaseOptions) -> CaseRun {
                 .flatten()
                 .map(|state| format!("{} {}", state.status.as_str(), state.detail))
                 .unwrap_or_default();
-            panic!("监督者未在 {:?} 内退出：{state}\n{log}", options.wait_timeout);
+            panic!(
+                "监督者未在 {:?} 内退出：{state}\n{log}",
+                options.wait_timeout
+            );
         }
     };
     let exit_code = status.code();
@@ -611,12 +634,11 @@ fn run_case(options: CaseOptions) -> CaseRun {
         .state
         .expect("transaction state");
     let log = fs::read_to_string(tx::supervisor_log_path(&tx_dir)).unwrap_or_default();
-    let started_pid = read_marker(&marker_dir, "started.pid")
-        .and_then(|text| text.parse::<u32>().ok());
+    let started_pid =
+        read_marker(&marker_dir, "started.pid").and_then(|text| text.parse::<u32>().ok());
     let started_tx = read_marker(&marker_dir, "started.tx");
     let started_fd = read_marker(&marker_dir, "started.fd");
-    let report_port = read_marker(&marker_dir, "port")
-        .and_then(|text| text.parse::<u16>().ok());
+    let report_port = read_marker(&marker_dir, "port").and_then(|text| text.parse::<u16>().ok());
     let report_challenge = read_marker(&marker_dir, "challenge");
     let report_instance = read_marker(&marker_dir, "instance");
     let commit_seen = marker_dir.join("commit").exists();
@@ -650,7 +672,12 @@ fn assert_failed_health(run: &CaseRun, expected_detail_fragment: &str) {
     assert_eq!(run.tx_state.phase, tx::TransactionPhase::HealthChecking);
     assert!(run.tx_state.result.is_none(), "健康失败时不得写入结果");
     let sup = run.supervisor.as_ref().expect("supervisor state");
-    assert_eq!(sup.status, tx::SupervisorStatus::Failed, "detail={}", sup.detail);
+    assert_eq!(
+        sup.status,
+        tx::SupervisorStatus::Failed,
+        "detail={}",
+        sup.detail
+    );
     assert!(
         sup.detail.contains(expected_detail_fragment),
         "supervisor detail={:?} 未包含 {:?}",
@@ -660,14 +687,23 @@ fn assert_failed_health(run: &CaseRun, expected_detail_fragment: &str) {
     assert!(run.log.contains("监督者失败："), "log:\n{}", run.log);
     assert!(run.lock_released, "监督者退出后必须释放事务锁");
     assert!(!run.commit_seen, "健康失败时不得通知新实例提交");
-    assert!(!run.child_alive_at_exit, "健康失败必须结束监督者创建的新实例");
+    assert!(
+        !run.child_alive_at_exit,
+        "健康失败必须结束监督者创建的新实例"
+    );
     assert!(
         !backup::backup_index_path(&run.config).exists(),
         "健康失败不得轮换上一版备份索引"
     );
-    let marker = fs::read_to_string(run.install_root.join("Contents/Resources/launcher-install.json"))
-        .expect("installed marker");
-    assert!(marker.contains("\"1.2.4\""), "切换已成功，健康失败后的恢复由 CR-22 负责：{marker}");
+    let marker = fs::read_to_string(
+        run.install_root
+            .join("Contents/Resources/launcher-install.json"),
+    )
+    .expect("installed marker");
+    assert!(
+        marker.contains("\"1.2.4\""),
+        "切换已成功，健康失败后的恢复由 CR-22 负责：{marker}"
+    );
 }
 
 fn assert_no_challenge_in_tree(root: &Path, challenge: &str) -> usize {
@@ -675,7 +711,9 @@ fn assert_no_challenge_in_tree(root: &Path, challenge: &str) -> usize {
     let mut stack = vec![root.to_path_buf()];
     let mut scanned = 0usize;
     while let Some(path) = stack.pop() {
-        let Ok(meta) = fs::symlink_metadata(&path) else { continue };
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
         if meta.is_dir() {
             if let Ok(entries) = fs::read_dir(&path) {
                 for entry in entries.flatten() {
@@ -723,8 +761,11 @@ fn macos_supervisor_health_commit_rotates_backup_and_new_instance_survives() {
         started_fd.parse::<i32>().map(|fd| fd > 0).unwrap_or(false),
         "受监看新实例应收到合法健康报告 FD：{started_fd}"
     );
-    let marker = fs::read_to_string(run.install_root.join("Contents/Resources/launcher-install.json"))
-        .expect("installed marker");
+    let marker = fs::read_to_string(
+        run.install_root
+            .join("Contents/Resources/launcher-install.json"),
+    )
+    .expect("installed marker");
     assert!(marker.contains("\"1.2.4\""), "installed marker={marker}");
     for needle in [
         "监督者就绪：",
@@ -737,16 +778,28 @@ fn macos_supervisor_health_commit_rotates_backup_and_new_instance_survives() {
         "已通知新实例结束受监看启动",
         "监督者已完成首次启动健康提交并结束驻留",
     ] {
-        assert!(run.log.contains(needle), "监督者日志缺少「{needle}」：\n{}", run.log);
+        assert!(
+            run.log.contains(needle),
+            "监督者日志缺少「{needle}」：\n{}",
+            run.log
+        );
     }
     let instance = run.report_instance.as_ref().expect("instance marker");
-    assert!(run.log.contains(&format!("instanceId={instance}")), "{}", run.log);
+    assert!(
+        run.log.contains(&format!("instanceId={instance}")),
+        "{}",
+        run.log
+    );
     assert!(
         run.log.contains(&format!("transactionId={}", run.tx_id)),
         "{}",
         run.log
     );
-    assert!(run.log.contains(&format!("pid={started_pid}")), "{}", run.log);
+    assert!(
+        run.log.contains(&format!("pid={started_pid}")),
+        "{}",
+        run.log
+    );
     assert!(run.log.contains("alreadyPromoted=false"), "{}", run.log);
 
     let index_path = backup::backup_index_path(&run.config);
@@ -755,7 +808,10 @@ fn macos_supervisor_health_commit_rotates_backup_and_new_instance_survives() {
     assert_eq!(index.schema_version, 1);
     assert_eq!(index.previous.version, OLD_VERSION);
     assert_eq!(index.previous.source_transaction_id, run.tx_id);
-    assert_eq!(index.previous.install_root, run.install_root.to_string_lossy());
+    assert_eq!(
+        index.previous.install_root,
+        run.install_root.to_string_lossy()
+    );
     assert_eq!(
         index.previous.backup_root,
         backup::previous_install_root(&run.config).to_string_lossy()
@@ -763,11 +819,18 @@ fn macos_supervisor_health_commit_rotates_backup_and_new_instance_survives() {
     assert_eq!(index.previous.entrypoint, ENTRY_REL);
     assert_eq!(index.previous.platform, release::host_platform().unwrap());
     let previous_root = backup::previous_install_root(&run.config);
-    let previous_marker = fs::read_to_string(previous_root.join("Contents/Resources/launcher-install.json"))
-        .expect("previous marker");
-    assert!(previous_marker.contains("\"1.2.3\""), "previous marker: {previous_marker}");
+    let previous_marker =
+        fs::read_to_string(previous_root.join("Contents/Resources/launcher-install.json"))
+            .expect("previous marker");
+    assert!(
+        previous_marker.contains("\"1.2.3\""),
+        "previous marker: {previous_marker}"
+    );
     let previous_entry = fs::read_to_string(previous_root.join(ENTRY_REL)).expect("previous entry");
-    assert!(previous_entry.contains("launcher-1.2.3"), "{previous_entry}");
+    assert!(
+        previous_entry.contains("launcher-1.2.3"),
+        "{previous_entry}"
+    );
 
     let challenge = run.report_challenge.as_ref().expect("challenge marker");
     assert_eq!(challenge.len(), 32, "challenge marker={challenge}");
@@ -776,7 +839,10 @@ fn macos_supervisor_health_commit_rotates_backup_and_new_instance_survives() {
     let scanned_prev = assert_no_challenge_in_tree(&previous_root, challenge);
     assert!(scanned_prev >= 4, "应扫描到备份文件，实际 {scanned_prev}");
     let scanned_install = assert_no_challenge_in_tree(&run.install_root, challenge);
-    assert!(scanned_install >= 4, "应扫描到安装根文件，实际 {scanned_install}");
+    assert!(
+        scanned_install >= 4,
+        "应扫描到安装根文件，实际 {scanned_install}"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -790,12 +856,20 @@ fn macos_health_rejects_wrong_version_from_new_instance() {
         &run,
         "首次启动健康检查失败：健康版本不符：期望 1.2.4，实际 9.9.9",
     );
-    assert!(run.log.contains("首次启动健康检查失败：健康版本不符：期望 1.2.4，实际 9.9.9"), "{}", run.log);
+    assert!(
+        run.log
+            .contains("首次启动健康检查失败：健康版本不符：期望 1.2.4，实际 9.9.9"),
+        "{}",
+        run.log
+    );
 }
 
 #[test]
 fn macos_health_rejects_wrong_challenge_between_report_and_service() {
-    let run = run_case(options("cr21-e2e-wrong-challenge", "wrong_challenge_report"));
+    let run = run_case(options(
+        "cr21-e2e-wrong-challenge",
+        "wrong_challenge_report",
+    ));
     assert_failed_health(&run, "首次启动健康检查失败：健康挑战被拒绝（403）");
 }
 
@@ -804,7 +878,10 @@ fn macos_health_rejects_wrong_transaction_in_health_response() {
     let run = run_case(options("cr21-e2e-wrong-health-tx", "wrong_health_tx"));
     assert_failed_health(
         &run,
-        &format!("首次启动健康检查失败：健康事务编号不符：期望 {}，实际 {OTHER_TX}", run.tx_id),
+        &format!(
+            "首次启动健康检查失败：健康事务编号不符：期望 {}，实际 {OTHER_TX}",
+            run.tx_id
+        ),
     );
 }
 
@@ -816,7 +893,10 @@ fn macos_health_rejects_wrong_pid_in_health_response() {
 
 #[test]
 fn macos_health_rejects_invalid_instance_id_in_health_response() {
-    let run = run_case(options("cr21-e2e-bad-health-instance", "bad_health_instance"));
+    let run = run_case(options(
+        "cr21-e2e-bad-health-instance",
+        "bad_health_instance",
+    ));
     assert_failed_health(&run, "首次启动健康检查失败：健康响应实例编号无效");
 }
 
@@ -842,20 +922,14 @@ fn macos_health_rejects_duplicate_instance_on_reported_port() {
 #[test]
 fn macos_supervisor_reports_early_exit_code() {
     let run = run_case(options("cr21-e2e-exit-early", "exit_early"));
-    assert_failed_health(
-        &run,
-        "新版首次启动在健康检查前退出（退出码 Some(7)）",
-    );
+    assert_failed_health(&run, "新版首次启动在健康检查前退出（退出码 Some(7)）");
     assert!(run.started_pid.is_some(), "脚本应先写入 started.pid");
 }
 
 #[test]
 fn macos_supervisor_reports_early_exit_when_report_fd_closes_before_exit() {
     let run = run_case(options("cr21-e2e-close-fd-exit", "close_fd_exit"));
-    assert_failed_health(
-        &run,
-        "新版首次启动在健康检查前退出（退出码 Some(7)）",
-    );
+    assert_failed_health(&run, "新版首次启动在健康检查前退出（退出码 Some(7)）");
 }
 
 #[test]
@@ -897,7 +971,11 @@ fn macos_supervisor_rejects_report_with_wrong_pid() {
     let run = run_case(options("cr21-e2e-report-pid", "wrong_report_pid"));
     assert_failed_health(&run, "受监看启动报告 PID ");
     let sup = run.supervisor.as_ref().expect("supervisor state");
-    assert!(sup.detail.contains("与刚创建实例 PID "), "detail={}", sup.detail);
+    assert!(
+        sup.detail.contains("与刚创建实例 PID "),
+        "detail={}",
+        sup.detail
+    );
     assert!(sup.detail.contains("不符"), "detail={}", sup.detail);
 }
 
@@ -952,8 +1030,8 @@ fn macos_supervisor_waits_for_live_old_launcher_and_stops_gracefully() {
     let old_marker_before =
         fs::read_to_string(install_root.join("Contents/Resources/launcher-install.json"))
             .expect("old marker");
-    let spawned = supervisor::spawn_supervisor_from(Path::new(LAUNCHER), &tx_dir)
-        .expect("spawn supervisor");
+    let spawned =
+        supervisor::spawn_supervisor_from(Path::new(LAUNCHER), &tx_dir).expect("spawn supervisor");
     let mut guard = SupervisorGuard {
         child: spawned.child,
         pid: spawned.pid,
@@ -992,7 +1070,10 @@ fn macos_supervisor_waits_for_live_old_launcher_and_stops_gracefully() {
     assert_eq!(sup.detail, "监督者已退出");
     let log = fs::read_to_string(tx::supervisor_log_path(&tx_dir)).expect("supervisor log");
     assert!(log.contains("监督者收到退出请求，释放事务锁"), "{log}");
-    assert!(!log.contains("受管文件切换完成"), "旧进程存活时不应切换：{log}");
+    assert!(
+        !log.contains("受管文件切换完成"),
+        "旧进程存活时不应切换：{log}"
+    );
     let final_state = tx::load_transaction(&tx_dir)
         .expect("load transaction")
         .state

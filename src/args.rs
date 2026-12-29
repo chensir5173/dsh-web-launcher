@@ -44,21 +44,21 @@ pub fn build_dsh_args(cfg: &Config) -> Vec<String> {
     args.push("--profile".to_string());
     args.push(cfg.profile.clone());
 
-    if let Some(host) = &cfg.host {
-        if !host.trim().is_empty() {
-            args.push("--host".to_string());
-            args.push(host.clone());
-        }
+    if let Some(host) = &cfg.host
+        && !host.trim().is_empty()
+    {
+        args.push("--host".to_string());
+        args.push(host.clone());
     }
     if let Some(port) = cfg.port {
         args.push("--port".to_string());
         args.push(port.to_string());
     }
-    if let Some(url) = &cfg.public_url {
-        if !url.trim().is_empty() {
-            args.push("--public-url".to_string());
-            args.push(url.clone());
-        }
+    if let Some(url) = &cfg.public_url
+        && !url.trim().is_empty()
+    {
+        args.push("--public-url".to_string());
+        args.push(url.clone());
     }
     for host in &cfg.trusted_hosts {
         let host = host.trim();
@@ -70,13 +70,14 @@ pub fn build_dsh_args(cfg: &Config) -> Vec<String> {
     if cfg.no_open {
         args.push("--no-open".to_string());
     }
-    if let (Some(cert), Some(key)) = (&cfg.tls_cert, &cfg.tls_key) {
-        if !cert.trim().is_empty() && !key.trim().is_empty() {
-            args.push("--tls-cert".to_string());
-            args.push(cert.clone());
-            args.push("--tls-key".to_string());
-            args.push(key.clone());
-        }
+    if let (Some(cert), Some(key)) = (&cfg.tls_cert, &cfg.tls_key)
+        && !cert.trim().is_empty()
+        && !key.trim().is_empty()
+    {
+        args.push("--tls-cert".to_string());
+        args.push(cert.clone());
+        args.push("--tls-key".to_string());
+        args.push(key.clone());
     }
     for extra in &cfg.extra_args {
         if !extra.is_empty() {
@@ -147,12 +148,12 @@ pub fn resolve_dsh(cfg: &Config) -> String {
             return found;
         }
     }
-    if let Some(appdata) = std::env::var_os("APPDATA") {
-        if !appdata.is_empty() {
-            let candidate = PathBuf::from(appdata).join("npm").join("dsh.cmd");
-            if candidate.is_file() {
-                return candidate.to_string_lossy().to_string();
-            }
+    if let Some(appdata) = std::env::var_os("APPDATA")
+        && !appdata.is_empty()
+    {
+        let candidate = PathBuf::from(appdata).join("npm").join("dsh.cmd");
+        if candidate.is_file() {
+            return candidate.to_string_lossy().to_string();
         }
     }
     "dsh.cmd".to_string()

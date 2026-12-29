@@ -5,11 +5,11 @@
 
 use std::sync::Arc;
 
+use axum::Json;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::Json;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -29,7 +29,9 @@ fn require_host(inner: &Inner, headers: &HeaderMap) -> Result<(), Response> {
             .unwrap_or(false),
         _ => false,
     };
-    if authorized { Ok(()) } else {
+    if authorized {
+        Ok(())
+    } else {
         Err((
             StatusCode::UNAUTHORIZED,
             Json(json!({"code": "host_token_required", "error": "需要启动器主界面凭据"})),
@@ -95,9 +97,15 @@ pub async fn post_launcher_update_check(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if let Err(response) = require_host(&inner, &headers) { return response; }
+    if let Err(response) = require_host(&inner, &headers) {
+        return response;
+    }
     if body.len() > MAX_UPDATE_REQUEST_BYTES {
-        return json_error(StatusCode::PAYLOAD_TOO_LARGE, "request_too_large", "更新请求体超过允许大小");
+        return json_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "request_too_large",
+            "更新请求体超过允许大小",
+        );
     }
     let empty: EmptyRequest = match if body.iter().all(|byte| byte.is_ascii_whitespace()) {
         serde_json::from_str("{}").map_err(|_| invalid_request("更新请求格式无效"))
@@ -118,8 +126,13 @@ pub async fn post_launcher_update_ignore(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if let Err(response) = require_host(&inner, &headers) { return response; }
-    let request: IgnoreRequest = match parse_json(&body) { Ok(v) => v, Err(response) => return response };
+    if let Err(response) = require_host(&inner, &headers) {
+        return response;
+    }
+    let request: IgnoreRequest = match parse_json(&body) {
+        Ok(v) => v,
+        Err(response) => return response,
+    };
     match inner.update_service().ignore_candidate(&request.version) {
         Ok(snapshot) => Json(with_blocker(&inner, snapshot)).into_response(),
         Err(error) => action_error(error),
@@ -132,8 +145,13 @@ pub async fn post_launcher_update_start(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if let Err(response) = require_host(&inner, &headers) { return response; }
-    let request: StartRequest = match parse_json(&body) { Ok(v) => v, Err(response) => return response };
+    if let Err(response) = require_host(&inner, &headers) {
+        return response;
+    }
+    let request: StartRequest = match parse_json(&body) {
+        Ok(v) => v,
+        Err(response) => return response,
+    };
     match inner.start_launcher_update(&request.version, request.transaction_id.as_deref()) {
         Ok(snapshot) => Json(with_blocker(&inner, snapshot)).into_response(),
         Err(error) => action_error(error),

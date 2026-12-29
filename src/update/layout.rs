@@ -13,8 +13,8 @@
 
 use crate::update::archive::{ArchiveEntry, ArchiveEntryKind};
 use crate::update::delivery::{
-    arch_for_platform, marker_rel_path_for_platform, InstallExpectation, MACOS_APP_BUNDLE_NAME,
-    MACOS_INFO_PLIST, WINDOWS_INSTALL_MARKER_REL_PATH, WINDOWS_README_FILE,
+    InstallExpectation, MACOS_APP_BUNDLE_NAME, MACOS_INFO_PLIST, WINDOWS_INSTALL_MARKER_REL_PATH,
+    WINDOWS_README_FILE, arch_for_platform, marker_rel_path_for_platform,
 };
 use crate::update::release;
 use std::path::Path;
@@ -38,8 +38,7 @@ pub const MACOS_INFO_PLIST_ARCHIVE_PATH: &str = "DSH Web Launcher.app/Contents/I
 /// macOS `PkgInfo` 在 zip 内的完整路径。
 pub const MACOS_PKGINFO_ARCHIVE_PATH: &str = "DSH Web Launcher.app/Contents/PkgInfo";
 /// macOS 资源图标在 zip 内的完整路径。
-pub const MACOS_APPICON_ARCHIVE_PATH: &str =
-    "DSH Web Launcher.app/Contents/Resources/AppIcon.icns";
+pub const MACOS_APPICON_ARCHIVE_PATH: &str = "DSH Web Launcher.app/Contents/Resources/AppIcon.icns";
 /// macOS 受管安装标识在 zip 内的完整路径（与 delivery CR-17 对齐：位于 `Contents/Resources`）。
 pub const MACOS_MARKER_ARCHIVE_PATH: &str =
     "DSH Web Launcher.app/Contents/Resources/launcher-install.json";
@@ -200,17 +199,17 @@ pub fn expectation_for_platform(
     if !platform_supported(platform) {
         return Err(format!("不支持的更新平台标识：{platform}"));
     }
-    if let Ok(host) = release::host_platform() {
-        if host == platform {
-            let host_arch = host_arch()
-                .ok_or_else(|| format!("无法识别主机架构 {}", std::env::consts::ARCH))?;
-            let expected_arch = arch_for_platform(platform)
-                .ok_or_else(|| format!("不支持的更新平台标识：{platform}"))?;
-            if expected_arch != host_arch {
-                return Err(format!(
-                    "主机架构 {host_arch} 与平台 {platform} 的规范架构 {expected_arch} 不一致"
-                ));
-            }
+    if let Ok(host) = release::host_platform()
+        && host == platform
+    {
+        let host_arch =
+            host_arch().ok_or_else(|| format!("无法识别主机架构 {}", std::env::consts::ARCH))?;
+        let expected_arch = arch_for_platform(platform)
+            .ok_or_else(|| format!("不支持的更新平台标识：{platform}"))?;
+        if expected_arch != host_arch {
+            return Err(format!(
+                "主机架构 {host_arch} 与平台 {platform} 的规范架构 {expected_arch} 不一致"
+            ));
         }
     }
     InstallExpectation::for_platform(platform, version)
@@ -249,10 +248,7 @@ pub fn validate_packaged_entries(
                 if !allowed_files.contains(&entry.path.as_str())
                     || entry.kind != ArchiveEntryKind::File
                 {
-                    return Err(format!(
-                        "Windows 发行包含不允许的条目：{}",
-                        entry.path
-                    ));
+                    return Err(format!("Windows 发行包含不允许的条目：{}", entry.path));
                 }
             }
             "macos-x64" | "macos-arm64" => {
@@ -260,16 +256,11 @@ pub fn validate_packaged_entries(
                     if entry.path == MACOS_APP_BUNDLE_DIR_ENTRY
                         && entry.kind != ArchiveEntryKind::Directory
                     {
-                        return Err(format!(
-                            "意外顶层条目：{} 必须是目录",
-                            entry.path
-                        ));
+                        return Err(format!("意外顶层条目：{} 必须是目录", entry.path));
                     }
                 } else if entry.path == MACOS_README_PATH {
                     if entry.kind != ArchiveEntryKind::File {
-                        return Err(format!(
-                            "必需条目 {MACOS_README_PATH} 必须是普通文件"
-                        ));
+                        return Err(format!("必需条目 {MACOS_README_PATH} 必须是普通文件"));
                     }
                 } else {
                     return Err(format!("意外顶层条目：{}", entry.path));
@@ -293,10 +284,7 @@ pub fn validate_packaged_entries(
             }
             ArchiveEntryKind::Directory => {
                 if !allowed_dirs.contains(&entry.path.as_str()) {
-                    return Err(format!(
-                        "发行包包含未允许的目录条目：{}",
-                        entry.path
-                    ));
+                    return Err(format!("发行包包含未允许的目录条目：{}", entry.path));
                 }
             }
         }
@@ -442,10 +430,7 @@ pub fn verify_macos_app_bundle(
     verifier: &dyn MacosCodesignVerifier,
 ) -> Result<CodesignCheck, String> {
     if !app_bundle.is_dir() {
-        return Err(format!(
-            "macOS 应用包目录不存在：{}",
-            app_bundle.display()
-        ));
+        return Err(format!("macOS 应用包目录不存在：{}", app_bundle.display()));
     }
     match verifier.availability() {
         CodesignAvailability::NotMacOs => Ok(CodesignCheck::SkippedNotMacOs),

@@ -6,7 +6,7 @@
 //! 发现结果是“一次检查”的纯结论，不写每用户状态存储。
 
 use crate::update::model::{
-    CandidateSnapshot, CheckOutcome, UpdateManifest, UPDATE_MANIFEST_SCHEMA_VERSION,
+    CandidateSnapshot, CheckOutcome, UPDATE_MANIFEST_SCHEMA_VERSION, UpdateManifest,
 };
 use crate::update::semver::SemVer;
 use crate::update::transport::{HttpReply, HttpRequest, HttpTransport};
@@ -102,7 +102,9 @@ pub struct Discovery {
 impl Discovery {
     fn failed(message: impl Into<String>) -> Self {
         Self {
-            outcome: CheckOutcome::Failed { message: message.into() },
+            outcome: CheckOutcome::Failed {
+                message: message.into(),
+            },
             candidate: None,
             download: None,
             missing_platform_reason: None,
@@ -112,7 +114,9 @@ impl Discovery {
 
     fn uncomparable(message: impl Into<String>) -> Self {
         Self {
-            outcome: CheckOutcome::Uncomparable { message: message.into() },
+            outcome: CheckOutcome::Uncomparable {
+                message: message.into(),
+            },
             candidate: None,
             download: None,
             missing_platform_reason: None,
@@ -207,7 +211,10 @@ pub struct ReleaseClient {
 
 impl ReleaseClient {
     pub fn new(transport: Arc<dyn HttpTransport>) -> Self {
-        Self { transport, cache: Mutex::new(ReleaseCache::default()) }
+        Self {
+            transport,
+            cache: Mutex::new(ReleaseCache::default()),
+        }
     }
 
     /// 读取固定仓库的全部 Release 列表（自动分页，最多 MAX_RELEASE_PAGES 页）。
@@ -265,9 +272,8 @@ impl ReleaseClient {
                 Ok((releases, has_next))
             }
             304 => {
-                let mut entry = cached.ok_or_else(|| {
-                    "GitHub Releases 返回 304，但本地没有可用的缓存".to_string()
-                })?;
+                let mut entry = cached
+                    .ok_or_else(|| "GitHub Releases 返回 304，但本地没有可用的缓存".to_string())?;
                 if reply.etag.is_some() {
                     entry.etag = reply.etag.clone();
                 }
@@ -318,20 +324,25 @@ impl ReleaseClient {
                 }
                 self.store_manifest(
                     &url,
-                    CachedManifest { etag: reply.etag.clone(), body: reply.body.clone() },
+                    CachedManifest {
+                        etag: reply.etag.clone(),
+                        body: reply.body.clone(),
+                    },
                 );
                 reply.body.clone()
             }
             304 => {
-                cached.ok_or_else(|| {
-                    "更新清单返回 304，但本地没有可用的缓存".to_string()
-                })?.body
+                cached
+                    .ok_or_else(|| "更新清单返回 304，但本地没有可用的缓存".to_string())?
+                    .body
             }
             _ => return Err(describe_github_error(&reply, "获取更新清单")),
         };
-        let manifest: UpdateManifest = serde_json::from_slice(&body)
-            .map_err(|error| format!("解析更新清单失败：{error}"))?;
-        manifest.validate().map_err(|error| format!("更新清单无效：{error}"))?;
+        let manifest: UpdateManifest =
+            serde_json::from_slice(&body).map_err(|error| format!("解析更新清单失败：{error}"))?;
+        manifest
+            .validate()
+            .map_err(|error| format!("更新清单无效：{error}"))?;
         Ok(manifest)
     }
 
@@ -383,7 +394,9 @@ impl ReleaseClient {
         }
         let Some((release, latest)) = eligible.first().map(|(r, v)| (*r, v.clone())) else {
             return Discovery {
-                outcome: CheckOutcome::UpToDate { latest_version: None },
+                outcome: CheckOutcome::UpToDate {
+                    latest_version: None,
+                },
                 candidate: None,
                 download: None,
                 missing_platform_reason: None,
@@ -413,7 +426,11 @@ impl ReleaseClient {
             return Discovery::failed(format!(
                 "最新正式版 {} 的 Release 资产中{}更新清单 {MANIFEST_ASSET_NAME}",
                 release.tag_name,
-                if manifest_assets.is_empty() { "缺少" } else { "有重复的" }
+                if manifest_assets.is_empty() {
+                    "缺少"
+                } else {
+                    "有重复的"
+                }
             ));
         }
         let manifest = match self.fetch_manifest(release).await {
@@ -460,7 +477,9 @@ impl ReleaseClient {
 
         if !manifest.packages.contains_key(platform) {
             return Discovery {
-                outcome: CheckOutcome::Available { version: manifest.version.clone() },
+                outcome: CheckOutcome::Available {
+                    version: manifest.version.clone(),
+                },
                 candidate: Some(candidate),
                 download: None,
                 missing_platform_reason: Some(format!(
@@ -473,7 +492,11 @@ impl ReleaseClient {
             .packages
             .get(platform)
             .expect("manifest platform checked above");
-        let Some(asset) = release.assets.iter().find(|asset| asset.name == package.file) else {
+        let Some(asset) = release
+            .assets
+            .iter()
+            .find(|asset| asset.name == package.file)
+        else {
             return Discovery::failed(format!(
                 "最新正式版 {} 的清单列出了 {platform} 包 {}，但 Release 资产不存在",
                 release.tag_name, package.file
@@ -499,7 +522,9 @@ impl ReleaseClient {
             url,
         };
         Discovery {
-            outcome: CheckOutcome::Available { version: manifest.version.clone() },
+            outcome: CheckOutcome::Available {
+                version: manifest.version.clone(),
+            },
             candidate: Some(candidate),
             download: Some(download),
             missing_platform_reason: None,
@@ -515,12 +540,16 @@ fn validate_manifest_against_release(
     latest: &SemVer,
 ) -> Result<(), String> {
     if manifest.schema_version != UPDATE_MANIFEST_SCHEMA_VERSION {
-        return Err(format!("不支持的 schemaVersion {}", manifest.schema_version));
+        return Err(format!(
+            "不支持的 schemaVersion {}",
+            manifest.schema_version
+        ));
     }
     if manifest.version != latest.release_version() {
         return Err(format!(
             "清单 version {:?} 与 Release 版本 {:?} 不一致",
-            manifest.version, latest.release_version()
+            manifest.version,
+            latest.release_version()
         ));
     }
     if manifest.tag != release.tag_name {
@@ -541,10 +570,7 @@ fn validate_manifest_against_release(
         if !SUPPORTED_PLATFORMS.contains(&platform.as_str()) {
             return Err(format!("清单包含未知平台标识 {platform:?}"));
         }
-        let expected_file = format!(
-            "dsh-web-launcher-{}-{}.zip",
-            manifest.version, platform
-        );
+        let expected_file = format!("dsh-web-launcher-{}-{}.zip", manifest.version, platform);
         if package.file != expected_file {
             return Err(format!(
                 "平台 {platform} 的包文件名 {:?} 不是固定资产名 {expected_file:?}",
@@ -576,7 +602,9 @@ fn link_has_next(link: &str) -> bool {
                 return false;
             };
             let relation = value.trim().trim_matches('"');
-            relation.split_whitespace().any(|word| word.eq_ignore_ascii_case("next"))
+            relation
+                .split_whitespace()
+                .any(|word| word.eq_ignore_ascii_case("next"))
         })
 }
 
@@ -589,7 +617,11 @@ fn remote_error_message(body: &[u8]) -> Option<String> {
         .take(200)
         .collect();
     let cleaned = cleaned.trim();
-    if cleaned.is_empty() { None } else { Some(cleaned.to_string()) }
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned.to_string())
+    }
 }
 
 fn describe_github_error(reply: &HttpReply, action: &str) -> String {

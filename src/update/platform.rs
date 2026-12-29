@@ -38,11 +38,12 @@ pub fn configure_detached_supervisor_command(command: &mut Command) {
 pub fn configure_detached_supervisor_command(command: &mut Command) {
     use std::os::windows::process::CommandExt;
     use windows_sys::Win32::System::JobObjects::{
-        IsProcessInJob, QueryInformationJobObject, JobObjectExtendedLimitInformation,
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
+        IsProcessInJob, JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        QueryInformationJobObject,
     };
     use windows_sys::Win32::System::Threading::{
-        GetCurrentProcess, CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS,
+        CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS, GetCurrentProcess,
     };
 
     let mut flags = CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS;
@@ -58,7 +59,8 @@ pub fn configure_detached_supervisor_command(command: &mut Command) {
         let mut returned = 0u32;
         let got_limits = unsafe {
             QueryInformationJobObject(
-                std::ptr::null_mut(), JobObjectExtendedLimitInformation,
+                std::ptr::null_mut(),
+                JobObjectExtendedLimitInformation,
                 &mut info as *mut _ as *mut std::ffi::c_void,
                 std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
                 &mut returned,
@@ -128,7 +130,9 @@ pub fn request_supervisor_exit(pid: u32) -> bool {
     // SAFETY: 打开指定 pid 的进程句柄执行终止，句柄在返回前关闭。
     unsafe {
         use windows_sys::Win32::Foundation::CloseHandle;
-        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, PROCESS_TERMINATE, TerminateProcess,
+        };
 
         let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
         if handle.is_null() {

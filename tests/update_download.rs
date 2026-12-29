@@ -2,6 +2,7 @@
 //!
 //! 测试注入假 transport / writer / clock，不访问真实网络，也不真实等待超时。
 
+#[allow(dead_code)]
 #[path = "support/mod.rs"]
 mod support;
 
@@ -70,7 +71,9 @@ struct FakeClock {
 
 impl FakeClock {
     fn new() -> Arc<Self> {
-        Arc::new(Self { now: Mutex::new(Duration::ZERO) })
+        Arc::new(Self {
+            now: Mutex::new(Duration::ZERO),
+        })
     }
 
     fn advance(&self, ms: u64) {
@@ -92,18 +95,35 @@ impl DownloadClock for FakeClock {
 
 #[derive(Clone)]
 enum Step {
-    Chunk { bytes: Vec<u8>, delay_ms: u64, cancel_after: bool },
-    Eof { delay_ms: u64 },
-    Error { error: DownloadTransportError, delay_ms: u64 },
+    Chunk {
+        bytes: Vec<u8>,
+        delay_ms: u64,
+        cancel_after: bool,
+    },
+    Eof {
+        delay_ms: u64,
+    },
+    Error {
+        error: DownloadTransportError,
+        delay_ms: u64,
+    },
 }
 
 impl Step {
     fn chunk(bytes: &[u8], delay_ms: u64) -> Self {
-        Self::Chunk { bytes: bytes.to_vec(), delay_ms, cancel_after: false }
+        Self::Chunk {
+            bytes: bytes.to_vec(),
+            delay_ms,
+            cancel_after: false,
+        }
     }
 
     fn cancel_after_chunk(bytes: &[u8], delay_ms: u64) -> Self {
-        Self::Chunk { bytes: bytes.to_vec(), delay_ms, cancel_after: true }
+        Self::Chunk {
+            bytes: bytes.to_vec(),
+            delay_ms,
+            cancel_after: true,
+        }
     }
 
     fn eof(delay_ms: u64) -> Self {
@@ -117,9 +137,17 @@ impl Step {
 
 #[derive(Clone)]
 enum OpenResult {
-    Redirect { status: u16, location: Option<String> },
-    Final { content_length: Option<u64>, steps: Vec<Step> },
-    Status { status: u16 },
+    Redirect {
+        status: u16,
+        location: Option<String>,
+    },
+    Final {
+        content_length: Option<u64>,
+        steps: Vec<Step>,
+    },
+    Status {
+        status: u16,
+    },
     Error(DownloadTransportError),
 }
 
@@ -135,15 +163,25 @@ impl Hop {
         Self {
             expect_url: None,
             open_delay_ms: 0,
-            result: OpenResult::Final { content_length, steps },
+            result: OpenResult::Final {
+                content_length,
+                steps,
+            },
         }
     }
 
-    fn final_hop_delayed(open_delay_ms: u64, content_length: Option<u64>, steps: Vec<Step>) -> Self {
+    fn final_hop_delayed(
+        open_delay_ms: u64,
+        content_length: Option<u64>,
+        steps: Vec<Step>,
+    ) -> Self {
         Self {
             expect_url: None,
             open_delay_ms,
-            result: OpenResult::Final { content_length, steps },
+            result: OpenResult::Final {
+                content_length,
+                steps,
+            },
         }
     }
 
@@ -151,7 +189,10 @@ impl Hop {
         Self {
             expect_url: None,
             open_delay_ms: 0,
-            result: OpenResult::Redirect { status, location: Some(location.into()) },
+            result: OpenResult::Redirect {
+                status,
+                location: Some(location.into()),
+            },
         }
     }
 
@@ -159,16 +200,27 @@ impl Hop {
         Self {
             expect_url: None,
             open_delay_ms: 0,
-            result: OpenResult::Redirect { status, location: None },
+            result: OpenResult::Redirect {
+                status,
+                location: None,
+            },
         }
     }
 
     fn status(status: u16) -> Self {
-        Self { expect_url: None, open_delay_ms: 0, result: OpenResult::Status { status } }
+        Self {
+            expect_url: None,
+            open_delay_ms: 0,
+            result: OpenResult::Status { status },
+        }
     }
 
     fn error(error: DownloadTransportError, open_delay_ms: u64) -> Self {
-        Self { expect_url: None, open_delay_ms, result: OpenResult::Error(error) }
+        Self {
+            expect_url: None,
+            open_delay_ms,
+            result: OpenResult::Error(error),
+        }
     }
 
     fn expecting(mut self, url: impl Into<String>) -> Self {
@@ -242,12 +294,14 @@ impl DownloadBody for FakeBody {
                 return Ok(None);
             };
             match step {
-                Step::Chunk { bytes, delay_ms, cancel_after } => {
+                Step::Chunk {
+                    bytes,
+                    delay_ms,
+                    cancel_after,
+                } => {
                     self.clock.advance(delay_ms);
-                    if cancel_after {
-                        if let Some(token) = &self.cancel {
-                            token.cancel();
-                        }
+                    if cancel_after && let Some(token) = &self.cancel {
+                        token.cancel();
                     }
                     Ok(Some(bytes))
                 }
@@ -282,15 +336,30 @@ impl DownloadTransport for FakeTransport {
             self.clock.advance(hop.open_delay_ms);
             match hop.result {
                 OpenResult::Redirect { status, location } => Ok((
-                    DownloadHead { status, location, content_length: None },
+                    DownloadHead {
+                        status,
+                        location,
+                        content_length: None,
+                    },
                     Box::new(EmptyBody) as Box<dyn DownloadBody>,
                 )),
                 OpenResult::Status { status } => Ok((
-                    DownloadHead { status, location: None, content_length: None },
+                    DownloadHead {
+                        status,
+                        location: None,
+                        content_length: None,
+                    },
                     Box::new(EmptyBody) as Box<dyn DownloadBody>,
                 )),
-                OpenResult::Final { content_length, steps } => Ok((
-                    DownloadHead { status: 200, location: None, content_length },
+                OpenResult::Final {
+                    content_length,
+                    steps,
+                } => Ok((
+                    DownloadHead {
+                        status: 200,
+                        location: None,
+                        content_length,
+                    },
                     Box::new(FakeBody {
                         steps: steps.into(),
                         clock: Arc::clone(&self.clock),
@@ -336,7 +405,9 @@ struct FakeWriters {
 
 impl FakeWriters {
     fn new() -> Self {
-        Self { state: Arc::new(Mutex::new(WriterState::new())) }
+        Self {
+            state: Arc::new(Mutex::new(WriterState::new())),
+        }
     }
 
     fn with_state(configure: impl FnOnce(&mut WriterState)) -> Self {
@@ -383,13 +454,13 @@ impl DownloadWriter for FakeFileWriter {
     fn write_chunk(&mut self, chunk: &[u8]) -> io::Result<()> {
         let mut state = self.state.lock().unwrap();
         let index = state.chunks;
-        if let Some((at, kind)) = state.fail_chunk_at {
-            if index == at {
-                return Err(io::Error::new(
-                    kind,
-                    format!("注入的写入失败（第 {index} 块）"),
-                ));
-            }
+        if let Some((at, kind)) = state.fail_chunk_at
+            && index == at
+        {
+            return Err(io::Error::new(
+                kind,
+                format!("注入的写入失败（第 {index} 块）"),
+            ));
         }
         self.file.write_all(chunk)?;
         state.chunks += 1;
@@ -413,10 +484,16 @@ impl DownloadWriterFactory for FakeWriters {
         if let Some(kind) = state.fail_create {
             return Err(io::Error::new(kind, "注入的创建临时文件失败"));
         }
-        let file = fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)?;
         state.created.push(path.to_path_buf());
         drop(state);
-        Ok(Box::new(FakeFileWriter { file, state: Arc::clone(&self.state) }))
+        Ok(Box::new(FakeFileWriter {
+            file,
+            state: Arc::clone(&self.state),
+        }))
     }
 }
 
@@ -431,9 +508,15 @@ fn make_downloader(
 
 fn expect_write_error(error: &DownloadError, disk_full: bool) {
     if disk_full {
-        assert!(matches!(error, DownloadError::DiskFull(_)), "期望 DiskFull，实际 {error:?}");
+        assert!(
+            matches!(error, DownloadError::DiskFull(_)),
+            "期望 DiskFull，实际 {error:?}"
+        );
     } else {
-        assert!(matches!(error, DownloadError::WriteFailed(_)), "期望 WriteFailed，实际 {error:?}");
+        assert!(
+            matches!(error, DownloadError::WriteFailed(_)),
+            "期望 WriteFailed，实际 {error:?}"
+        );
     }
 }
 
@@ -447,8 +530,7 @@ async fn downloads_through_allowed_github_redirect_and_streams_verified_temp_fil
     let target = target_for(&payload);
     let clock = FakeClock::new();
     let transport = FakeTransport::new(Arc::clone(&clock));
-    let redirect_url =
-        "https://release-assets.githubusercontent.com/github-production-release-asset-123?sp=r&sv=2024-01-01";
+    let redirect_url = "https://release-assets.githubusercontent.com/github-production-release-asset-123?sp=r&sv=2024-01-01";
     transport.script(vec![
         Hop::redirect(302, redirect_url).expecting(target.url.clone()),
         Hop::final_hop(
@@ -470,21 +552,36 @@ async fn downloads_through_allowed_github_redirect_and_streams_verified_temp_fil
         DownloadLimits::default(),
     );
     let outcome = downloader
-        .download(&DownloadRequest::new(target.clone(), &destination), &CancelToken::new())
+        .download(
+            &DownloadRequest::new(target.clone(), &destination),
+            &CancelToken::new(),
+        )
         .await
         .expect("合法下载应成功");
     assert_eq!(outcome.bytes, payload.len() as u64);
     assert_eq!(outcome.sha256, target.sha256);
     assert_eq!(outcome.redirects, 1);
     assert_eq!(outcome.path.parent(), Some(destination.as_path()));
-    let temp_name = outcome.path.file_name().unwrap().to_str().unwrap().to_string();
-    assert!(temp_name.starts_with(&format!(".{}.", target.file)), "临时文件名：{temp_name}");
+    let temp_name = outcome
+        .path
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        temp_name.starts_with(&format!(".{}.", target.file)),
+        "临时文件名：{temp_name}"
+    );
     assert!(temp_name.ends_with(".part"), "临时文件名：{temp_name}");
     assert_eq!(writers.chunks(), 3);
     assert_eq!(writers.bytes(), payload.len());
     assert_eq!(writers.stored(), payload);
     assert_eq!(fs::read(&outcome.path).unwrap(), payload);
-    assert_eq!(transport.requests(), vec![target.url.clone(), redirect_url.to_string()]);
+    assert_eq!(
+        transport.requests(),
+        vec![target.url.clone(), redirect_url.to_string()]
+    );
     assert_eq!(transport.remaining_hops(), 0);
     assert_eq!(entries(&destination), vec![temp_name]);
 }
@@ -500,13 +597,23 @@ async fn exact_manifest_size_with_zero_extra_bytes_limit_succeeds() {
     let transport = FakeTransport::new(Arc::clone(&clock));
     transport.script(vec![Hop::final_hop(
         Some(target.size),
-        vec![Step::chunk(&payload[..5], 0), Step::chunk(&payload[5..], 0), Step::eof(0)],
+        vec![
+            Step::chunk(&payload[..5], 0),
+            Step::chunk(&payload[5..], 0),
+            Step::eof(0),
+        ],
     )]);
     let writers = FakeWriters::new();
-    let limits = DownloadLimits { max_extra_bytes: 0, ..DownloadLimits::default() };
+    let limits = DownloadLimits {
+        max_extra_bytes: 0,
+        ..DownloadLimits::default()
+    };
     let downloader = make_downloader(transport, clock, writers.clone(), limits);
     let outcome = downloader
-        .download(&DownloadRequest::new(target.clone(), &destination), &CancelToken::new())
+        .download(
+            &DownloadRequest::new(target.clone(), &destination),
+            &CancelToken::new(),
+        )
         .await
         .expect("声明长度恰好等于上限且实收等于清单时允许");
     assert_eq!(outcome.bytes, 10);
@@ -538,7 +645,17 @@ async fn download_to_temp_helper_writes_real_file_without_content_length() {
     assert_eq!(outcome.sha256, target.sha256);
     assert_eq!(outcome.redirects, 0);
     assert_eq!(fs::read(&outcome.path).unwrap(), payload);
-    assert_eq!(entries(&destination), vec![outcome.path.file_name().unwrap().to_string_lossy().into_owned()]);
+    assert_eq!(
+        entries(&destination),
+        vec![
+            outcome
+                .path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        ]
+    );
 }
 
 // ---------- 截断 / 大小不符 / 超限 ----------
@@ -558,10 +675,19 @@ async fn truncated_body_is_rejected_and_partial_file_removed() {
     let writers = FakeWriters::new();
     let downloader = make_downloader(transport, clock, writers.clone(), DownloadLimits::default());
     let error = downloader
-        .download(&DownloadRequest::new(target, &destination), &CancelToken::new())
+        .download(
+            &DownloadRequest::new(target, &destination),
+            &CancelToken::new(),
+        )
         .await
         .expect_err("截断响应必须失败");
-    assert_eq!(error, DownloadError::Truncated { expected: 10, actual: 5 });
+    assert_eq!(
+        error,
+        DownloadError::Truncated {
+            expected: 10,
+            actual: 5
+        }
+    );
     assert!(error.to_string().contains("截断"));
     assert_eq!(writers.bytes(), 5);
     assert_eq!(entries(&destination), Vec::<String>::new());
@@ -571,8 +697,20 @@ async fn truncated_body_is_rejected_and_partial_file_removed() {
 async fn declared_content_length_mismatch_is_rejected_before_creating_writer() {
     let expected = b"0123456789";
     let cases = [
-        (Some(5u64), DownloadError::Truncated { expected: 10, actual: 5 }),
-        (Some(12u64), DownloadError::SizeMismatch { expected: 10, actual: 12 }),
+        (
+            Some(5u64),
+            DownloadError::Truncated {
+                expected: 10,
+                actual: 5,
+            },
+        ),
+        (
+            Some(12u64),
+            DownloadError::SizeMismatch {
+                expected: 10,
+                actual: 12,
+            },
+        ),
     ];
     for (declared, expected_error) in cases {
         let dir = TestDir::new("update-download-declared-mismatch");
@@ -580,11 +718,18 @@ async fn declared_content_length_mismatch_is_rejected_before_creating_writer() {
         let target = make_target(FILE, 10, &sha256_hex(expected));
         let clock = FakeClock::new();
         let transport = FakeTransport::new(Arc::clone(&clock));
-        transport.script(vec![Hop::final_hop(declared, vec![Step::chunk(expected, 0)])]);
+        transport.script(vec![Hop::final_hop(
+            declared,
+            vec![Step::chunk(expected, 0)],
+        )]);
         let writers = FakeWriters::new();
-        let downloader = make_downloader(transport, clock, writers.clone(), DownloadLimits::default());
+        let downloader =
+            make_downloader(transport, clock, writers.clone(), DownloadLimits::default());
         let error = downloader
-            .download(&DownloadRequest::new(target, &destination), &CancelToken::new())
+            .download(
+                &DownloadRequest::new(target, &destination),
+                &CancelToken::new(),
+            )
             .await
             .expect_err("声明的 Content-Length 与清单不符必须失败");
         assert_eq!(error, expected_error);
@@ -601,15 +746,30 @@ async fn declared_length_over_byte_limit_is_rejected_before_creating_writer() {
     let target = make_target(FILE, 10, &sha256_hex(expected));
     let clock = FakeClock::new();
     let transport = FakeTransport::new(Arc::clone(&clock));
-    transport.script(vec![Hop::final_hop(Some(15), vec![Step::chunk(expected, 0)])]);
+    transport.script(vec![Hop::final_hop(
+        Some(15),
+        vec![Step::chunk(expected, 0)],
+    )]);
     let writers = FakeWriters::new();
-    let limits = DownloadLimits { max_extra_bytes: 4, ..DownloadLimits::default() };
+    let limits = DownloadLimits {
+        max_extra_bytes: 4,
+        ..DownloadLimits::default()
+    };
     let downloader = make_downloader(transport, clock, writers.clone(), limits);
     let error = downloader
-        .download(&DownloadRequest::new(target, &destination), &CancelToken::new())
+        .download(
+            &DownloadRequest::new(target, &destination),
+            &CancelToken::new(),
+        )
         .await
         .expect_err("声明长度超过 size+max_extra 必须拒绝");
-    assert_eq!(error, DownloadError::ResponseTooLarge { limit: 14, declared: Some(15) });
+    assert_eq!(
+        error,
+        DownloadError::ResponseTooLarge {
+            limit: 14,
+            declared: Some(15)
+        }
+    );
     assert!(writers.created().is_empty());
     assert_eq!(entries(&destination), Vec::<String>::new());
 }
@@ -624,16 +784,32 @@ async fn body_bytes_at_limit_boundary_are_size_mismatch_and_beyond_are_too_large
     let transport = FakeTransport::new(Arc::clone(&clock));
     transport.script(vec![Hop::final_hop(
         None,
-        vec![Step::chunk(b"0123456789", 0), Step::chunk(b"1234", 0), Step::eof(0)],
+        vec![
+            Step::chunk(b"0123456789", 0),
+            Step::chunk(b"1234", 0),
+            Step::eof(0),
+        ],
     )]);
     let writers = FakeWriters::new();
-    let limits = DownloadLimits { max_extra_bytes: 4, ..DownloadLimits::default() };
+    let limits = DownloadLimits {
+        max_extra_bytes: 4,
+        ..DownloadLimits::default()
+    };
     let downloader = make_downloader(transport, clock, writers.clone(), limits.clone());
     let error = downloader
-        .download(&DownloadRequest::new(target.clone(), &destination), &CancelToken::new())
+        .download(
+            &DownloadRequest::new(target.clone(), &destination),
+            &CancelToken::new(),
+        )
         .await
         .expect_err("多出 4 字节但未超限应报大小不符");
-    assert_eq!(error, DownloadError::SizeMismatch { expected: 10, actual: 14 });
+    assert_eq!(
+        error,
+        DownloadError::SizeMismatch {
+            expected: 10,
+            actual: 14
+        }
+    );
     assert_eq!(writers.bytes(), 14);
     assert_eq!(entries(&destination), Vec::<String>::new());
 
@@ -643,15 +819,28 @@ async fn body_bytes_at_limit_boundary_are_size_mismatch_and_beyond_are_too_large
     let transport = FakeTransport::new(Arc::clone(&clock));
     transport.script(vec![Hop::final_hop(
         None,
-        vec![Step::chunk(b"0123456789", 0), Step::chunk(b"12345", 0), Step::eof(0)],
+        vec![
+            Step::chunk(b"0123456789", 0),
+            Step::chunk(b"12345", 0),
+            Step::eof(0),
+        ],
     )]);
     let writers = FakeWriters::new();
     let downloader = make_downloader(transport, clock, writers.clone(), limits);
     let error = downloader
-        .download(&DownloadRequest::new(target, &destination), &CancelToken::new())
+        .download(
+            &DownloadRequest::new(target, &destination),
+            &CancelToken::new(),
+        )
         .await
         .expect_err("实收超过 size+max_extra 必须报超限");
-    assert_eq!(error, DownloadError::ResponseTooLarge { limit: 14, declared: None });
+    assert_eq!(
+        error,
+        DownloadError::ResponseTooLarge {
+            limit: 14,
+            declared: None
+        }
+    );
     assert_eq!(writers.chunks(), 1);
     assert_eq!(writers.bytes(), 10);
     assert_eq!(entries(&destination), Vec::<String>::new());
@@ -670,13 +859,25 @@ async fn zero_extra_bytes_limit_rejects_one_extra_byte() {
         vec![Step::chunk(b"0123456789", 0), Step::chunk(b"x", 0)],
     )]);
     let writers = FakeWriters::new();
-    let limits = DownloadLimits { max_extra_bytes: 0, ..DownloadLimits::default() };
+    let limits = DownloadLimits {
+        max_extra_bytes: 0,
+        ..DownloadLimits::default()
+    };
     let downloader = make_downloader(transport, clock, writers.clone(), limits);
     let error = downloader
-        .download(&DownloadRequest::new(target, &destination), &CancelToken::new())
+        .download(
+            &DownloadRequest::new(target, &destination),
+            &CancelToken::new(),
+        )
         .await
         .expect_err("max_extra=0 时多 1 字节即超限");
-    assert_eq!(error, DownloadError::ResponseTooLarge { limit: 10, declared: None });
+    assert_eq!(
+        error,
+        DownloadError::ResponseTooLarge {
+            limit: 10,
+            declared: None
+        }
+    );
     assert_eq!(writers.bytes(), 10);
     assert_eq!(entries(&destination), Vec::<String>::new());
 }
@@ -711,10 +912,16 @@ async fn slow_chunk_response_hits_idle_timeout_and_removes_partial_file() {
     };
     let downloader = make_downloader(transport, clock, writers.clone(), limits);
     let error = downloader
-        .download(&DownloadRequest::new(target, &destination), &CancelToken::new())
+        .download(
+            &DownloadRequest::new(target, &destination),
+            &CancelToken::new(),
+        )
         .await
         .expect_err("慢响应必须命中闲置超时");
-    assert!(matches!(error, DownloadError::IdleTimeout(_)), "实际错误：{error:?}");
+    assert!(
+        matches!(error, DownloadError::IdleTimeout(_)),
+        "实际错误：{error:?}"
+    );
     assert_eq!(writers.chunks(), 2);
     assert_eq!(writers.bytes(), 8);
     assert_eq!(entries(&destination), Vec::<String>::new());
@@ -728,12 +935,10 @@ async fn slow_response_head_hits_connect_timeout_without_creating_writer() {
     let target = target_for(expected);
     let clock = FakeClock::new();
     let transport = FakeTransport::new(Arc::clone(&clock));
-    transport.script(vec![Hop::final_hop_delayed(
-        501,
-        Some(10),
-        vec![Step::chunk(expected, 0)],
-    )
-    .expecting(target.url.clone())]);
+    transport.script(vec![
+        Hop::final_hop_delayed(501, Some(10), vec![Step::chunk(expected, 0)])
+            .expecting(target.url.clone()),
+    ]);
     let writers = FakeWriters::new();
     let limits = DownloadLimits {
         connect_timeout: Duration::from_millis(500),
@@ -744,10 +949,16 @@ async fn slow_response_head_hits_connect_timeout_without_creating_writer() {
     };
     let downloader = make_downloader(transport.clone(), clock, writers.clone(), limits);
     let error = downloader
-        .download(&DownloadRequest::new(target, &destination), &CancelToken::new())
+        .download(
+            &DownloadRequest::new(target, &destination),
+            &CancelToken::new(),
+        )
         .await
         .expect_err("响应头超时必须失败");
-    assert!(matches!(error, DownloadError::ConnectTimeout(_)), "实际错误：{error:?}");
+    assert!(
+        matches!(error, DownloadError::ConnectTimeout(_)),
+        "实际错误：{error:?}"
+    );
     assert_eq!(transport.requests().len(), 1);
     assert!(writers.created().is_empty());
     assert_eq!(entries(&destination), Vec::<String>::new());
@@ -781,10 +992,16 @@ async fn total_timeout_bounds_whole_download_across_chunks() {
     };
     let downloader = make_downloader(transport, clock, writers.clone(), limits);
     let error = downloader
-        .download(&DownloadRequest::new(target, &destination), &CancelToken::new())
+        .download(
+            &DownloadRequest::new(target, &destination),
+            &CancelToken::new(),
+        )
         .await
         .expect_err("总时耗超时必须失败");
-    assert!(matches!(error, DownloadError::TotalTimeout(_)), "实际错误：{error:?}");
+    assert!(
+        matches!(error, DownloadError::TotalTimeout(_)),
+        "实际错误：{error:?}"
+    );
     assert_eq!(writers.chunks(), 2);
     assert_eq!(writers.bytes(), 60);
     assert_eq!(entries(&destination), Vec::<String>::new());
@@ -793,9 +1010,18 @@ async fn total_timeout_bounds_whole_download_across_chunks() {
 #[tokio::test]
 async fn transport_errors_are_classified_and_failures_clean_up() {
     let open_cases = [
-        (DownloadTransportError::Timeout("connect timed out".into()), DownloadError::ConnectTimeout("connect timed out".into())),
-        (DownloadTransportError::Idle("head stalled".into()), DownloadError::IdleTimeout("head stalled".into())),
-        (DownloadTransportError::Failed("dns failure".into()), DownloadError::TransportFailed("dns failure".into())),
+        (
+            DownloadTransportError::Timeout("connect timed out".into()),
+            DownloadError::ConnectTimeout("connect timed out".into()),
+        ),
+        (
+            DownloadTransportError::Idle("head stalled".into()),
+            DownloadError::IdleTimeout("head stalled".into()),
+        ),
+        (
+            DownloadTransportError::Failed("dns failure".into()),
+            DownloadError::TransportFailed("dns failure".into()),
+        ),
     ];
     let expected_bytes = b"0123456789";
     for (transport_error, expected_error) in open_cases {
@@ -806,9 +1032,13 @@ async fn transport_errors_are_classified_and_failures_clean_up() {
         let transport = FakeTransport::new(Arc::clone(&clock));
         transport.script(vec![Hop::error(transport_error, 0)]);
         let writers = FakeWriters::new();
-        let downloader = make_downloader(transport, clock, writers.clone(), DownloadLimits::default());
+        let downloader =
+            make_downloader(transport, clock, writers.clone(), DownloadLimits::default());
         let error = downloader
-            .download(&DownloadRequest::new(target.clone(), &destination), &CancelToken::new())
+            .download(
+                &DownloadRequest::new(target.clone(), &destination),
+                &CancelToken::new(),
+            )
             .await
             .expect_err("传输打开失败必须上报");
         assert_eq!(error, expected_error);
@@ -817,8 +1047,14 @@ async fn transport_errors_are_classified_and_failures_clean_up() {
     }
 
     let body_cases = [
-        (DownloadTransportError::Idle("stalled body".into()), DownloadError::IdleTimeout("stalled body".into())),
-        (DownloadTransportError::Failed("connection reset".into()), DownloadError::TransportFailed("connection reset".into())),
+        (
+            DownloadTransportError::Idle("stalled body".into()),
+            DownloadError::IdleTimeout("stalled body".into()),
+        ),
+        (
+            DownloadTransportError::Failed("connection reset".into()),
+            DownloadError::TransportFailed("connection reset".into()),
+        ),
     ];
     for (transport_error, expected_error) in body_cases {
         let dir = TestDir::new("update-download-body-error");
@@ -831,9 +1067,13 @@ async fn transport_errors_are_classified_and_failures_clean_up() {
             vec![Step::chunk(b"0123", 0), Step::error(transport_error, 0)],
         )]);
         let writers = FakeWriters::new();
-        let downloader = make_downloader(transport, clock, writers.clone(), DownloadLimits::default());
+        let downloader =
+            make_downloader(transport, clock, writers.clone(), DownloadLimits::default());
         let error = downloader
-            .download(&DownloadRequest::new(target, &destination), &CancelToken::new())
+            .download(
+                &DownloadRequest::new(target, &destination),
+                &CancelToken::new(),
+            )
             .await
             .expect_err("读取响应体失败必须上报");
         assert_eq!(error, expected_error);
@@ -849,10 +1089,22 @@ async fn cross_host_redirects_are_rejected_before_contacting_new_host() {
     let payload = b"0123456789";
     let cases = [
         ("https://evil.example/asset.zip", "evil.example"),
-        ("https://github.com.evil.example/chensir5173/dsh-web-launcher/releases/download/v0.2.0/file.zip", "github.com.evil.example"),
-        ("https://raw.githubusercontent.com/chensir5173/dsh-web-launcher/main/file.zip", "raw.githubusercontent.com"),
-        ("https://release-assets.githubusercontent.com.evil.example/x", "release-assets.githubusercontent.com.evil.example"),
-        ("https://objects.githubusercontent.com.evil.example/x", "objects.githubusercontent.com.evil.example"),
+        (
+            "https://github.com.evil.example/chensir5173/dsh-web-launcher/releases/download/v0.2.0/file.zip",
+            "github.com.evil.example",
+        ),
+        (
+            "https://raw.githubusercontent.com/chensir5173/dsh-web-launcher/main/file.zip",
+            "raw.githubusercontent.com",
+        ),
+        (
+            "https://release-assets.githubusercontent.com.evil.example/x",
+            "release-assets.githubusercontent.com.evil.example",
+        ),
+        (
+            "https://objects.githubusercontent.com.evil.example/x",
+            "objects.githubusercontent.com.evil.example",
+        ),
     ];
     for (location, to_host) in cases {
         let dir = TestDir::new("update-download-cross-host");
@@ -860,11 +1112,21 @@ async fn cross_host_redirects_are_rejected_before_contacting_new_host() {
         let target = target_for(payload);
         let clock = FakeClock::new();
         let transport = FakeTransport::new(Arc::clone(&clock));
-        transport.script(vec![Hop::redirect(302, location).expecting(target.url.clone())]);
+        transport.script(vec![
+            Hop::redirect(302, location).expecting(target.url.clone()),
+        ]);
         let writers = FakeWriters::new();
-        let downloader = make_downloader(transport.clone(), clock, writers.clone(), DownloadLimits::default());
+        let downloader = make_downloader(
+            transport.clone(),
+            clock,
+            writers.clone(),
+            DownloadLimits::default(),
+        );
         let error = downloader
-            .download(&DownloadRequest::new(target.clone(), &destination), &CancelToken::new())
+            .download(
+                &DownloadRequest::new(target.clone(), &destination),
+                &CancelToken::new(),
+            )
             .await
             .expect_err("跨主机重定向必须拒绝");
         assert_eq!(
@@ -874,7 +1136,11 @@ async fn cross_host_redirects_are_rejected_before_contacting_new_host() {
                 to_host: to_host.into(),
             }
         );
-        assert_eq!(transport.requests(), vec![target.url.clone()], "不得联系未允许主机");
+        assert_eq!(
+            transport.requests(),
+            vec![target.url.clone()],
+            "不得联系未允许主机"
+        );
         assert!(writers.created().is_empty());
         assert_eq!(entries(&destination), Vec::<String>::new());
     }
@@ -899,11 +1165,21 @@ async fn redirects_to_non_https_credentials_ports_or_other_repo_paths_are_reject
         let target = target_for(payload);
         let clock = FakeClock::new();
         let transport = FakeTransport::new(Arc::clone(&clock));
-        transport.script(vec![Hop::redirect(302, location).expecting(target.url.clone())]);
+        transport.script(vec![
+            Hop::redirect(302, location).expecting(target.url.clone()),
+        ]);
         let writers = FakeWriters::new();
-        let downloader = make_downloader(transport.clone(), clock, writers.clone(), DownloadLimits::default());
+        let downloader = make_downloader(
+            transport.clone(),
+            clock,
+            writers.clone(),
+            DownloadLimits::default(),
+        );
         let result = downloader
-            .download(&DownloadRequest::new(target.clone(), &destination), &CancelToken::new())
+            .download(
+                &DownloadRequest::new(target.clone(), &destination),
+                &CancelToken::new(),
+            )
             .await;
         let error = match result {
             Ok(_) => panic!("Location {location:?} 应被拒绝"),
@@ -927,10 +1203,16 @@ async fn redirects_to_non_https_credentials_ports_or_other_repo_paths_are_reject
     let writers = FakeWriters::new();
     let downloader = make_downloader(transport, clock, writers.clone(), DownloadLimits::default());
     let error = downloader
-        .download(&DownloadRequest::new(target, &destination), &CancelToken::new())
+        .download(
+            &DownloadRequest::new(target, &destination),
+            &CancelToken::new(),
+        )
         .await
         .expect_err("缺少 Location 的重定向必须拒绝");
-    assert!(matches!(error, DownloadError::RedirectRejected(_)), "实际错误：{error:?}");
+    assert!(
+        matches!(error, DownloadError::RedirectRejected(_)),
+        "实际错误：{error:?}"
+    );
     assert!(writers.created().is_empty());
 }
 
@@ -950,10 +1232,16 @@ async fn redirect_count_is_bounded_and_exact_max_succeeds() {
         Hop::final_hop(None, vec![Step::chunk(payload, 0), Step::eof(0)]),
     ]);
     let writers = FakeWriters::new();
-    let limits = DownloadLimits { max_redirects: 2, ..DownloadLimits::default() };
+    let limits = DownloadLimits {
+        max_redirects: 2,
+        ..DownloadLimits::default()
+    };
     let downloader = make_downloader(transport.clone(), clock, writers.clone(), limits.clone());
     let outcome = downloader
-        .download(&DownloadRequest::new(target.clone(), &destination), &CancelToken::new())
+        .download(
+            &DownloadRequest::new(target.clone(), &destination),
+            &CancelToken::new(),
+        )
         .await
         .expect("恰好达到重定向上限应成功");
     assert_eq!(outcome.redirects, 2);
@@ -977,7 +1265,10 @@ async fn redirect_count_is_bounded_and_exact_max_succeeds() {
     let writers = FakeWriters::new();
     let downloader = make_downloader(transport.clone(), clock, writers.clone(), limits);
     let error = downloader
-        .download(&DownloadRequest::new(target.clone(), &destination), &CancelToken::new())
+        .download(
+            &DownloadRequest::new(target.clone(), &destination),
+            &CancelToken::new(),
+        )
         .await
         .expect_err("超过重定向上限必须拒绝");
     assert_eq!(error, DownloadError::TooManyRedirects { max_redirects: 2 });
@@ -992,10 +1283,16 @@ async fn redirect_count_is_bounded_and_exact_max_succeeds() {
     let transport = FakeTransport::new(Arc::clone(&clock));
     transport.script(vec![Hop::redirect(301, asset_url)]);
     let writers = FakeWriters::new();
-    let limits = DownloadLimits { max_redirects: 0, ..DownloadLimits::default() };
+    let limits = DownloadLimits {
+        max_redirects: 0,
+        ..DownloadLimits::default()
+    };
     let downloader = make_downloader(transport, clock, writers.clone(), limits);
     let error = downloader
-        .download(&DownloadRequest::new(target, &destination), &CancelToken::new())
+        .download(
+            &DownloadRequest::new(target, &destination),
+            &CancelToken::new(),
+        )
         .await
         .expect_err("max_redirects=0 时重定向必须拒绝");
     assert_eq!(error, DownloadError::TooManyRedirects { max_redirects: 0 });
@@ -1016,7 +1313,11 @@ async fn digest_mismatch_is_rejected_and_real_temp_file_is_removed() {
     let transport = FakeTransport::new(Arc::clone(&clock));
     transport.script(vec![Hop::final_hop(
         Some(wrong.len() as u64),
-        vec![Step::chunk(&wrong[..5], 0), Step::chunk(&wrong[5..], 0), Step::eof(0)],
+        vec![
+            Step::chunk(&wrong[..5], 0),
+            Step::chunk(&wrong[5..], 0),
+            Step::eof(0),
+        ],
     )]);
     let downloader = BoundDownloader::new(
         transport,
@@ -1025,7 +1326,10 @@ async fn digest_mismatch_is_rejected_and_real_temp_file_is_removed() {
         DownloadLimits::default(),
     );
     let error = downloader
-        .download(&DownloadRequest::new(target.clone(), &destination), &CancelToken::new())
+        .download(
+            &DownloadRequest::new(target.clone(), &destination),
+            &CancelToken::new(),
+        )
         .await
         .expect_err("摘要不符必须失败");
     assert_eq!(
@@ -1050,9 +1354,13 @@ async fn non_200_status_is_reported() {
         let transport = FakeTransport::new(Arc::clone(&clock));
         transport.script(vec![Hop::status(status)]);
         let writers = FakeWriters::new();
-        let downloader = make_downloader(transport, clock, writers.clone(), DownloadLimits::default());
+        let downloader =
+            make_downloader(transport, clock, writers.clone(), DownloadLimits::default());
         let error = downloader
-            .download(&DownloadRequest::new(target, &destination), &CancelToken::new())
+            .download(
+                &DownloadRequest::new(target, &destination),
+                &CancelToken::new(),
+            )
             .await
             .expect_err("非 200 状态必须失败");
         assert_eq!(error, DownloadError::HttpStatus { status });
@@ -1065,13 +1373,41 @@ async fn non_200_status_is_reported() {
 async fn write_failures_and_disk_full_remove_partial_file() {
     let payload = b"0123456789";
     let cases: Vec<(&str, FakeWriters, bool)> = vec![
-        ("create failed", FakeWriters::fail_create(io::ErrorKind::Other), false),
-        ("create disk full", FakeWriters::fail_create(io::ErrorKind::StorageFull), true),
-        ("chunk 1 write failed", FakeWriters::fail_chunk_at(1, io::ErrorKind::Other), false),
-        ("chunk 1 disk full", FakeWriters::fail_chunk_at(1, io::ErrorKind::StorageFull), true),
-        ("chunk 0 disk full", FakeWriters::fail_chunk_at(0, io::ErrorKind::StorageFull), true),
-        ("finish failed", FakeWriters::fail_finish(io::ErrorKind::Other), false),
-        ("finish disk full", FakeWriters::fail_finish(io::ErrorKind::StorageFull), true),
+        (
+            "create failed",
+            FakeWriters::fail_create(io::ErrorKind::Other),
+            false,
+        ),
+        (
+            "create disk full",
+            FakeWriters::fail_create(io::ErrorKind::StorageFull),
+            true,
+        ),
+        (
+            "chunk 1 write failed",
+            FakeWriters::fail_chunk_at(1, io::ErrorKind::Other),
+            false,
+        ),
+        (
+            "chunk 1 disk full",
+            FakeWriters::fail_chunk_at(1, io::ErrorKind::StorageFull),
+            true,
+        ),
+        (
+            "chunk 0 disk full",
+            FakeWriters::fail_chunk_at(0, io::ErrorKind::StorageFull),
+            true,
+        ),
+        (
+            "finish failed",
+            FakeWriters::fail_finish(io::ErrorKind::Other),
+            false,
+        ),
+        (
+            "finish disk full",
+            FakeWriters::fail_finish(io::ErrorKind::StorageFull),
+            true,
+        ),
     ];
     for (label, writers, disk_full) in cases {
         let dir = TestDir::new("update-download-write-fail");
@@ -1081,15 +1417,27 @@ async fn write_failures_and_disk_full_remove_partial_file() {
         let transport = FakeTransport::new(Arc::clone(&clock));
         transport.script(vec![Hop::final_hop(
             Some(10),
-            vec![Step::chunk(&payload[..5], 0), Step::chunk(&payload[5..], 0), Step::eof(0)],
+            vec![
+                Step::chunk(&payload[..5], 0),
+                Step::chunk(&payload[5..], 0),
+                Step::eof(0),
+            ],
         )]);
-        let downloader = make_downloader(transport, clock, writers.clone(), DownloadLimits::default());
+        let downloader =
+            make_downloader(transport, clock, writers.clone(), DownloadLimits::default());
         let error = downloader
-            .download(&DownloadRequest::new(target, &destination), &CancelToken::new())
+            .download(
+                &DownloadRequest::new(target, &destination),
+                &CancelToken::new(),
+            )
             .await
             .expect_err("写失败必须上报");
         expect_write_error(&error, disk_full);
-        assert_eq!(entries(&destination), Vec::<String>::new(), "{label}: 半成品必须清理");
+        assert_eq!(
+            entries(&destination),
+            Vec::<String>::new(),
+            "{label}: 半成品必须清理"
+        );
     }
 }
 
@@ -1101,7 +1449,10 @@ async fn write_failed_destination_path_is_rejected() {
     let target = target_for(payload);
     let clock = FakeClock::new();
     let transport = FakeTransport::new(Arc::clone(&clock));
-    transport.script(vec![Hop::final_hop(Some(10), vec![Step::chunk(payload, 0)])]);
+    transport.script(vec![Hop::final_hop(
+        Some(10),
+        vec![Step::chunk(payload, 0)],
+    )]);
     let writers = FakeWriters::new();
     let downloader = make_downloader(transport, clock, writers.clone(), DownloadLimits::default());
     let error = downloader
@@ -1143,7 +1494,10 @@ async fn cleanup_failure_reports_original_error_and_leaves_isolated_partial() {
     let target = target_for(payload);
     let clock = FakeClock::new();
     let transport = FakeTransport::new(Arc::clone(&clock));
-    transport.script(vec![Hop::final_hop(Some(10), vec![Step::chunk(payload, 0)])]);
+    transport.script(vec![Hop::final_hop(
+        Some(10),
+        vec![Step::chunk(payload, 0)],
+    )]);
     let downloader = BoundDownloader::new(
         transport,
         clock,
@@ -1151,14 +1505,20 @@ async fn cleanup_failure_reports_original_error_and_leaves_isolated_partial() {
         DownloadLimits::default(),
     );
     let error = downloader
-        .download(&DownloadRequest::new(target, &destination), &CancelToken::new())
+        .download(
+            &DownloadRequest::new(target, &destination),
+            &CancelToken::new(),
+        )
         .await
         .expect_err("写失败且清理失败必须报 CleanupFailed");
     match &error {
         DownloadError::CleanupFailed(message) => {
             assert!(message.contains("写入下载临时文件"), "{message}");
             assert!(message.contains("清理半成品"), "{message}");
-            assert!(message.contains(&destination.display().to_string()), "{message}");
+            assert!(
+                message.contains(&destination.display().to_string()),
+                "{message}"
+            );
         }
         other => panic!("期望 CleanupFailed，实际：{other:?}"),
     }
@@ -1179,7 +1539,12 @@ async fn cancelled_download_cleans_temp_and_never_writes() {
     let cancel = CancelToken::new();
     cancel.cancel();
     let writers = FakeWriters::new();
-    let downloader = make_downloader(transport.clone(), clock.clone(), writers.clone(), DownloadLimits::default());
+    let downloader = make_downloader(
+        transport.clone(),
+        clock.clone(),
+        writers.clone(),
+        DownloadLimits::default(),
+    );
     let error = downloader
         .download(&DownloadRequest::new(target.clone(), &destination), &cancel)
         .await
@@ -1258,13 +1623,19 @@ async fn invalid_targets_and_forbidden_urls_never_reach_transport() {
     query_url.url = format!("{}?token=1", valid.url);
     cases.push(("query url", query_url, true));
     let mut port_url = valid.clone();
-    port_url.url = valid.url.replace("https://github.com/", "https://github.com:444/");
+    port_url.url = valid
+        .url
+        .replace("https://github.com/", "https://github.com:444/");
     cases.push(("port url", port_url, true));
     let mut creds_url = valid.clone();
-    creds_url.url = valid.url.replace("https://github.com/", "https://token@github.com/");
+    creds_url.url = valid
+        .url
+        .replace("https://github.com/", "https://token@github.com/");
     cases.push(("credentials url", creds_url, true));
     let mut other_repo_url = valid.clone();
-    other_repo_url.url = valid.url.replace("chensir5173/dsh-web-launcher", "attacker/other");
+    other_repo_url.url = valid
+        .url
+        .replace("chensir5173/dsh-web-launcher", "attacker/other");
     cases.push(("other repo url", other_repo_url, true));
     let mut api_url = valid.clone();
     api_url.url = "https://api.github.com/repos/chensir5173/dsh-web-launcher/releases".to_string();
@@ -1277,7 +1648,12 @@ async fn invalid_targets_and_forbidden_urls_never_reach_transport() {
         let clock = FakeClock::new();
         let transport = FakeTransport::new(Arc::clone(&clock));
         let writers = FakeWriters::new();
-        let downloader = make_downloader(transport.clone(), clock, writers.clone(), DownloadLimits::default());
+        let downloader = make_downloader(
+            transport.clone(),
+            clock,
+            writers.clone(),
+            DownloadLimits::default(),
+        );
         let mut request = DownloadRequest::new(target, &destination);
         request.target.url = request.target.url.clone();
         let result = downloader.download(&request, &CancelToken::new()).await;
@@ -1286,9 +1662,15 @@ async fn invalid_targets_and_forbidden_urls_never_reach_transport() {
             Err(error) => error,
         };
         if expect_forbidden_url {
-            assert!(matches!(error, DownloadError::ForbiddenUrl(_)), "{label}: 实际 {error:?}");
+            assert!(
+                matches!(error, DownloadError::ForbiddenUrl(_)),
+                "{label}: 实际 {error:?}"
+            );
         } else {
-            assert!(matches!(error, DownloadError::InvalidTarget(_)), "{label}: 实际 {error:?}");
+            assert!(
+                matches!(error, DownloadError::InvalidTarget(_)),
+                "{label}: 实际 {error:?}"
+            );
         }
         assert!(transport.requests().is_empty(), "{label}: 不应发起请求");
         assert!(writers.created().is_empty(), "{label}: 不应创建临时文件");
@@ -1298,11 +1680,17 @@ async fn invalid_targets_and_forbidden_urls_never_reach_transport() {
 
 #[test]
 fn byte_limit_arithmetic_saturates_and_is_inclusive_bound() {
-    let limits = DownloadLimits { max_extra_bytes: 4, ..DownloadLimits::default() };
+    let limits = DownloadLimits {
+        max_extra_bytes: 4,
+        ..DownloadLimits::default()
+    };
     assert_eq!(limits.response_byte_limit(10), 14);
     assert_eq!(limits.response_byte_limit(u64::MAX - 1), u64::MAX);
     assert_eq!(limits.response_byte_limit(u64::MAX), u64::MAX);
-    assert_eq!(DownloadLimits::default().response_byte_limit(0), 1024 * 1024);
+    assert_eq!(
+        DownloadLimits::default().response_byte_limit(0),
+        1024 * 1024
+    );
 }
 
 #[test]

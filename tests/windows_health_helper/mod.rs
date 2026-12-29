@@ -34,7 +34,8 @@ fn raw_write_line(handle: usize, line: &str) {
     use std::os::windows::io::FromRawHandle;
     // SAFETY: 测试 helper 从监督者继承的唯一写端，本进程只接管一次并关闭。
     let mut file = unsafe { fs::File::from_raw_handle(handle as std::os::windows::io::RawHandle) };
-    file.write_all(line.as_bytes()).expect("write raw report line");
+    file.write_all(line.as_bytes())
+        .expect("write raw report line");
     file.flush().expect("flush raw report");
 }
 
@@ -118,7 +119,10 @@ fn handle_stub_connection(mut stream: std::net::TcpStream, body: &str) {
 fn helper_wrong_version(marker_dir: &Path, tx: &str, report_fd: usize) {
     let pid = std::process::id();
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind wrong-version stub");
-    let port = listener.local_addr().expect("wrong-version stub addr").port();
+    let port = listener
+        .local_addr()
+        .expect("wrong-version stub addr")
+        .port();
     let body = json!({
         "schemaVersion": health::HEALTH_SCHEMA_VERSION,
         "ok": true,
@@ -156,13 +160,18 @@ fn helper_health_router_variant(marker_dir: &Path, tx: &str, report_fd: usize, v
             .await
             .expect("bind variant health port");
         let port = listener.local_addr().expect("variant local addr").port();
-        let report_challenge = health::HealthChallenge::generate().expect("generate report challenge");
+        let report_challenge =
+            health::HealthChallenge::generate().expect("generate report challenge");
         let router_challenge = if variant == "wrong_health_challenge" {
             health::HealthChallenge::generate().expect("generate other challenge")
         } else {
             report_challenge.clone()
         };
-        let router_pid = if variant == "wrong_health_pid" { pid.wrapping_add(1) } else { pid };
+        let router_pid = if variant == "wrong_health_pid" {
+            pid.wrapping_add(1)
+        } else {
+            pid
+        };
         let instance_id = format!("win-health-variant-{pid}");
         let (commit_tx, _commit_rx) = tokio::sync::oneshot::channel::<()>();
         let router = health::supervised_health_router(
@@ -201,7 +210,10 @@ fn windows_supervised_health_helper() {
     let spec_text = fs::read_to_string(&spec_path)
         .unwrap_or_else(|err| panic!("read helper spec {}: {err}", spec_path.display()));
     let spec: Value = serde_json::from_str(&spec_text).expect("helper spec json");
-    let behavior = spec["behavior"].as_str().expect("helper behavior").to_string();
+    let behavior = spec["behavior"]
+        .as_str()
+        .expect("helper behavior")
+        .to_string();
     let marker_dir = PathBuf::from(spec["markerDir"].as_str().expect("helper markerDir"));
     fs::create_dir_all(&marker_dir).expect("create helper marker dir");
     let pid = std::process::id();
@@ -215,7 +227,8 @@ fn windows_supervised_health_helper() {
     }
     let tx = std::env::var(health::INTERNAL_SUPERVISED_TX_ENV).expect("supervised tx env");
     let fd_text = std::env::var(health::INTERNAL_HEALTH_FD_ENV).expect("health fd env");
-    let report_fd: health::HealthReportHandle = fd_text.trim().parse().expect("numeric inherited handle");
+    let report_fd: health::HealthReportHandle =
+        fd_text.trim().parse().expect("numeric inherited handle");
     match behavior.as_str() {
         "healthy" => helper_healthy(&marker_dir, &tx, report_fd),
         "malformed_report" => {
@@ -227,7 +240,12 @@ fn windows_supervised_health_helper() {
             wait_for_stop(&marker_dir, 180);
         }
         "wrong_report_tx" => {
-            let report = build_report(9, "upd-other-transaction-0000", &format!("win-health-helper-{pid}"), pid);
+            let report = build_report(
+                9,
+                "upd-other-transaction-0000",
+                &format!("win-health-helper-{pid}"),
+                pid,
+            );
             health::write_report_line_to_fd(&report, report_fd).expect("write wrong-tx report");
             wait_for_stop(&marker_dir, 180);
         }
@@ -238,8 +256,12 @@ fn windows_supervised_health_helper() {
             wait_for_stop(&marker_dir, 180);
         }
         "wrong_version" => helper_wrong_version(&marker_dir, &tx, report_fd),
-        "wrong_health_pid" => helper_health_router_variant(&marker_dir, &tx, report_fd, "wrong_health_pid"),
-        "wrong_health_challenge" => helper_health_router_variant(&marker_dir, &tx, report_fd, "wrong_health_challenge"),
+        "wrong_health_pid" => {
+            helper_health_router_variant(&marker_dir, &tx, report_fd, "wrong_health_pid")
+        }
+        "wrong_health_challenge" => {
+            helper_health_router_variant(&marker_dir, &tx, report_fd, "wrong_health_challenge")
+        }
         other => panic!("unknown helper behavior {other}"),
     }
 }
@@ -258,7 +280,9 @@ pub const NEW_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const RELS: &[&str] = &["dsh-web-launcher.exe", "launcher-install.json", "README.md"];
 
 pub fn marker_for(version: &str) -> String {
-    format!("{{\"schemaVersion\":1,\"version\":\"{version}\",\"platform\":\"windows-x64\",\"arch\":\"x64\",\"entrypoint\":\"dsh-web-launcher.exe\",\"managed\":true}}")
+    format!(
+        "{{\"schemaVersion\":1,\"version\":\"{version}\",\"platform\":\"windows-x64\",\"arch\":\"x64\",\"entrypoint\":\"dsh-web-launcher.exe\",\"managed\":true}}"
+    )
 }
 
 /// 结束并回收一个真实子进程，取得一个可确定已退出的 PID（不复用）。
@@ -311,10 +335,10 @@ pub struct Scenario {
 impl Drop for Scenario {
     fn drop(&mut self) {
         let _ = fs::write(self.marker_dir.join("stop"), "cleanup");
-        if let Ok(text) = fs::read_to_string(self.marker_dir.join("helper-pid.txt")) {
-            if let Ok(pid) = text.trim().parse::<u32>() {
-                let _ = wait_until(Duration::from_secs(3), || !pid_alive(pid));
-            }
+        if let Ok(text) = fs::read_to_string(self.marker_dir.join("helper-pid.txt"))
+            && let Ok(pid) = text.trim().parse::<u32>()
+        {
+            let _ = wait_until(Duration::from_secs(3), || !pid_alive(pid));
         }
     }
 }
@@ -331,14 +355,28 @@ impl Scenario {
         fs::create_dir_all(&install_root).expect("create old install root");
         let launcher = env!("CARGO_BIN_EXE_dsh-web-launcher");
         let old_exe = fs::read(launcher).expect("read real launcher exe");
-        let new_exe = fs::read(std::env::current_exe().expect("current test exe")).expect("read test exe as replacement launcher");
+        let new_exe = fs::read(std::env::current_exe().expect("current test exe"))
+            .expect("read test exe as replacement launcher");
         fs::write(install_root.join("dsh-web-launcher.exe"), &old_exe).expect("write old launcher");
-        fs::write(install_root.join("launcher-install.json"), marker_for(OLD_VERSION)).expect("write old marker");
+        fs::write(
+            install_root.join("launcher-install.json"),
+            marker_for(OLD_VERSION),
+        )
+        .expect("write old marker");
         fs::write(install_root.join("README.md"), "old README\n").expect("write old readme");
-        fs::write(install_root.join("unmanaged-user-note.txt"), "keep me\n").expect("write unrelated file");
+        fs::write(install_root.join("unmanaged-user-note.txt"), "keep me\n")
+            .expect("write unrelated file");
 
         let mut decoy_cmd = Command::new(std::env::current_exe().expect("current test exe"));
-        decoy_cmd.args(["--ignored", "--exact", DECOY_TEST_NAME, "--nocapture", "--test-threads=1", "--color", "never"]);
+        decoy_cmd.args([
+            "--ignored",
+            "--exact",
+            DECOY_TEST_NAME,
+            "--nocapture",
+            "--test-threads=1",
+            "--color",
+            "never",
+        ]);
         let decoy = ChildGuard::spawn(decoy_cmd, "win-health-decoy");
         let decoy_pid = decoy.pid();
         assert!(pid_alive(decoy_pid), "无关 decoy 进程应先真实存活");
@@ -353,14 +391,21 @@ impl Scenario {
                 )
             })
             .collect();
-        let args = if behavior == "spawn_fail" { vec!["--version".to_string()] } else { helper_args() };
+        let args = if behavior == "spawn_fail" {
+            vec!["--version".to_string()]
+        } else {
+            helper_args()
+        };
         let spec = tx::TransactionSpec {
             transaction_id: Some(tx_id.to_string()),
             version: NEW_VERSION.to_string(),
             install_root: install_root.to_string_lossy().into_owned(),
             managed_paths,
             launch_context: tx::LaunchContext {
-                executable: install_root.join("dsh-web-launcher.exe").to_string_lossy().into_owned(),
+                executable: install_root
+                    .join("dsh-web-launcher.exe")
+                    .to_string_lossy()
+                    .into_owned(),
                 args,
                 config_path: config.to_string_lossy().into_owned(),
                 platform: "windows-x64".to_string(),
@@ -373,7 +418,8 @@ impl Scenario {
         let txdir = tx::transaction_dir(&config, tx_id).expect("transaction directory");
         for rel in RELS {
             let path = txdir.join("unpacked").join(rel);
-            fs::create_dir_all(path.parent().expect("unpacked parent")).expect("create unpacked dir");
+            fs::create_dir_all(path.parent().expect("unpacked parent"))
+                .expect("create unpacked dir");
             let body: Vec<u8> = match *rel {
                 "dsh-web-launcher.exe" => {
                     if behavior == "spawn_fail" {
@@ -406,15 +452,32 @@ impl Scenario {
             "markerDir": marker_dir.to_string_lossy().to_string(),
             "decoyPid": decoy_pid,
         });
-        fs::write(install_root.join("win-health-helper-spec.json"), helper_spec.to_string()).expect("write helper spec");
+        fs::write(
+            install_root.join("win-health-helper-spec.json"),
+            helper_spec.to_string(),
+        )
+        .expect("write helper spec");
 
-        Scenario { decoy, decoy_pid, temp, config, install_root, txdir, marker_dir, old_exe, new_exe }
+        Scenario {
+            decoy,
+            decoy_pid,
+            temp,
+            config,
+            install_root,
+            txdir,
+            marker_dir,
+            old_exe,
+            new_exe,
+        }
     }
 
     /// 从真实的、已构建的 launcher 可执行文件拉起真实脱离子进程监督者。
     pub fn start_supervisor(&self) -> SupervisorRun {
-        let spawn = supervisor::spawn_supervisor_from(Path::new(env!("CARGO_BIN_EXE_dsh-web-launcher")), &self.txdir)
-            .expect("spawn detached real supervisor");
+        let spawn = supervisor::spawn_supervisor_from(
+            Path::new(env!("CARGO_BIN_EXE_dsh-web-launcher")),
+            &self.txdir,
+        )
+        .expect("spawn detached real supervisor");
         SupervisorRun { spawn }
     }
 
@@ -427,7 +490,12 @@ impl Scenario {
 
     pub fn wait_helper_pid(&self, timeout: Duration) -> u32 {
         wait_until(timeout, || self.helper_pid().is_some());
-        self.helper_pid().unwrap_or_else(|| panic!("helper 未写出 helper-pid.txt（marker_dir={}）", self.marker_dir.display()))
+        self.helper_pid().unwrap_or_else(|| {
+            panic!(
+                "helper 未写出 helper-pid.txt（marker_dir={}）",
+                self.marker_dir.display()
+            )
+        })
     }
 
     pub fn log(&self) -> String {
@@ -457,7 +525,14 @@ pub fn wait_supervisor_terminal(txdir: &Path, timeout: Duration) -> tx::Supervis
     let deadline = Instant::now() + timeout;
     loop {
         match tx::load_supervisor_state(txdir) {
-            Ok(Some(state)) if matches!(state.status, tx::SupervisorStatus::Exited | tx::SupervisorStatus::Failed) => return state,
+            Ok(Some(state))
+                if matches!(
+                    state.status,
+                    tx::SupervisorStatus::Exited | tx::SupervisorStatus::Failed
+                ) =>
+            {
+                return state;
+            }
             Ok(state) if Instant::now() < deadline => {
                 let _ = state;
                 std::thread::sleep(Duration::from_millis(25));

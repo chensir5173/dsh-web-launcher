@@ -405,10 +405,10 @@ pub fn is_safe_package_name(name: &str) -> bool {
             && s.chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
     };
-    if let Some(s) = scope {
-        if !seg_ok(s) {
-            return false;
-        }
+    if let Some(s) = scope
+        && !seg_ok(s)
+    {
+        return false;
     }
     seg_ok(base)
 }
@@ -1131,10 +1131,7 @@ fn validate_migration_spec(name: &str, spec: &str) -> Result<(), String> {
     if spec.starts_with('-') {
         return Err(format!("插件 {} 的 spec 不能以 - 开头", name));
     }
-    if spec
-        .chars()
-        .any(|c| c.is_control() || c.is_whitespace())
-    {
+    if spec.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return Err(format!("插件 {} 的 spec 不能包含空白或控制字符", name));
     }
     Ok(())
@@ -1280,16 +1277,16 @@ fn plan_install_entry(
         }
         _ => {
             let from = plugin.and_then(|p| p.version.clone());
-            if let Some(p) = plugin {
-                if p.spec == item.spec {
-                    return Ok(InstallPlanOutcome::Skip(InstallBatchResult {
-                        name: item.name.clone(),
-                        action: InstallBatchStatus::Skipped,
-                        from: from.clone(),
-                        version: from,
-                        message: Some("已安装相同规格，无需更新".to_string()),
-                    }));
-                }
+            if let Some(p) = plugin
+                && p.spec == item.spec
+            {
+                return Ok(InstallPlanOutcome::Skip(InstallBatchResult {
+                    name: item.name.clone(),
+                    action: InstallBatchStatus::Skipped,
+                    from: from.clone(),
+                    version: from,
+                    message: Some("已安装相同规格，无需更新".to_string()),
+                }));
             }
             let action = if plugin.is_some() {
                 InstallPlanAction::Update
@@ -1430,7 +1427,12 @@ pub async fn handle_export(State(inner): State<Arc<Inner>>) -> Response {
     };
     let plugins = match load_plugins_from_dir(&dir) {
         Ok(p) => p,
-        Err(e) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, format!("导出插件失败：{}", e)),
+        Err(e) => {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("导出插件失败：{}", e),
+            );
+        }
     };
     let doc = PluginExportDocument {
         format: PLUGIN_EXPORT_FORMAT.to_string(),
@@ -1477,10 +1479,7 @@ pub async fn handle_registry_versions(
         );
     }
     if !is_safe_package_name(&name) {
-        return json_error(
-            StatusCode::BAD_REQUEST,
-            format!("插件包名无效：{}", name),
-        );
+        return json_error(StatusCode::BAD_REQUEST, format!("插件包名无效：{}", name));
     }
     let (_, dir) = match current_profile_dir(&inner) {
         Ok(v) => v,
@@ -1649,7 +1648,9 @@ async fn resolve_install_targets(
         .into_iter()
         .map(|result| {
             result.unwrap_or_else(|| {
-                Err(TargetError::Upstream("查询插件版本任务异常终止".to_string()))
+                Err(TargetError::Upstream(
+                    "查询插件版本任务异常终止".to_string(),
+                ))
             })
         })
         .collect()
@@ -1912,11 +1913,8 @@ pub async fn handle_install_batch(
     // 先登记写操作，再读取升级状态；与 upgrade::start_upgrade 的检查构成双向互斥。
     let operation = match begin_plugin_write_operation(
         &inner,
-        NewOperation::plugin_write(
-            "批量安装插件",
-            format!("正在检查 {} 个安装项", items.len()),
-        )
-        .with_progress(0, items.len() as u64),
+        NewOperation::plugin_write("批量安装插件", format!("正在检查 {} 个安装项", items.len()))
+            .with_progress(0, items.len() as u64),
     ) {
         Ok(op) => op,
         Err(resp) => return resp,
@@ -1955,7 +1953,7 @@ pub async fn handle_install_batch(
         .collect();
     let registry_checked = resolve_install_targets(&dir, &registry_reqs).await;
     let mut resolved: HashMap<String, String> = HashMap::new();
-    for ((name, _), result) in registry_reqs.iter().zip(registry_checked.into_iter()) {
+    for ((name, _), result) in registry_reqs.iter().zip(registry_checked) {
         match result {
             Ok(target) => {
                 resolved.insert(name.clone(), target);
@@ -2110,7 +2108,11 @@ pub async fn handle_install_batch(
                     name: entry.name.clone(),
                     action: InstallBatchStatus::Failed,
                     from: entry.from.clone(),
-                    version: if entry.registry { entry.version.clone() } else { None },
+                    version: if entry.registry {
+                        entry.version.clone()
+                    } else {
+                        None
+                    },
                     message: Some(message),
                 });
             }
@@ -2124,7 +2126,11 @@ pub async fn handle_install_batch(
                     name: entry.name.clone(),
                     action: InstallBatchStatus::Failed,
                     from: entry.from.clone(),
-                    version: if entry.registry { entry.version.clone() } else { None },
+                    version: if entry.registry {
+                        entry.version.clone()
+                    } else {
+                        None
+                    },
                     message: Some(message),
                 });
             }
@@ -3542,38 +3548,146 @@ mod tests {
     #[test]
     fn install_parse_plan_and_serialization_contract() {
         // ---- parse_install_body：结构、数量与安全校验 ----
-        assert!(parse_install_body(b"").unwrap_err().contains("请求 JSON 无效"));
-        assert!(parse_install_body(b"{bad").unwrap_err().contains("请求 JSON 无效"));
-        assert!(parse_install_body(b"{}").unwrap_err().contains("缺少 items"));
-        assert!(parse_install_body(br#"{"items":null}"#).unwrap_err().contains("缺少 items"));
-        assert!(parse_install_body(br#"{"items":{}}"#).unwrap_err().contains("必须是数组"));
-        assert!(parse_install_body(br#"{"items":[]}"#).unwrap_err().contains("不能为空"));
-        assert!(parse_install_body(br#"{"items":[1]}"#).unwrap_err().contains("必须是对象"));
-        assert!(parse_install_body(br#"{"items":[{}]}"#).unwrap_err().contains("缺少 name"));
-        assert!(parse_install_body(br#"{"items":[{"name":1}]}"#).unwrap_err().contains("name 必须是字符串"));
-        assert!(parse_install_body(br#"{"items":[{"name":"  "}]}"#).unwrap_err().contains("name 不能为空"));
-        assert!(parse_install_body(br#"{"items":[{"name":"@deepseek-ai/dsh-foo"}]}"#).unwrap_err().contains("官方插件不支持管理"));
-        assert!(parse_install_body(br#"{"items":[{"name":"../evil"}]}"#).unwrap_err().contains("插件包名无效"));
-        assert!(parse_install_body(br#"{"items":[{"name":"a/b"}]}"#).unwrap_err().contains("插件包名无效"));
-        assert!(parse_install_body(br#"{"items":[{"name":"dsh-a"},{"name":"dsh-a"}]}"#).unwrap_err().contains("重复插件名"));
-        assert!(parse_install_body(br#"{"items":[{"name":"dsh-a","source":1}]}"#).unwrap_err().contains("source 必须是字符串"));
-        assert!(parse_install_body(br#"{"items":[{"name":"dsh-a","source":"tar"}]}"#).unwrap_err().contains("来源无效"));
-        assert!(parse_install_body(br#"{"items":[{"name":"dsh-a","spec":1}]}"#).unwrap_err().contains("spec 必须是字符串"));
-        assert!(parse_install_body(br#"{"items":[{"name":"dsh-a","version":1}]}"#).unwrap_err().contains("version 必须是字符串"));
-        assert!(parse_install_body(br#"{"items":[{"name":"dsh-a","source":"local"}]}"#).unwrap_err().contains("缺少 spec"));
-        assert!(parse_install_body(br#"{"items":[{"name":"dsh-a","source":"local","spec":"^1.0.0"}]}"#).unwrap_err().contains("来源声明"));
-        assert!(parse_install_body(br#"{"items":[{"name":"dsh-a","source":"local","spec":"-evil"}]}"#).unwrap_err().contains("不能以 - 开头"));
-        assert!(parse_install_body(br#"{"items":[{"name":"dsh-a","source":"local","spec":"file:../a b.tgz"}]}"#).unwrap_err().contains("空白或控制字符"));
+        assert!(
+            parse_install_body(b"")
+                .unwrap_err()
+                .contains("请求 JSON 无效")
+        );
+        assert!(
+            parse_install_body(b"{bad")
+                .unwrap_err()
+                .contains("请求 JSON 无效")
+        );
+        assert!(
+            parse_install_body(b"{}")
+                .unwrap_err()
+                .contains("缺少 items")
+        );
+        assert!(
+            parse_install_body(br#"{"items":null}"#)
+                .unwrap_err()
+                .contains("缺少 items")
+        );
+        assert!(
+            parse_install_body(br#"{"items":{}}"#)
+                .unwrap_err()
+                .contains("必须是数组")
+        );
+        assert!(
+            parse_install_body(br#"{"items":[]}"#)
+                .unwrap_err()
+                .contains("不能为空")
+        );
+        assert!(
+            parse_install_body(br#"{"items":[1]}"#)
+                .unwrap_err()
+                .contains("必须是对象")
+        );
+        assert!(
+            parse_install_body(br#"{"items":[{}]}"#)
+                .unwrap_err()
+                .contains("缺少 name")
+        );
+        assert!(
+            parse_install_body(br#"{"items":[{"name":1}]}"#)
+                .unwrap_err()
+                .contains("name 必须是字符串")
+        );
+        assert!(
+            parse_install_body(br#"{"items":[{"name":"  "}]}"#)
+                .unwrap_err()
+                .contains("name 不能为空")
+        );
+        assert!(
+            parse_install_body(br#"{"items":[{"name":"@deepseek-ai/dsh-foo"}]}"#)
+                .unwrap_err()
+                .contains("官方插件不支持管理")
+        );
+        assert!(
+            parse_install_body(br#"{"items":[{"name":"../evil"}]}"#)
+                .unwrap_err()
+                .contains("插件包名无效")
+        );
+        assert!(
+            parse_install_body(br#"{"items":[{"name":"a/b"}]}"#)
+                .unwrap_err()
+                .contains("插件包名无效")
+        );
+        assert!(
+            parse_install_body(br#"{"items":[{"name":"dsh-a"},{"name":"dsh-a"}]}"#)
+                .unwrap_err()
+                .contains("重复插件名")
+        );
+        assert!(
+            parse_install_body(br#"{"items":[{"name":"dsh-a","source":1}]}"#)
+                .unwrap_err()
+                .contains("source 必须是字符串")
+        );
+        assert!(
+            parse_install_body(br#"{"items":[{"name":"dsh-a","source":"tar"}]}"#)
+                .unwrap_err()
+                .contains("来源无效")
+        );
+        assert!(
+            parse_install_body(br#"{"items":[{"name":"dsh-a","spec":1}]}"#)
+                .unwrap_err()
+                .contains("spec 必须是字符串")
+        );
+        assert!(
+            parse_install_body(br#"{"items":[{"name":"dsh-a","version":1}]}"#)
+                .unwrap_err()
+                .contains("version 必须是字符串")
+        );
+        assert!(
+            parse_install_body(br#"{"items":[{"name":"dsh-a","source":"local"}]}"#)
+                .unwrap_err()
+                .contains("缺少 spec")
+        );
+        assert!(
+            parse_install_body(br#"{"items":[{"name":"dsh-a","source":"local","spec":"^1.0.0"}]}"#)
+                .unwrap_err()
+                .contains("来源声明")
+        );
+        assert!(
+            parse_install_body(br#"{"items":[{"name":"dsh-a","source":"local","spec":"-evil"}]}"#)
+                .unwrap_err()
+                .contains("不能以 - 开头")
+        );
+        assert!(
+            parse_install_body(
+                br#"{"items":[{"name":"dsh-a","source":"local","spec":"file:../a b.tgz"}]}"#
+            )
+            .unwrap_err()
+            .contains("空白或控制字符")
+        );
         assert!(parse_install_body(b"{\"items\":[{\"name\":\"dsh-a\",\"source\":\"local\",\"spec\":\"file:../a\\nb\"}]}").unwrap_err().contains("空白或控制字符"));
         let long_spec = format!("file:{}", "a".repeat(MAX_SPEC_LEN));
-        let long_body = format!("{{\"items\":[{{\"name\":\"dsh-a\",\"source\":\"local\",\"spec\":\"{}\"}}]}}", long_spec);
-        assert!(parse_install_body(long_body.as_bytes()).unwrap_err().contains("过长"));
-        let too_many: Vec<String> = (0..=MAX_BATCH_NAMES).map(|i| format!("{{\"name\":\"p{}\"}}", i)).collect();
+        let long_body = format!(
+            "{{\"items\":[{{\"name\":\"dsh-a\",\"source\":\"local\",\"spec\":\"{}\"}}]}}",
+            long_spec
+        );
+        assert!(
+            parse_install_body(long_body.as_bytes())
+                .unwrap_err()
+                .contains("过长")
+        );
+        let too_many: Vec<String> = (0..=MAX_BATCH_NAMES)
+            .map(|i| format!("{{\"name\":\"p{}\"}}", i))
+            .collect();
         let too_many_body = format!("{{\"items\":[{}]}}", too_many.join(","));
-        assert!(parse_install_body(too_many_body.as_bytes()).unwrap_err().contains("不能超过 200"));
-        let max_items: Vec<String> = (0..MAX_BATCH_NAMES).map(|i| format!("{{\"name\":\"p{}\"}}", i)).collect();
+        assert!(
+            parse_install_body(too_many_body.as_bytes())
+                .unwrap_err()
+                .contains("不能超过 200")
+        );
+        let max_items: Vec<String> = (0..MAX_BATCH_NAMES)
+            .map(|i| format!("{{\"name\":\"p{}\"}}", i))
+            .collect();
         let max_body = format!("{{\"items\":[{}]}}", max_items.join(","));
-        assert_eq!(parse_install_body(max_body.as_bytes()).unwrap().len(), MAX_BATCH_NAMES);
+        assert_eq!(
+            parse_install_body(max_body.as_bytes()).unwrap().len(),
+            MAX_BATCH_NAMES
+        );
 
         // 合法请求：默认 source 由 spec 推导；空白字段视为 None；非 registry 忽略 version。
         let items = parse_install_body(
@@ -3587,11 +3701,35 @@ mod tests {
         )
         .unwrap();
         assert_eq!(items.len(), 5);
-        assert_eq!(items[0], InstallRequestItem { name: "dsh-reg".into(), source: PluginSource::Registry, spec: "^1.0.0".into(), version: Some("1.4.0".into()) });
-        assert_eq!(items[1], InstallRequestItem { name: "dsh-local".into(), source: PluginSource::Local, spec: "file:../vendor/a-1.0.0.tgz".into(), version: None });
+        assert_eq!(
+            items[0],
+            InstallRequestItem {
+                name: "dsh-reg".into(),
+                source: PluginSource::Registry,
+                spec: "^1.0.0".into(),
+                version: Some("1.4.0".into())
+            }
+        );
+        assert_eq!(
+            items[1],
+            InstallRequestItem {
+                name: "dsh-local".into(),
+                source: PluginSource::Local,
+                spec: "file:../vendor/a-1.0.0.tgz".into(),
+                version: None
+            }
+        );
         assert_eq!(items[2].source, PluginSource::Git);
         assert_eq!(items[3].source, PluginSource::Url);
-        assert_eq!(items[4], InstallRequestItem { name: "dsh-empty".into(), source: PluginSource::Registry, spec: String::new(), version: None });
+        assert_eq!(
+            items[4],
+            InstallRequestItem {
+                name: "dsh-empty".into(),
+                source: PluginSource::Registry,
+                spec: String::new(),
+                version: None
+            }
+        );
 
         // ---- plan_install_entry：未安装/旧版/同版本/清单版本未知/非 registry 规格变化 ----
         let profile = "web";
@@ -3614,7 +3752,9 @@ mod tests {
             }
             other => panic!("未安装应进入安装队列：{other:?}"),
         }
-        match plan_install_entry(1, registry_item, Some(&installed), Some("1.4.0"), profile).unwrap() {
+        match plan_install_entry(1, registry_item, Some(&installed), Some("1.4.0"), profile)
+            .unwrap()
+        {
             InstallPlanOutcome::Run(entry) => {
                 assert_eq!(entry.action, InstallPlanAction::Update);
                 assert_eq!(entry.from.as_deref(), Some("1.2.3"));
@@ -3623,7 +3763,9 @@ mod tests {
             }
             other => panic!("旧版应进入更新队列：{other:?}"),
         }
-        match plan_install_entry(2, registry_item, Some(&installed), Some("1.2.3"), profile).unwrap() {
+        match plan_install_entry(2, registry_item, Some(&installed), Some("1.2.3"), profile)
+            .unwrap()
+        {
             InstallPlanOutcome::Skip(res) => {
                 assert_eq!(res.action, InstallBatchStatus::Skipped);
                 assert_eq!(res.from.as_deref(), Some("1.2.3"));
@@ -3632,8 +3774,19 @@ mod tests {
             }
             other => panic!("同版本应跳过：{other:?}"),
         }
-        let unknown_version = PluginInfo { version: None, ..installed.clone() };
-        match plan_install_entry(3, registry_item, Some(&unknown_version), Some("1.4.0"), profile).unwrap() {
+        let unknown_version = PluginInfo {
+            version: None,
+            ..installed.clone()
+        };
+        match plan_install_entry(
+            3,
+            registry_item,
+            Some(&unknown_version),
+            Some("1.4.0"),
+            profile,
+        )
+        .unwrap()
+        {
             InstallPlanOutcome::Run(entry) => {
                 assert_eq!(entry.action, InstallPlanAction::Update);
                 assert_eq!(entry.from, None);
@@ -3649,7 +3802,16 @@ mod tests {
                 assert_eq!(entry.action, InstallPlanAction::Install);
                 assert_eq!(entry.from, None);
                 assert_eq!(entry.version, None);
-                assert_eq!(entry.args, names(&["plugin", "--profile", "web", "add", "file:../vendor/a-1.0.0.tgz"]));
+                assert_eq!(
+                    entry.args,
+                    names(&[
+                        "plugin",
+                        "--profile",
+                        "web",
+                        "add",
+                        "file:../vendor/a-1.0.0.tgz"
+                    ])
+                );
                 assert!(!entry.args.iter().any(|a| a == "--save-exact"));
                 assert!(!entry.registry);
             }
@@ -3670,12 +3832,24 @@ mod tests {
             }
             other => panic!("非 registry 同规格应跳过：{other:?}"),
         }
-        let local_old = PluginInfo { spec: "file:../vendor/a-0.9.0.tgz".into(), ..local_installed };
+        let local_old = PluginInfo {
+            spec: "file:../vendor/a-0.9.0.tgz".into(),
+            ..local_installed
+        };
         match plan_install_entry(6, local_item, Some(&local_old), None, profile).unwrap() {
             InstallPlanOutcome::Run(entry) => {
                 assert_eq!(entry.action, InstallPlanAction::Update);
                 assert_eq!(entry.from.as_deref(), Some("1.0.0"));
-                assert_eq!(entry.args, names(&["plugin", "--profile", "web", "add", "file:../vendor/a-1.0.0.tgz"]));
+                assert_eq!(
+                    entry.args,
+                    names(&[
+                        "plugin",
+                        "--profile",
+                        "web",
+                        "add",
+                        "file:../vendor/a-1.0.0.tgz"
+                    ])
+                );
             }
             other => panic!("非 registry 规格变化应更新：{other:?}"),
         }
@@ -3688,8 +3862,20 @@ mod tests {
             launcher_version: "0.1.7".into(),
             profile: "web".into(),
             plugins: vec![
-                PluginExportItem { name: "dsh-pet".into(), spec: "^1.2.3".into(), version: Some("1.2.3".into()), enabled: true, source: PluginSource::Registry },
-                PluginExportItem { name: "dsh-local".into(), spec: "file:../x".into(), version: None, enabled: false, source: PluginSource::Local },
+                PluginExportItem {
+                    name: "dsh-pet".into(),
+                    spec: "^1.2.3".into(),
+                    version: Some("1.2.3".into()),
+                    enabled: true,
+                    source: PluginSource::Registry,
+                },
+                PluginExportItem {
+                    name: "dsh-local".into(),
+                    spec: "file:../x".into(),
+                    version: None,
+                    enabled: false,
+                    source: PluginSource::Local,
+                },
             ],
         };
         let v = serde_json::to_value(&doc).unwrap();
@@ -3709,10 +3895,34 @@ mod tests {
 
         let resp = InstallPluginsResponse {
             results: vec![
-                InstallBatchResult { name: "a".into(), action: InstallBatchStatus::Installed, from: None, version: Some("1.4.0".into()), message: None },
-                InstallBatchResult { name: "b".into(), action: InstallBatchStatus::Updated, from: Some("1.2.3".into()), version: Some("1.4.0".into()), message: None },
-                InstallBatchResult { name: "c".into(), action: InstallBatchStatus::Skipped, from: Some("1.4.0".into()), version: Some("1.4.0".into()), message: Some("已是目标版本，无需更新".into()) },
-                InstallBatchResult { name: "d".into(), action: InstallBatchStatus::Failed, from: None, version: Some("1.3.0".into()), message: Some("插件安装失败".into()) },
+                InstallBatchResult {
+                    name: "a".into(),
+                    action: InstallBatchStatus::Installed,
+                    from: None,
+                    version: Some("1.4.0".into()),
+                    message: None,
+                },
+                InstallBatchResult {
+                    name: "b".into(),
+                    action: InstallBatchStatus::Updated,
+                    from: Some("1.2.3".into()),
+                    version: Some("1.4.0".into()),
+                    message: None,
+                },
+                InstallBatchResult {
+                    name: "c".into(),
+                    action: InstallBatchStatus::Skipped,
+                    from: Some("1.4.0".into()),
+                    version: Some("1.4.0".into()),
+                    message: Some("已是目标版本，无需更新".into()),
+                },
+                InstallBatchResult {
+                    name: "d".into(),
+                    action: InstallBatchStatus::Failed,
+                    from: None,
+                    version: Some("1.3.0".into()),
+                    message: Some("插件安装失败".into()),
+                },
             ],
             restarted: false,
             warning: None,
@@ -3728,10 +3938,17 @@ mod tests {
         assert!(v["results"][0].as_object().unwrap().contains_key("message"));
         assert!(v.as_object().unwrap().contains_key("warning"));
         assert_eq!(v["restarted"], false);
-        let request_items = parse_install_body(br#"{"items":[{"name":"a"},{"name":"b"}]}"#).unwrap();
+        let request_items =
+            parse_install_body(br#"{"items":[{"name":"a"},{"name":"b"}]}"#).unwrap();
         let filled = fill_install_results(
             vec![
-                Some(InstallBatchResult { name: "a".into(), action: InstallBatchStatus::Installed, from: None, version: Some("1.4.0".into()), message: None }),
+                Some(InstallBatchResult {
+                    name: "a".into(),
+                    action: InstallBatchStatus::Installed,
+                    from: None,
+                    version: Some("1.4.0".into()),
+                    message: None,
+                }),
                 None,
             ],
             &request_items,
@@ -3739,7 +3956,13 @@ mod tests {
         assert_eq!(filled.len(), 2);
         assert_eq!(filled[1].name, "b");
         assert_eq!(filled[1].action, InstallBatchStatus::Failed);
-        assert!(filled[1].message.as_deref().unwrap().contains("未得到插件安装结果"));
+        assert!(
+            filled[1]
+                .message
+                .as_deref()
+                .unwrap()
+                .contains("未得到插件安装结果")
+        );
     }
 
     #[cfg(unix)]
@@ -3896,7 +4119,10 @@ process.stdout.write('fake dsh added ' + name + '@' + version + '\n');
             }
         }
         let _restore = RestoreEnv(vec![
-            ("DSH_LAUNCHER_DSH_HOME", std::env::var_os("DSH_LAUNCHER_DSH_HOME")),
+            (
+                "DSH_LAUNCHER_DSH_HOME",
+                std::env::var_os("DSH_LAUNCHER_DSH_HOME"),
+            ),
             ("DSH_LAUNCHER_PNPM", std::env::var_os("DSH_LAUNCHER_PNPM")),
         ]);
         unsafe {
@@ -3930,7 +4156,8 @@ process.stdout.write('fake dsh added ' + name + '@' + version + '\n');
 
         // 2) 通用版本查询：未安装插件也可查；已安装返回 current；非法/官方拒绝；pnpm 失败软错误
         let query = |name: &str| Query(HashMap::from([("name".to_string(), name.to_string())]));
-        let (status, rv) = resp_json(handle_registry_versions(State(inner.clone()), query("dsh-new")).await).await;
+        let (status, rv) =
+            resp_json(handle_registry_versions(State(inner.clone()), query("dsh-new")).await).await;
         assert_eq!(status, StatusCode::OK, "{rv}");
         assert_eq!(rv["name"], "dsh-new");
         assert!(rv["current"].is_null());
@@ -3938,19 +4165,32 @@ process.stdout.write('fake dsh added ' + name + '@' + version + '\n');
         assert_eq!(rv["versions"], json!(["1.4.0", "1.3.0", "1.2.3", "1.0.0"]));
         assert_eq!(rv["tags"]["beta"], "1.3.0");
         assert!(rv["error"].is_null());
-        let (_, rv) = resp_json(handle_registry_versions(State(inner.clone()), query("dsh-pet")).await).await;
+        let (_, rv) =
+            resp_json(handle_registry_versions(State(inner.clone()), query("dsh-pet")).await).await;
         assert_eq!(rv["current"], "1.2.3");
-        let (status, err) = resp_json(handle_registry_versions(State(inner.clone()), query("@deepseek-ai/x")).await).await;
+        let (status, err) = resp_json(
+            handle_registry_versions(State(inner.clone()), query("@deepseek-ai/x")).await,
+        )
+        .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert!(err["error"].as_str().unwrap().contains("官方插件不支持管理"));
-        let (status, err) = resp_json(handle_registry_versions(State(inner.clone()), query("../evil")).await).await;
+        assert!(
+            err["error"]
+                .as_str()
+                .unwrap()
+                .contains("官方插件不支持管理")
+        );
+        let (status, err) =
+            resp_json(handle_registry_versions(State(inner.clone()), query("../evil")).await).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert!(err["error"].as_str().unwrap().contains("插件包名无效"));
-        let (status, err) = resp_json(handle_registry_versions(State(inner.clone()), Query(HashMap::new())).await).await;
+        let (status, err) =
+            resp_json(handle_registry_versions(State(inner.clone()), Query(HashMap::new())).await)
+                .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert!(err["error"].as_str().unwrap().contains("缺少插件名参数"));
         write_text(&pnpm_fail, "fail");
-        let (status, rv) = resp_json(handle_registry_versions(State(inner.clone()), query("dsh-new")).await).await;
+        let (status, rv) =
+            resp_json(handle_registry_versions(State(inner.clone()), query("dsh-new")).await).await;
         assert_eq!(status, StatusCode::OK);
         assert!(rv["error"].as_str().unwrap().contains("获取插件版本失败"));
         assert!(rv["versions"].as_array().unwrap().is_empty());
@@ -3959,14 +4199,35 @@ process.stdout.write('fake dsh added ' + name + '@' + version + '\n');
         // 3) 批量安装校验失败：整批 400/500 且不调用 dsh plugin、不改清单
         let rejects: [(&'static str, &'static str); 9] = [
             (r#"{"items":[]}"#, "不能为空"),
-            (r#"{"items":[{"name":"@deepseek-ai/dsh-x"}]}"#, "官方插件不支持管理"),
+            (
+                r#"{"items":[{"name":"@deepseek-ai/dsh-x"}]}"#,
+                "官方插件不支持管理",
+            ),
             (r#"{"items":[{"name":"../evil"}]}"#, "插件包名无效"),
-            (r#"{"items":[{"name":"dsh-a"},{"name":"dsh-a"}]}"#, "重复插件名"),
-            (r#"{"items":[{"name":"dsh-pet","version":"9.9.9"}]}"#, "版本不存在：9.9.9"),
-            (r#"{"items":[{"name":"dsh-pet","version":"1.2.3;bad"}]}"#, "版本号格式无效"),
-            (r#"{"items":[{"name":"dsh-local","source":"local","spec":"^1.0.0"}]}"#, "来源声明"),
-            (r#"{"items":[{"name":"dsh-local","source":"local","spec":"-evil"}]}"#, "不能以 - 开头"),
-            (r#"{"items":[{"name":"dsh-local","source":"local"}]}"#, "缺少 spec"),
+            (
+                r#"{"items":[{"name":"dsh-a"},{"name":"dsh-a"}]}"#,
+                "重复插件名",
+            ),
+            (
+                r#"{"items":[{"name":"dsh-pet","version":"9.9.9"}]}"#,
+                "版本不存在：9.9.9",
+            ),
+            (
+                r#"{"items":[{"name":"dsh-pet","version":"1.2.3;bad"}]}"#,
+                "版本号格式无效",
+            ),
+            (
+                r#"{"items":[{"name":"dsh-local","source":"local","spec":"^1.0.0"}]}"#,
+                "来源声明",
+            ),
+            (
+                r#"{"items":[{"name":"dsh-local","source":"local","spec":"-evil"}]}"#,
+                "不能以 - 开头",
+            ),
+            (
+                r#"{"items":[{"name":"dsh-local","source":"local"}]}"#,
+                "缺少 spec",
+            ),
         ];
         let manifest_before = std::fs::read(pdir.join("package.json")).unwrap();
         for (body, needle) in rejects {
@@ -3984,7 +4245,10 @@ process.stdout.write('fake dsh added ' + name + '@' + version + '\n');
             assert!(message.contains(needle), "{body} -> {err}");
         }
         assert!(read_log(&dsh_log).is_empty(), "校验失败不应调用 dsh plugin");
-        assert_eq!(std::fs::read(pdir.join("package.json")).unwrap(), manifest_before);
+        assert_eq!(
+            std::fs::read(pdir.join("package.json")).unwrap(),
+            manifest_before
+        );
         write_text(&pnpm_fail, "fail");
         let (status, err) = resp_json(
             handle_install_batch(
@@ -3997,7 +4261,10 @@ process.stdout.write('fake dsh added ' + name + '@' + version + '\n');
         .await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
         assert!(err["error"].as_str().unwrap().contains("安装插件失败"));
-        assert!(read_log(&dsh_log).is_empty(), "版本查询失败不应调用 dsh plugin");
+        assert!(
+            read_log(&dsh_log).is_empty(),
+            "版本查询失败不应调用 dsh plugin"
+        );
         std::fs::remove_file(&pnpm_fail).unwrap();
 
         // 4) 用户点击「立即安装 / 立即更新」：安装/更新/跳过按请求顺序逐项报告
@@ -4024,12 +4291,13 @@ process.stdout.write('fake dsh added ' + name + '@' + version + '\n');
         assert!(out["warning"].is_null());
         let results = out["results"].as_array().unwrap();
         assert_eq!(results.len(), 7, "{out}");
-        let expect = |i: usize, name: &str, action: &str, from: Option<&str>, version: Option<&str>| {
-            assert_eq!(results[i]["name"], name, "结果顺序应与请求一致：{out}");
-            assert_eq!(results[i]["action"], action, "{out}");
-            assert_eq!(results[i]["from"].as_str(), from, "{out}");
-            assert_eq!(results[i]["version"].as_str(), version, "{out}");
-        };
+        let expect =
+            |i: usize, name: &str, action: &str, from: Option<&str>, version: Option<&str>| {
+                assert_eq!(results[i]["name"], name, "结果顺序应与请求一致：{out}");
+                assert_eq!(results[i]["action"], action, "{out}");
+                assert_eq!(results[i]["from"].as_str(), from, "{out}");
+                assert_eq!(results[i]["version"].as_str(), version, "{out}");
+            };
         expect(0, "dsh-new", "installed", None, Some("1.4.0"));
         expect(1, "dsh-pet", "updated", Some("1.2.3"), Some("1.4.0"));
         expect(2, "dsh-latest", "skipped", Some("1.4.0"), Some("1.4.0"));
@@ -4037,10 +4305,25 @@ process.stdout.write('fake dsh added ' + name + '@' + version + '\n');
         expect(4, "dsh-local-upd", "updated", Some("1.0.0"), Some("2.0.0"));
         expect(5, "dsh-local-new", "installed", None, Some("3.1.0"));
         expect(6, "dsh-pinned", "installed", None, Some("1.3.0"));
-        assert!(results[2]["message"].as_str().unwrap().contains("已是目标版本"));
+        assert!(
+            results[2]["message"]
+                .as_str()
+                .unwrap()
+                .contains("已是目标版本")
+        );
         assert!(results[3]["message"].as_str().unwrap().contains("相同规格"));
-        assert!(results[4]["message"].as_str().unwrap().contains("已按原规格更新"));
-        assert!(results[5]["message"].as_str().unwrap().contains("已按原规格安装"));
+        assert!(
+            results[4]["message"]
+                .as_str()
+                .unwrap()
+                .contains("已按原规格更新")
+        );
+        assert!(
+            results[5]["message"]
+                .as_str()
+                .unwrap()
+                .contains("已按原规格安装")
+        );
         assert!(results[0]["message"].is_null());
         assert!(results[1]["message"].is_null());
         assert_eq!(
@@ -4054,22 +4337,37 @@ process.stdout.write('fake dsh added ' + name + '@' + version + '\n');
             ])
         );
         let pnpm_calls = read_log(&pnpm_log);
-        assert!(pnpm_calls.len() >= 8, "应通过 pnpm view 解析 registry 目标版本：{pnpm_calls:?}");
-        assert!(pnpm_calls.iter().all(|c| c.contains("view ")), "{pnpm_calls:?}");
+        assert!(
+            pnpm_calls.len() >= 8,
+            "应通过 pnpm view 解析 registry 目标版本：{pnpm_calls:?}"
+        );
+        assert!(
+            pnpm_calls.iter().all(|c| c.contains("view ")),
+            "{pnpm_calls:?}"
+        );
         let refreshed = out["plugins"].as_array().unwrap();
         let find_p = |name: &str| refreshed.iter().find(|p| p["name"] == name).unwrap();
         assert_eq!(find_p("dsh-new")["version"], "1.4.0");
         assert_eq!(find_p("dsh-pet")["version"], "1.4.0");
         assert_eq!(find_p("dsh-local-upd")["version"], "2.0.0");
-        assert_eq!(find_p("dsh-local-upd")["spec"], "file:../vendor/dsh-local-upd-2.0.0.tgz");
+        assert_eq!(
+            find_p("dsh-local-upd")["spec"],
+            "file:../vendor/dsh-local-upd-2.0.0.tgz"
+        );
         assert_eq!(find_p("dsh-local-upd")["source"], "local");
         assert_eq!(find_p("dsh-local-new")["version"], "3.1.0");
         assert_eq!(find_p("dsh-pinned")["version"], "1.3.0");
         let manifest = read_manifest(&pdir.join("package.json"));
         assert_eq!(manifest["dependencies"]["dsh-new"], "1.4.0");
         assert_eq!(manifest["dependencies"]["dsh-pet"], "1.4.0");
-        assert_eq!(manifest["dependencies"]["dsh-local-upd"], "file:../vendor/dsh-local-upd-2.0.0.tgz");
-        assert_eq!(manifest["dsh"]["profile"]["bundles"], json!(["dsh-pet", "dsh-local"]));
+        assert_eq!(
+            manifest["dependencies"]["dsh-local-upd"],
+            "file:../vendor/dsh-local-upd-2.0.0.tgz"
+        );
+        assert_eq!(
+            manifest["dsh"]["profile"]["bundles"],
+            json!(["dsh-pet", "dsh-local"])
+        );
 
         // 5) 再次执行同等请求：全部跳过且不再调用 dsh plugin
         let dsh_calls_before = read_log(&dsh_log).len();
@@ -4089,7 +4387,11 @@ process.stdout.write('fake dsh added ' + name + '@' + version + '\n');
         assert_eq!(results.len(), 3);
         assert!(results.iter().all(|r| r["action"] == "skipped"), "{out}");
         assert_eq!(out["restarted"], false);
-        assert_eq!(read_log(&dsh_log).len(), dsh_calls_before, "全部跳过不应再调用 dsh plugin");
+        assert_eq!(
+            read_log(&dsh_log).len(),
+            dsh_calls_before,
+            "全部跳过不应再调用 dsh plugin"
+        );
 
         // 6) 单项执行失败：200 逐项 failed，保留原版本与清单；重试成功
         write_text(&dsh_fail, "fail");
@@ -4109,16 +4411,34 @@ process.stdout.write('fake dsh added ' + name + '@' + version + '\n');
         assert_eq!(results[0]["action"], "failed", "{out}");
         assert_eq!(results[0]["version"], "1.4.0");
         assert!(results[0]["message"].as_str().unwrap().contains("退出码 1"));
-        assert!(results[0]["message"].as_str().unwrap().contains("simulated error"));
+        assert!(
+            results[0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("simulated error")
+        );
         assert_eq!(results[1]["action"], "failed", "{out}");
         assert_eq!(results[1]["from"], "1.4.0");
         assert_eq!(results[1]["version"], "1.3.0");
-        assert!(results[1]["message"].as_str().unwrap().contains("插件更新失败"));
+        assert!(
+            results[1]["message"]
+                .as_str()
+                .unwrap()
+                .contains("插件更新失败")
+        );
         assert_eq!(read_log(&dsh_log).len(), calls_before + 2);
         let manifest = read_manifest(&pdir.join("package.json"));
-        assert!(manifest["dependencies"].get("dsh-fresh").is_none(), "失败不应改动清单");
+        assert!(
+            manifest["dependencies"].get("dsh-fresh").is_none(),
+            "失败不应改动清单"
+        );
         assert_eq!(manifest["dependencies"]["dsh-pet"], "1.4.0");
-        let pet = out["plugins"].as_array().unwrap().iter().find(|p| p["name"] == "dsh-pet").unwrap();
+        let pet = out["plugins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == "dsh-pet")
+            .unwrap();
         assert_eq!(pet["version"], "1.4.0");
         std::fs::remove_file(&dsh_fail).unwrap();
         let (status, out) = resp_json(
@@ -4265,10 +4585,7 @@ process.stdout.write('fake dsh added ' + name + '@' + version + '\n');
 
     #[cfg(unix)]
     fn release_gate(base: &Path, index: u32) {
-        write_text(
-            &base.join("release").join(format!("release-{index}")),
-            "go",
-        );
+        write_text(&base.join("release").join(format!("release-{index}")), "go");
     }
 
     #[cfg(unix)]
@@ -4328,9 +4645,16 @@ process.stdout.write('fake dsh added ' + name + '@' + version + '\n');
         wait_for_gate(&base.join("started").join("started-1")).await;
         let snapshot = inner.lifecycle.registry().snapshot();
         assert_eq!(snapshot.len(), 1, "{snapshot:?}");
-        assert_eq!(snapshot[0].kind, crate::operations::OperationKind::PluginWrite);
+        assert_eq!(
+            snapshot[0].kind,
+            crate::operations::OperationKind::PluginWrite
+        );
         assert_eq!(snapshot[0].title, "删除插件");
-        assert!(snapshot[0].detail.contains("dsh-pet"), "{}", snapshot[0].detail);
+        assert!(
+            snapshot[0].detail.contains("dsh-pet"),
+            "{}",
+            snapshot[0].detail
+        );
         assert!(is_write_active(&inner));
         release_gate(&base, 1);
         let (status, out) = resp_json(task.await.unwrap()).await;
@@ -4349,7 +4673,10 @@ process.stdout.write('fake dsh added ' + name + '@' + version + '\n');
         wait_for_gate(&base.join("started").join("started-2")).await;
         let snapshot = inner.lifecycle.registry().snapshot();
         assert_eq!(snapshot.len(), 1);
-        assert_eq!(snapshot[0].kind, crate::operations::OperationKind::PluginWrite);
+        assert_eq!(
+            snapshot[0].kind,
+            crate::operations::OperationKind::PluginWrite
+        );
         assert!(is_write_active(&inner));
         release_gate(&base, 2);
         let (status, out) = resp_json(task.await.unwrap()).await;
@@ -4370,11 +4697,13 @@ process.stdout.write('fake dsh added ' + name + '@' + version + '\n');
         assert!(inner.lifecycle.registry().is_empty());
         assert!(!is_write_active(&inner));
         assert_eq!(gate_calls(&base).len(), 2);
-        let manifest: Value = serde_json::from_str(
-            &std::fs::read_to_string(pdir.join("package.json")).unwrap(),
-        )
-        .unwrap();
-        assert!(manifest["dependencies"]["dsh-pet"].is_string(), "{manifest}");
+        let manifest: Value =
+            serde_json::from_str(&std::fs::read_to_string(pdir.join("package.json")).unwrap())
+                .unwrap();
+        assert!(
+            manifest["dependencies"]["dsh-pet"].is_string(),
+            "{manifest}"
+        );
 
         drop(_env);
         let _ = std::fs::remove_dir_all(&base);
@@ -4428,7 +4757,10 @@ process.stdout.write('fake dsh added ' + name + '@' + version + '\n');
             "被拒绝的写请求不得先停 dsh"
         );
         assert_eq!(std::fs::read(&manifest_path).unwrap(), initial_manifest);
-        assert!(gate_calls(&base).is_empty(), "被拒绝的写请求不得调用 dsh plugin");
+        assert!(
+            gate_calls(&base).is_empty(),
+            "被拒绝的写请求不得调用 dsh plugin"
+        );
         assert!(!base.join("started").join("started-1").exists());
         let same = inner.try_admit_exit(crate::lifecycle::ExitSource::Tray);
         assert_eq!(same.guard_id(), Some(guard_id.as_str()));
@@ -4450,10 +4782,8 @@ process.stdout.write('fake dsh added ' + name + '@' + version + '\n');
         .await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert!(inner.lifecycle.registry().is_empty());
-        let enabled: Value = serde_json::from_str(
-            &std::fs::read_to_string(&manifest_path).unwrap(),
-        )
-        .unwrap();
+        let enabled: Value =
+            serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
         assert_eq!(enabled["dsh"]["profile"]["bundles"], json!(["dsh-pet"]));
 
         // 空登记表上的显式退出进入 Finalizing；六个写入口仍须 409 且无副作用。

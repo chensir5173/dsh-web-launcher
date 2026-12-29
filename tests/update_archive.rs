@@ -6,15 +6,15 @@
 #[path = "support/mod.rs"]
 mod support;
 
-use flate2::write::DeflateEncoder;
 use flate2::Compression;
+use flate2::write::DeflateEncoder;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use dsh_web_launcher::update::archive::{
-    extract_validated, extract_validated_with, inspect_archive, inspect_archive_with,
-    ArchiveEntryKind, ArchiveError, ArchiveLimits, MAX_ARCHIVE_ENTRIES,
+    ArchiveEntryKind, ArchiveError, ArchiveLimits, MAX_ARCHIVE_ENTRIES, extract_validated,
+    extract_validated_with, inspect_archive, inspect_archive_with,
 };
 use dsh_web_launcher::update::delivery::InstallExpectation;
 use dsh_web_launcher::update::layout::{
@@ -250,7 +250,11 @@ fn windows_marker(version: &str) -> String {
 }
 
 fn macos_marker(version: &str, platform: &str) -> String {
-    let arch = if platform == MAC_ARM64 { "arm64" } else { "x64" };
+    let arch = if platform == MAC_ARM64 {
+        "arm64"
+    } else {
+        "x64"
+    };
     marker_json(version, platform, arch, "Contents/MacOS/dsh-web-launcher")
 }
 
@@ -472,28 +476,29 @@ fn macos_packages_inspect_and_extract_with_injected_codesign() {
         assert_eq!(archive.marker.platform, platform);
         assert_eq!(archive.marker.entrypoint, "Contents/MacOS/dsh-web-launcher");
         assert_eq!(archive.info_plist_version.as_deref(), Some(VERSION));
-        assert!(archive
-            .entries
-            .iter()
-            .any(|entry| entry.path == layout::MACOS_MARKER_ARCHIVE_PATH
-                && entry.unix_mode == Some(0o100644)));
+        assert!(
+            archive
+                .entries
+                .iter()
+                .any(|entry| entry.path == layout::MACOS_MARKER_ARCHIVE_PATH
+                    && entry.unix_mode == Some(0o100644))
+        );
 
         let verifier = RecordingVerifier::available();
         let dest = dir.join("extract-macos");
-        let extracted = extract_validated_with(
-            &path,
-            &exp,
-            &dest,
-            &ArchiveLimits::default(),
-            &verifier,
-        )
-        .expect("extract macos");
+        let extracted =
+            extract_validated_with(&path, &exp, &dest, &ArchiveLimits::default(), &verifier)
+                .expect("extract macos");
         assert_eq!(extracted.codesign, CodesignCheck::VerifiedSelfConsistent);
         let seen = verifier.calls();
         assert_eq!(seen.len(), 1);
         assert_eq!(seen[0], dest.join("DSH Web Launcher.app"));
         assert!(seen[0].join("Contents/Info.plist").is_file());
-        assert!(seen[0].join("Contents/Resources/launcher-install.json").is_file());
+        assert!(
+            seen[0]
+                .join("Contents/Resources/launcher-install.json")
+                .is_file()
+        );
 
         let extracted_exe = dest.join("DSH Web Launcher.app/Contents/MacOS/dsh-web-launcher");
         assert_eq!(fs::read(&extracted_exe).unwrap(), exe.as_bytes());
@@ -526,7 +531,10 @@ fn macos_codesign_unavailable_is_skipped() {
     let path = write_zip(&dir, "macos.zip", &macos_zip(entries));
     let exp = expectation(MAC_ARM64);
     for (index, (availability, expected)) in [
-        (CodesignAvailability::NotMacOs, CodesignCheck::SkippedNotMacOs),
+        (
+            CodesignAvailability::NotMacOs,
+            CodesignCheck::SkippedNotMacOs,
+        ),
         (
             CodesignAvailability::BinaryMissing,
             CodesignCheck::SkippedUnavailable,
@@ -537,14 +545,9 @@ fn macos_codesign_unavailable_is_skipped() {
     {
         let verifier = RecordingVerifier::with_availability(availability);
         let dest = dir.join(&format!("extract-skip-{index}"));
-        let extracted = extract_validated_with(
-            &path,
-            &exp,
-            &dest,
-            &ArchiveLimits::default(),
-            &verifier,
-        )
-        .expect("extract");
+        let extracted =
+            extract_validated_with(&path, &exp, &dest, &ArchiveLimits::default(), &verifier)
+                .expect("extract");
         assert_eq!(extracted.codesign, expected);
         assert!(verifier.calls().is_empty(), "不可用时不应调用 verify");
     }
@@ -646,7 +649,10 @@ fn macos_real_adhoc_signed_app_verifies_with_system_codesign() {
     let dest = dir.join("extract-adhoc");
     let extracted = extract_validated(&path, &exp, &dest).expect("系统 codesign 验证");
     assert_eq!(extracted.codesign, CodesignCheck::VerifiedSelfConsistent);
-    assert_eq!(extracted.archive.info_plist_version.as_deref(), Some(VERSION));
+    assert_eq!(
+        extracted.archive.info_plist_version.as_deref(),
+        Some(VERSION)
+    );
 }
 
 #[cfg(target_os = "macos")]
@@ -695,15 +701,13 @@ fn marker_mismatches_are_rejected() {
     }
 
     // schemaVersion 不支持
-    let mut value: serde_json::Value =
-        serde_json::from_str(&windows_marker(VERSION)).unwrap();
+    let mut value: serde_json::Value = serde_json::from_str(&windows_marker(VERSION)).unwrap();
     value["schemaVersion"] = serde_json::json!(2);
     let bytes = windows_zip(windows_entries(exe, &value.to_string()));
     expect_layout_error(&dir, "schema.zip", &bytes, &exp, "schemaVersion");
 
     // managed 必须为 true
-    let mut value: serde_json::Value =
-        serde_json::from_str(&windows_marker(VERSION)).unwrap();
+    let mut value: serde_json::Value = serde_json::from_str(&windows_marker(VERSION)).unwrap();
     value["managed"] = serde_json::json!(false);
     let bytes = windows_zip(windows_entries(exe, &value.to_string()));
     expect_layout_error(&dir, "managed.zip", &bytes, &exp, "managed");
@@ -713,8 +717,7 @@ fn marker_mismatches_are_rejected() {
     expect_layout_error(&dir, "badjson.zip", &bytes, &exp, "JSON");
 
     // 缺字段
-    let mut value: serde_json::Value =
-        serde_json::from_str(&windows_marker(VERSION)).unwrap();
+    let mut value: serde_json::Value = serde_json::from_str(&windows_marker(VERSION)).unwrap();
     value.as_object_mut().unwrap().remove("entrypoint");
     let bytes = windows_zip(windows_entries(exe, &value.to_string()));
     expect_layout_error(&dir, "missingfield.zip", &bytes, &exp, "JSON");
@@ -729,7 +732,13 @@ fn marker_missing_is_rejected() {
         TestEntry::text("README.md", "readme"),
     ];
     let bytes = windows_zip(entries);
-    expect_layout_error(&dir, "win-missing.zip", &bytes, &exp, "launcher-install.json");
+    expect_layout_error(
+        &dir,
+        "win-missing.zip",
+        &bytes,
+        &exp,
+        "launcher-install.json",
+    );
 
     let exp = expectation(MAC_X64);
     let entries: Vec<TestEntry> = macos_entries(
@@ -742,7 +751,13 @@ fn marker_missing_is_rejected() {
     .filter(|entry| entry.name != layout::MACOS_MARKER_ARCHIVE_PATH)
     .collect();
     let bytes = macos_zip(entries);
-    expect_layout_error(&dir, "mac-missing.zip", &bytes, &exp, "launcher-install.json");
+    expect_layout_error(
+        &dir,
+        "mac-missing.zip",
+        &bytes,
+        &exp,
+        "launcher-install.json",
+    );
 }
 
 #[test]
@@ -795,8 +810,7 @@ fn unexpected_top_level_and_disallowed_entries_are_rejected() {
 
     // macOS 顶层 .app 必须是目录（不含子条目，避免先触发路径冲突）
     let entries: Vec<TestEntry> = vec![
-        TestEntry::file(layout::MACOS_APP_BUNDLE_DIR_ENTRY, b"not-a-directory")
-            .unix_mode(0o100644),
+        TestEntry::file(layout::MACOS_APP_BUNDLE_DIR_ENTRY, b"not-a-directory").unix_mode(0o100644),
         TestEntry::text(layout::MACOS_README_PATH, "macos readme\n").unix_mode(0o100644),
     ];
     let bytes = macos_zip(entries);
@@ -859,11 +873,18 @@ fn special_files_are_rejected() {
     let exp = expectation(MAC_X64);
     let exe = b"#!/bin/sh\nexit 0\n";
     let marker = macos_marker(VERSION, MAC_X64);
-    for (mode, name) in [(0o020644u32, "char-device"), (0o010644, "fifo"), (0o140644, "socket")] {
+    for (mode, name) in [
+        (0o020644u32, "char-device"),
+        (0o010644, "fifo"),
+        (0o140644, "socket"),
+    ] {
         let mut entries = macos_entries(MAC_X64, VERSION, exe, &marker);
         entries.push(
-            TestEntry::file(&format!("DSH Web Launcher.app/Contents/Resources/{name}"), b"x")
-                .unix_mode(mode),
+            TestEntry::file(
+                &format!("DSH Web Launcher.app/Contents/Resources/{name}"),
+                b"x",
+            )
+            .unix_mode(mode),
         );
         match inspect_bytes(&dir, &format!("{name}.zip"), &macos_zip(entries), &exp) {
             Err(ArchiveError::UnsupportedEntryKind { path, mode: actual }) => {
@@ -923,7 +944,11 @@ fn symlink_escapes_are_rejected() {
     let link_name = "DSH Web Launcher.app/Contents/MacOS/link";
     let resolved_missing = "DSH Web Launcher.app/Contents/MacOS/missing.txt";
     let targets: Vec<(&str, &str, &str)> = vec![
-        ("../../../../etc/passwd", "逃逸归档根", "../../../../etc/passwd"),
+        (
+            "../../../../etc/passwd",
+            "逃逸归档根",
+            "../../../../etc/passwd",
+        ),
         ("/etc/passwd", "绝对路径", "/etc/passwd"),
         ("missing.txt", "不在归档内", resolved_missing),
         ("..\\..\\outside.txt", "反斜杠", "..\\..\\outside.txt"),
@@ -932,11 +957,26 @@ fn symlink_escapes_are_rejected() {
     for (index, (target, needle, reported)) in targets.iter().enumerate() {
         let mut entries = macos_entries(MAC_X64, VERSION, exe, &marker);
         entries.push(TestEntry::file(link_name, target.as_bytes()).unix_mode(0o120777));
-        match inspect_bytes(&dir, &format!("escape-{index}.zip"), &macos_zip(entries), &exp) {
-            Err(ArchiveError::SymlinkEscape { path, target: actual, reason }) => {
+        match inspect_bytes(
+            &dir,
+            &format!("escape-{index}.zip"),
+            &macos_zip(entries),
+            &exp,
+        ) {
+            Err(ArchiveError::SymlinkEscape {
+                path,
+                target: actual,
+                reason,
+            }) => {
                 assert_eq!(path, link_name);
-                assert_eq!(actual, *reported, "SymlinkEscape.target 为解析后的路径或原始逃逸目标");
-                assert!(reason.contains(needle), "reason {reason:?} 应包含 {needle:?}");
+                assert_eq!(
+                    actual, *reported,
+                    "SymlinkEscape.target 为解析后的路径或原始逃逸目标"
+                );
+                assert!(
+                    reason.contains(needle),
+                    "reason {reason:?} 应包含 {needle:?}"
+                );
             }
             other => panic!("期望 SymlinkEscape({target:?})，实际：{other:?}"),
         }
@@ -983,14 +1023,9 @@ fn internal_symlink_is_allowed_and_extracted_inside_package() {
     let path = write_zip(&dir, "internal-link.zip", &macos_zip(entries));
     let verifier = RecordingVerifier::available();
     let dest = dir.join("extract-link");
-    let extracted = extract_validated_with(
-        &path,
-        &exp,
-        &dest,
-        &ArchiveLimits::default(),
-        &verifier,
-    )
-    .expect("包内符号链接应被允许解包");
+    let extracted =
+        extract_validated_with(&path, &exp, &dest, &ArchiveLimits::default(), &verifier)
+            .expect("包内符号链接应被允许解包");
     assert_eq!(extracted.codesign, CodesignCheck::VerifiedSelfConsistent);
     let link = dest.join(layout::MACOS_CODE_RESOURCES_ARCHIVE_PATH);
     let target = fs::read_link(&link).expect("读取符号链接");
@@ -1040,13 +1075,16 @@ fn corrupt_and_unsupported_archives_are_rejected() {
     let good = windows_zip(windows_entries(exe, &marker));
     assert!(matches!(
         inspect_bytes(&dir, "truncated.zip", &good[..good.len() - 5], &exp),
-        Err(ArchiveError::NotZip(_)) | Err(ArchiveError::Truncated(_)) | Err(ArchiveError::Malformed(_))
+        Err(ArchiveError::NotZip(_))
+            | Err(ArchiveError::Truncated(_))
+            | Err(ArchiveError::Malformed(_))
     ));
 
     // 中央目录签名损坏
     let mut corrupted = good.clone();
     let eocd = corrupted.len() - 22;
-    let cd_offset = u32::from_le_bytes(corrupted[eocd + 16..eocd + 20].try_into().unwrap()) as usize;
+    let cd_offset =
+        u32::from_le_bytes(corrupted[eocd + 16..eocd + 20].try_into().unwrap()) as usize;
     corrupted[cd_offset] ^= 0xFF;
     match inspect_bytes(&dir, "corrupt-cd.zip", &corrupted, &exp) {
         Err(ArchiveError::Malformed(_)) => {}
@@ -1104,8 +1142,10 @@ fn archive_bombs_are_rejected() {
 
     // 条目数上限
     let bytes = windows_zip(windows_entries(&exe, &marker));
-    let mut limits = ArchiveLimits::default();
-    limits.max_entries = 2;
+    let limits = ArchiveLimits {
+        max_entries: 2,
+        ..Default::default()
+    };
     let path = write_zip(&dir, "entries.zip", &bytes);
     assert!(matches!(
         inspect_archive_with(&path, &exp, &limits),
@@ -1113,8 +1153,10 @@ fn archive_bombs_are_rejected() {
     ));
 
     // 单条目解压大小上限
-    let mut limits = ArchiveLimits::default();
-    limits.max_entry_uncompressed_bytes = 100;
+    let limits = ArchiveLimits {
+        max_entry_uncompressed_bytes: 100,
+        ..Default::default()
+    };
     let path = write_zip(&dir, "entry-size.zip", &bytes);
     assert!(matches!(
         inspect_archive_with(&path, &exp, &limits),
@@ -1122,8 +1164,10 @@ fn archive_bombs_are_rejected() {
     ));
 
     // 总解压大小上限
-    let mut limits = ArchiveLimits::default();
-    limits.max_total_uncompressed_bytes = exe.len() as u64 + 10;
+    let limits = ArchiveLimits {
+        max_total_uncompressed_bytes: exe.len() as u64 + 10,
+        ..Default::default()
+    };
     let path = write_zip(&dir, "total-size.zip", &bytes);
     assert!(matches!(
         inspect_archive_with(&path, &exp, &limits),
@@ -1167,10 +1211,7 @@ fn archive_bombs_are_rejected() {
 fn extract_destination_must_be_empty_directory() {
     let dir = TestDir::new("cr16-dest");
     let exp = expectation(WIN_PLATFORM);
-    let bytes = windows_zip(windows_entries(
-        b"MZ-exe",
-        &windows_marker(VERSION),
-    ));
+    let bytes = windows_zip(windows_entries(b"MZ-exe", &windows_marker(VERSION)));
     let path = write_zip(&dir, "win.zip", &bytes);
 
     let non_empty = dir.join("nonempty");

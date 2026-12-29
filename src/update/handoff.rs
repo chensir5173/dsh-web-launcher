@@ -8,9 +8,7 @@ use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 
 use crate::process::{DshRun, Inner, RunState};
-use crate::retention::{
-    self, IdentityCheck, ProcessIdentity, ProcessObserver, RetainedRecord,
-};
+use crate::retention::{self, IdentityCheck, ProcessIdentity, ProcessObserver, RetainedRecord};
 use crate::runlog;
 use crate::update::transaction;
 
@@ -67,12 +65,7 @@ fn probe_log_writable(log_path: &Path) -> Result<(), String> {
         .append(true)
         .open(log_path)
         .map(|_| ())
-        .map_err(|error| {
-            format!(
-                "dsh 持久运行日志不可写 {}：{error}",
-                log_path.display()
-            )
-        })
+        .map_err(|error| format!("dsh 持久运行日志不可写 {}：{error}", log_path.display()))
 }
 
 /// 已通过全部前置校验、尚未落盘的更新交接记录。
@@ -460,10 +453,9 @@ fn describe_invalid_status(status: &UpdateHandoffStatus) -> String {
             "更新交接记录的进程身份与当前 OS 进程不匹配（PID {}），拒绝接管",
             record.pid
         ),
-        UpdateHandoffStatus::Dead { record } => format!(
-            "更新交接记录的进程已退出（PID {}",
-            record.pid
-        ),
+        UpdateHandoffStatus::Dead { record } => {
+            format!("更新交接记录的进程已退出（PID {}", record.pid)
+        }
         UpdateHandoffStatus::Unverifiable { record, reason } => format!(
             "无法确认更新交接记录的进程身份（PID {}）：{reason}",
             record.pid
@@ -567,36 +559,65 @@ mod tests {
         assert_eq!(prepared.record().purpose, RecordPurpose::Update);
         assert_eq!(prepared.record().run_id, run_id);
         assert_eq!(prepared.record().log_path, log_path);
-        assert_eq!(prepared.record().transaction_id.as_deref(), Some(input.transaction_id.as_str()));
+        assert_eq!(
+            prepared.record().transaction_id.as_deref(),
+            Some(input.transaction_id.as_str())
+        );
         assert_eq!(prepared.record().target_version.as_deref(), Some("0.4.0"));
-        assert_eq!(prepared.record_path(), retention::record_path(&input.config_path));
-        assert!(!retention::record_path(&input.config_path).exists(), "prepare must not write the record");
+        assert_eq!(
+            prepared.record_path(),
+            retention::record_path(&input.config_path)
+        );
+        assert!(
+            !retention::record_path(&input.config_path).exists(),
+            "prepare must not write the record"
+        );
         let names: Vec<String> = fs::read_dir(retention::config_dir(&input.config_path))
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
-        assert_eq!(names, vec!["runs".to_string()], "prepare must not create record/tmp");
+        assert_eq!(
+            names,
+            vec!["runs".to_string()],
+            "prepare must not create record/tmp"
+        );
 
         // 未满足条件时全部拒绝且零副作用。
         let mut no_url = input.clone();
         no_url.url = None;
-        assert!(prepare_update_handoff(&no_url, &observer).unwrap_err().contains("URL"));
+        assert!(
+            prepare_update_handoff(&no_url, &observer)
+                .unwrap_err()
+                .contains("URL")
+        );
         let mut bad_url = input.clone();
         bad_url.url = Some("not-a-url".to_string());
         assert!(prepare_update_handoff(&bad_url, &observer).is_err());
         let mut stopped = input.clone();
         stopped.state = RunState::Stopped;
-        assert!(prepare_update_handoff(&stopped, &observer).unwrap_err().contains("Running"));
+        assert!(
+            prepare_update_handoff(&stopped, &observer)
+                .unwrap_err()
+                .contains("Running")
+        );
         let mut unisolated = input.clone();
         unisolated.run.as_mut().unwrap().process_group = None;
         unisolated.run.as_mut().unwrap().job_assigned = false;
-        assert!(prepare_update_handoff(&unisolated, &observer).unwrap_err().contains("独立进程组"));
+        assert!(
+            prepare_update_handoff(&unisolated, &observer)
+                .unwrap_err()
+                .contains("独立进程组")
+        );
         let mut wrong_pid = input.clone();
         wrong_pid.pid = Some(9999);
         assert!(prepare_update_handoff(&wrong_pid, &observer).is_err());
         let mut wrong_identity = input.clone();
         wrong_identity.run.as_mut().unwrap().identity = Some(identity("other"));
-        assert!(prepare_update_handoff(&wrong_identity, &observer).unwrap_err().contains("身份"));
+        assert!(
+            prepare_update_handoff(&wrong_identity, &observer)
+                .unwrap_err()
+                .contains("身份")
+        );
         let mut bad_tx = input.clone();
         bad_tx.transaction_id = "bad id".to_string();
         assert!(prepare_update_handoff(&bad_tx, &observer).is_err());
@@ -609,7 +630,10 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&log_path, fs::Permissions::from_mode(0o400)).unwrap();
             let err = prepare_update_handoff(&input, &observer).unwrap_err();
-            assert!(err.contains("日志不可写") || err.contains("不可写"), "{err}");
+            assert!(
+                err.contains("日志不可写") || err.contains("不可写"),
+                "{err}"
+            );
             fs::set_permissions(&log_path, fs::Permissions::from_mode(0o600)).unwrap();
         }
         assert!(!retention::record_path(&input.config_path).exists());
@@ -651,12 +675,18 @@ mod tests {
             seen: Cell::new(0),
         };
         let committed = commit_update_handoff(&input, &observer).expect("commit");
-        assert_eq!(committed.record_path, retention::record_path(&input.config_path));
+        assert_eq!(
+            committed.record_path,
+            retention::record_path(&input.config_path)
+        );
         let raw: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&committed.record_path).unwrap()).unwrap();
         assert_eq!(raw["version"].as_u64(), Some(1));
         assert_eq!(raw["purpose"].as_str(), Some("update"));
-        assert_eq!(raw["transactionId"].as_str(), Some(input.transaction_id.as_str()));
+        assert_eq!(
+            raw["transactionId"].as_str(),
+            Some(input.transaction_id.as_str())
+        );
         assert_eq!(raw["targetVersion"].as_str(), Some("0.4.0"));
         assert_eq!(raw["runId"].as_str(), Some(run_id.as_str()));
         assert_eq!(raw["logPath"].as_str(), Some(log_path.as_str()));
@@ -664,13 +694,26 @@ mod tests {
         assert!(raw.get("target_version").is_none());
 
         assert_eq!(
-            handoff_status(&input.config_path, &input.transaction_id, "0.4.0", &observer),
+            handoff_status(
+                &input.config_path,
+                &input.transaction_id,
+                "0.4.0",
+                &observer
+            ),
             UpdateHandoffStatus::Valid {
                 record: committed.record.clone(),
                 observed: identity("1700000000.123456"),
             }
         );
-        assert!(verify_update_handoff(&input.config_path, &input.transaction_id, "0.4.0", &observer).is_ok());
+        assert!(
+            verify_update_handoff(
+                &input.config_path,
+                &input.transaction_id,
+                "0.4.0",
+                &observer
+            )
+            .is_ok()
+        );
 
         // 事务 ID / 版本不符。
         assert!(matches!(
@@ -678,7 +721,12 @@ mod tests {
             UpdateHandoffStatus::WrongTransaction { .. }
         ));
         assert!(matches!(
-            handoff_status(&input.config_path, &input.transaction_id, "0.5.0", &observer),
+            handoff_status(
+                &input.config_path,
+                &input.transaction_id,
+                "0.5.0",
+                &observer
+            ),
             UpdateHandoffStatus::WrongVersion { .. }
         ));
 
@@ -691,8 +739,11 @@ mod tests {
             handoff_status(&input.config_path, &input.transaction_id, "0.4.0", &reused),
             UpdateHandoffStatus::Mismatched { .. }
         ));
-        assert!(verify_update_handoff(&input.config_path, &input.transaction_id, "0.4.0", &reused)
-            .unwrap_err().contains("身份"));
+        assert!(
+            verify_update_handoff(&input.config_path, &input.transaction_id, "0.4.0", &reused)
+                .unwrap_err()
+                .contains("身份")
+        );
         let dead = FakeObserver {
             result: Err(ProcessObserveError::NotFound),
             seen: Cell::new(0),
@@ -706,7 +757,12 @@ mod tests {
             seen: Cell::new(0),
         };
         assert!(matches!(
-            handoff_status(&input.config_path, &input.transaction_id, "0.4.0", &unverifiable),
+            handoff_status(
+                &input.config_path,
+                &input.transaction_id,
+                "0.4.0",
+                &unverifiable
+            ),
             UpdateHandoffStatus::Unverifiable { .. }
         ));
 
@@ -715,7 +771,12 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&log_path, fs::Permissions::from_mode(0o400)).unwrap();
             assert!(matches!(
-                handoff_status(&input.config_path, &input.transaction_id, "0.4.0", &observer),
+                handoff_status(
+                    &input.config_path,
+                    &input.transaction_id,
+                    "0.4.0",
+                    &observer
+                ),
                 UpdateHandoffStatus::LogUnavailable { .. }
             ));
             fs::set_permissions(&log_path, fs::Permissions::from_mode(0o600)).unwrap();
@@ -744,11 +805,24 @@ mod tests {
             seen: Cell::new(0),
         };
         assert!(matches!(
-            handoff_status(&input.config_path, &input.transaction_id, "0.4.0", &legacy_observer),
+            handoff_status(
+                &input.config_path,
+                &input.transaction_id,
+                "0.4.0",
+                &legacy_observer
+            ),
             UpdateHandoffStatus::Legacy { .. }
         ));
-        assert!(verify_update_handoff(&input.config_path, &input.transaction_id, "0.4.0", &legacy_observer)
-            .unwrap_err().contains("legacy-retained"));
+        assert!(
+            verify_update_handoff(
+                &input.config_path,
+                &input.transaction_id,
+                "0.4.0",
+                &legacy_observer
+            )
+            .unwrap_err()
+            .contains("legacy-retained")
+        );
     }
 
     #[test]
@@ -770,29 +844,38 @@ mod tests {
         )
         .unwrap();
         retention::save_record(&input.config_path, &legacy).unwrap();
-        let runs_before: Vec<String> = fs::read_dir(retention::config_dir(&input.config_path).join("runs"))
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
+        let runs_before: Vec<String> =
+            fs::read_dir(retention::config_dir(&input.config_path).join("runs"))
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
         let committed = commit_update_handoff(&input, &observer).unwrap();
         assert_eq!(committed.record.purpose, RecordPurpose::Update);
         assert_eq!(committed.record.pid, 4242);
         assert_eq!(committed.record.url, "http://127.0.0.1:43127/?token=abc");
         assert_eq!(committed.record.log_path, log_path);
-        let runs_after: Vec<String> = fs::read_dir(retention::config_dir(&input.config_path).join("runs"))
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
+        let runs_after: Vec<String> =
+            fs::read_dir(retention::config_dir(&input.config_path).join("runs"))
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
         assert_eq!(runs_before, runs_after, "重新绑定不得新建日志");
         let names: Vec<String> = fs::read_dir(retention::config_dir(&input.config_path))
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
-        assert_eq!(names.len(), 2, "只应有 runs 与 retained-dsh.json：{names:?}");
+        assert_eq!(
+            names.len(),
+            2,
+            "只应有 runs 与 retained-dsh.json：{names:?}"
+        );
         assert!(names.contains(&"retained-dsh.json".to_string()));
         assert!(!names.iter().any(|n| n.ends_with(".tmp")));
         let loaded = retention::load_record(&input.config_path).unwrap().unwrap();
-        assert_eq!(loaded.transaction_id.as_deref(), Some(input.transaction_id.as_str()));
+        assert_eq!(
+            loaded.transaction_id.as_deref(),
+            Some(input.transaction_id.as_str())
+        );
         assert_eq!(loaded.target_version.as_deref(), Some("0.4.0"));
     }
 }

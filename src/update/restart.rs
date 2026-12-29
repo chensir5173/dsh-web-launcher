@@ -4,7 +4,7 @@
 //! 普通 GuardPending/Finalizing/Exited。只执行一次宿主清理，并在协调器同一把锁内
 //! 把本次提交从 RestartRunning 标到 RestartExited；切换/重启由监督者唯一负责。
 
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crate::lifecycle::{LifecycleCoordinator, UpdateCommitStage, UpdateRestartStart};
 
@@ -21,7 +21,9 @@ pub struct UpdateRestartReport {
 }
 
 impl UpdateRestartReport {
-    pub fn is_success(&self) -> bool { self.outcome.is_ok() }
+    pub fn is_success(&self) -> bool {
+        self.outcome.is_ok()
+    }
 }
 
 /// 唯一驱动者认领后执行：宿主清理 -> 同锁标记 UpdateRestart 完成。
@@ -43,11 +45,21 @@ where
     };
     let view = coordinator.update_commit_view();
     match view {
-        Some(view) if view.transaction_id == transaction_id && view.stage == UpdateCommitStage::RestartRunning => {}
+        Some(view)
+            if view.transaction_id == transaction_id
+                && view.stage == UpdateCommitStage::RestartRunning => {}
         Some(view) if view.transaction_id == transaction_id => {
-            return failed(format!("专用更新重启请求尚未被唯一认领或已结束（阶段 {}）", view.stage.as_str()));
+            return failed(format!(
+                "专用更新重启请求尚未被唯一认领或已结束（阶段 {}）",
+                view.stage.as_str()
+            ));
         }
-        Some(view) => return failed(format!("专用更新重启事务不匹配：当前提交为 {}", view.transaction_id)),
+        Some(view) => {
+            return failed(format!(
+                "专用更新重启事务不匹配：当前提交为 {}",
+                view.transaction_id
+            ));
+        }
         None => return failed("没有已提交的更新，拒绝执行专用重启收尾".to_string()),
     }
     match catch_unwind(AssertUnwindSafe(host_cleanup)) {
@@ -71,7 +83,9 @@ where
     }
     UpdateRestartReport {
         transaction_id: transaction_id.to_string(),
-        outcome: Ok(UpdateRestartCompletion { transaction_id: transaction_id.to_string() }),
+        outcome: Ok(UpdateRestartCompletion {
+            transaction_id: transaction_id.to_string(),
+        }),
     }
 }
 
@@ -85,9 +99,11 @@ where
     F: FnOnce() -> Result<(), String>,
 {
     match coordinator.begin_update_restart() {
-        UpdateRestartStart::Started { transaction_id } => {
-            Some(perform_update_restart(coordinator, &transaction_id, host_cleanup))
-        }
+        UpdateRestartStart::Started { transaction_id } => Some(perform_update_restart(
+            coordinator,
+            &transaction_id,
+            host_cleanup,
+        )),
         _ => None,
     }
 }

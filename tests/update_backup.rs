@@ -15,8 +15,7 @@ mod support;
 
 use dsh_web_launcher::retention::config_dir;
 use dsh_web_launcher::update::backup::{
-    self, AtomicBackupIndexWriter, BackupIndex, BackupIndexWriter, IndexWriteResult,
-    PromoteOutcome,
+    self, AtomicBackupIndexWriter, BackupIndex, BackupIndexWriter, IndexWriteResult, PromoteOutcome,
 };
 use dsh_web_launcher::update::delivery::entrypoint_for_platform;
 use dsh_web_launcher::update::transaction as tx;
@@ -256,7 +255,12 @@ fn tree_snapshot(root: &Path) -> Vec<TreeEntry> {
                 out.push((rel, 1, mode, fs::read(&path).expect("读取文件内容")));
             } else if file_type.is_symlink() {
                 let target = fs::read_link(&path).expect("读取符号链接");
-                out.push((rel, 2, 0, target.to_string_lossy().into_owned().into_bytes()));
+                out.push((
+                    rel,
+                    2,
+                    0,
+                    target.to_string_lossy().into_owned().into_bytes(),
+                ));
             } else {
                 panic!("不支持的条目类型：{}", path.display());
             }
@@ -274,7 +278,13 @@ fn previous_entries(config: &Path) -> Vec<String> {
     let root = backup::previous_version_root(config);
     let mut names: Vec<String> = match fs::read_dir(&root) {
         Ok(entries) => entries
-            .map(|entry| entry.expect("目录项").file_name().to_string_lossy().into_owned())
+            .map(|entry| {
+                entry
+                    .expect("目录项")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
             .collect(),
         Err(_) => Vec::new(),
     };
@@ -349,11 +359,9 @@ impl BackupIndexWriter for WarningWriter {
         index: &BackupIndex,
     ) -> Result<IndexWriteResult, String> {
         match self.inner.write_index(destination, index)? {
-            IndexWriteResult::Written | IndexWriteResult::WrittenWithWarning(_) => {
-                Ok(IndexWriteResult::WrittenWithWarning(
-                    "注入：父目录同步告警".to_string(),
-                ))
-            }
+            IndexWriteResult::Written | IndexWriteResult::WrittenWithWarning(_) => Ok(
+                IndexWriteResult::WrittenWithWarning("注入：父目录同步告警".to_string()),
+            ),
         }
     }
 }
@@ -372,7 +380,9 @@ fn index_paths_and_initial_state_follow_updater_root() {
     );
     assert_eq!(
         backup::backup_index_path(&config),
-        config_dir(&config).join("updater").join("backup-index.json")
+        config_dir(&config)
+            .join("updater")
+            .join("backup-index.json")
     );
     assert_eq!(
         backup::previous_version_root(&config),
@@ -385,7 +395,10 @@ fn index_paths_and_initial_state_follow_updater_root() {
             .join("previous-version")
             .join("install-root")
     );
-    assert_eq!(backup::load_backup_index(&config).expect("读取空索引"), None);
+    assert_eq!(
+        backup::load_backup_index(&config).expect("读取空索引"),
+        None
+    );
     assert_eq!(
         backup_snapshot(&config),
         BackupSnapshot {
@@ -453,7 +466,10 @@ fn promote_committed_success_writes_schema_one_index_and_complete_backup() {
         tree_snapshot(&source)
     );
     assert_eq!(previous_entries(&config), vec!["install-root".to_string()]);
-    assert_eq!(run_backup_entry(&loaded.previous.entrypoint_path()), "old-1.0.0");
+    assert_eq!(
+        run_backup_entry(&loaded.previous.entrypoint_path()),
+        "old-1.0.0"
+    );
 
     // 原始索引 JSON：schemaVersion=1、camelCase 字段、无额外字段、无未知字段。
     let raw = fs::read(backup::backup_index_path(&config)).expect("读取索引文件");
@@ -512,8 +528,8 @@ fn only_committed_success_rotates_and_non_committed_never_touches_backup() {
     let running_dir = create_tx(&temp, "upd-cr23-running", "1.0.0", "0.2.0");
     write_snapshot(&tx::backup_dir(&running_dir), "1.0.0");
     drive_to_health_checking(&running_dir);
-    let err = backup::promote_successful_backup(&config, &running_dir)
-        .expect_err("非终态事务必须拒绝");
+    let err =
+        backup::promote_successful_backup(&config, &running_dir).expect_err("非终态事务必须拒绝");
     assert!(err.contains("拒绝轮换备份"), "err={err}");
     assert_eq!(
         backup_snapshot(&config),
@@ -538,14 +554,13 @@ fn only_committed_success_rotates_and_non_committed_never_touches_backup() {
     let aborted_dir = create_tx(&temp, "upd-cr23-aborted", "1.0.0", "0.2.0");
     write_snapshot(&tx::backup_dir(&aborted_dir), "0.9.0");
     finish_aborted(&aborted_dir);
-    let err = backup::promote_successful_backup(&config, &aborted_dir)
-        .expect_err("中止事务必须拒绝");
+    let err =
+        backup::promote_successful_backup(&config, &aborted_dir).expect_err("中止事务必须拒绝");
     assert!(err.contains("拒绝轮换备份"), "err={err}");
     assert_eq!(backup_snapshot(&config), stable, "中止事务不得替换备份");
 
     // 替换失败已回滚：拒绝且不改动。
-    let switch_failed_dir =
-        create_tx(&temp, "upd-cr23-switch-failed", "1.0.0", "0.2.0");
+    let switch_failed_dir = create_tx(&temp, "upd-cr23-switch-failed", "1.0.0", "0.2.0");
     write_snapshot(&tx::backup_dir(&switch_failed_dir), "0.8.0");
     finish_rolled_back_switch_failed(&switch_failed_dir);
     let err = backup::promote_successful_backup(&config, &switch_failed_dir)
@@ -554,8 +569,7 @@ fn only_committed_success_rotates_and_non_committed_never_touches_backup() {
     assert_eq!(backup_snapshot(&config), stable, "替换失败不得替换备份");
 
     // 健康失败已回滚：拒绝且不改动。
-    let health_failed_dir =
-        create_tx(&temp, "upd-cr23-health-failed", "1.0.0", "0.2.0");
+    let health_failed_dir = create_tx(&temp, "upd-cr23-health-failed", "1.0.0", "0.2.0");
     write_snapshot(&tx::backup_dir(&health_failed_dir), "0.7.0");
     finish_rolled_back_health_failed(&health_failed_dir);
     let err = backup::promote_successful_backup(&config, &health_failed_dir)
@@ -564,8 +578,7 @@ fn only_committed_success_rotates_and_non_committed_never_touches_backup() {
     assert_eq!(backup_snapshot(&config), stable, "健康失败不得替换备份");
 
     // 回滚失败：拒绝且不改动。
-    let rollback_failed_dir =
-        create_tx(&temp, "upd-cr23-rollback-failed", "1.0.0", "0.2.0");
+    let rollback_failed_dir = create_tx(&temp, "upd-cr23-rollback-failed", "1.0.0", "0.2.0");
     write_snapshot(&tx::backup_dir(&rollback_failed_dir), "0.6.0");
     finish_rollback_failed(&rollback_failed_dir);
     let err = backup::promote_successful_backup(&config, &rollback_failed_dir)
@@ -589,8 +602,7 @@ fn corrupt_transaction_state_or_log_never_replaces_existing_backup() {
     let stable = backup_snapshot(&config);
 
     // state.json 损坏：读视图报 state_problem，必须拒绝且不替换备份。
-    let bad_state_dir =
-        create_tx(&temp, "upd-cr23-bad-state", "1.0.0", "0.2.0");
+    let bad_state_dir = create_tx(&temp, "upd-cr23-bad-state", "1.0.0", "0.2.0");
     write_snapshot(&tx::backup_dir(&bad_state_dir), "0.7.0");
     commit_success(&bad_state_dir);
     fs::write(tx::state_path(&bad_state_dir), "{ 这不是合法 JSON").expect("破坏 state.json");
@@ -598,7 +610,11 @@ fn corrupt_transaction_state_or_log_never_replaces_existing_backup() {
         .expect_err("state.json 损坏必须拒绝");
     assert!(err.contains("状态文件问题"), "err={err}");
     assert!(err.contains("拒绝轮换备份"), "err={err}");
-    assert_eq!(backup_snapshot(&config), stable, "state.json 损坏不得替换备份");
+    assert_eq!(
+        backup_snapshot(&config),
+        stable,
+        "state.json 损坏不得替换备份"
+    );
 
     // changes.log 损坏：日志问题使事务为 Unknown，必须拒绝且不替换备份。
     let bad_log_dir = create_tx(&temp, "upd-cr23-bad-log", "1.0.0", "0.2.0");
@@ -609,7 +625,11 @@ fn corrupt_transaction_state_or_log_never_replaces_existing_backup() {
         .expect_err("changes.log 损坏必须拒绝");
     assert!(err.contains("变化日志问题"), "err={err}");
     assert!(err.contains("拒绝轮换备份"), "err={err}");
-    assert_eq!(backup_snapshot(&config), stable, "changes.log 损坏不得替换备份");
+    assert_eq!(
+        backup_snapshot(&config),
+        stable,
+        "changes.log 损坏不得替换备份"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -633,8 +653,8 @@ fn deleted_transaction_directory_never_replaces_backup_or_index() {
     write_snapshot(&tx::backup_dir(&pending_dir), "0.8.0");
     commit_success(&pending_dir);
     fs::remove_dir_all(&pending_dir).expect("删除未登记事务目录");
-    let err = backup::promote_successful_backup(&config, &pending_dir)
-        .expect_err("事务目录删除必须拒绝");
+    let err =
+        backup::promote_successful_backup(&config, &pending_dir).expect_err("事务目录删除必须拒绝");
     assert!(err.contains("事务目录不存在"), "err={err}");
     assert_eq!(backup_snapshot(&config), stable, "已删除事务不得替换备份");
 
@@ -649,15 +669,18 @@ fn deleted_transaction_directory_never_replaces_backup_or_index() {
         .expect("索引应存在");
     assert_eq!(loaded.previous.source_transaction_id, ok_id);
     backup::verify_backup_available(&loaded.previous).expect("备份应仍可启动");
-    assert_eq!(run_backup_entry(&loaded.previous.entrypoint_path()), "old-1.0.0");
+    assert_eq!(
+        run_backup_entry(&loaded.previous.entrypoint_path()),
+        "old-1.0.0"
+    );
 
     // 其它配置根下的事务不能用于本配置的备份轮换。
     let other = TestDir::new("backup-deleted-tx-other");
     let other_dir = create_tx(&other, "upd-cr23-other-root", "1.0.0", "0.2.0");
     write_snapshot(&tx::backup_dir(&other_dir), "0.5.0");
     commit_success(&other_dir);
-    let err = backup::promote_successful_backup(&config, &other_dir)
-        .expect_err("其它配置根事务必须拒绝");
+    let err =
+        backup::promote_successful_backup(&config, &other_dir).expect_err("其它配置根事务必须拒绝");
     assert!(err.contains("不属于当前配置的事务根"), "err={err}");
     assert_eq!(backup_snapshot(&config), stable);
 }
@@ -676,11 +699,19 @@ fn consecutive_successes_keep_only_most_recent_previous_version() {
     write_snapshot(&source1, "1.0.0");
     commit_success(&ok1);
     backup::promote_successful_backup(&config, &ok1).expect("第一次成功轮换");
-    let first = backup::load_backup_index(&config).expect("读取").expect("索引");
+    let first = backup::load_backup_index(&config)
+        .expect("读取")
+        .expect("索引");
     assert_eq!(first.previous.version, "1.0.0");
     assert_eq!(first.previous.source_transaction_id, "upd-cr23-seq1");
-    assert_eq!(first.previous.entrypoint_path(), backup::previous_install_root(&config).join(entrypoint_rel(test_platform())));
-    assert_eq!(run_backup_entry(&first.previous.entrypoint_path()), "old-1.0.0");
+    assert_eq!(
+        first.previous.entrypoint_path(),
+        backup::previous_install_root(&config).join(entrypoint_rel(test_platform()))
+    );
+    assert_eq!(
+        run_backup_entry(&first.previous.entrypoint_path()),
+        "old-1.0.0"
+    );
     assert_eq!(previous_entries(&config), vec!["install-root".to_string()]);
 
     let ok2 = create_tx(&temp, "upd-cr23-seq2", "1.1.0", "1.2.0");
@@ -688,10 +719,15 @@ fn consecutive_successes_keep_only_most_recent_previous_version() {
     write_snapshot(&source2, "1.1.0");
     commit_success(&ok2);
     backup::promote_successful_backup(&config, &ok2).expect("第二次成功轮换");
-    let second = backup::load_backup_index(&config).expect("读取").expect("索引");
+    let second = backup::load_backup_index(&config)
+        .expect("读取")
+        .expect("索引");
     assert_eq!(second.previous.version, "1.1.0");
     assert_eq!(second.previous.source_transaction_id, "upd-cr23-seq2");
-    assert_eq!(run_backup_entry(&second.previous.entrypoint_path()), "old-1.1.0");
+    assert_eq!(
+        run_backup_entry(&second.previous.entrypoint_path()),
+        "old-1.1.0"
+    );
     assert_eq!(
         tree_snapshot(&backup::previous_install_root(&config)),
         tree_snapshot(&source2)
@@ -708,7 +744,9 @@ fn consecutive_successes_keep_only_most_recent_previous_version() {
     write_snapshot(&source3, "1.2.0");
     commit_success(&ok3);
     backup::promote_successful_backup(&config, &ok3).expect("第三次成功轮换");
-    let third = backup::load_backup_index(&config).expect("读取").expect("索引");
+    let third = backup::load_backup_index(&config)
+        .expect("读取")
+        .expect("索引");
     assert_eq!(third.previous.version, "1.2.0");
     assert_eq!(third.previous.source_transaction_id, "upd-cr23-seq3");
     assert_eq!(
@@ -717,7 +755,10 @@ fn consecutive_successes_keep_only_most_recent_previous_version() {
             .to_string_lossy()
             .into_owned()
     );
-    assert_eq!(run_backup_entry(&third.previous.entrypoint_path()), "old-1.2.0");
+    assert_eq!(
+        run_backup_entry(&third.previous.entrypoint_path()),
+        "old-1.2.0"
+    );
     assert_eq!(
         tree_snapshot(&backup::previous_install_root(&config)),
         tree_snapshot(&source3)
@@ -748,16 +789,27 @@ fn interleaved_success_and_failure_keep_complete_previous_version() {
     let fail1 = create_tx(&temp, "upd-cr23-inter-fail1", "1.1.0", "1.2.0");
     write_snapshot(&tx::backup_dir(&fail1), "1.1.0");
     finish_rolled_back_health_failed(&fail1);
-    let err = backup::promote_successful_backup(&config, &fail1)
-        .expect_err("健康失败回滚必须拒绝");
+    let err = backup::promote_successful_backup(&config, &fail1).expect_err("健康失败回滚必须拒绝");
     assert!(err.contains("拒绝轮换备份"), "err={err}");
-    assert_eq!(backup_snapshot(&config), after_ok1, "失败交错不得替换成功备份");
-    let idx = backup::load_backup_index(&config).expect("读取").expect("索引");
+    assert_eq!(
+        backup_snapshot(&config),
+        after_ok1,
+        "失败交错不得替换成功备份"
+    );
+    let idx = backup::load_backup_index(&config)
+        .expect("读取")
+        .expect("索引");
     assert_eq!(idx.previous.source_transaction_id, "upd-cr23-inter-ok1");
     assert_eq!(idx.previous.version, "1.0.0");
     backup::verify_backup_available(&idx.previous).expect("旧版备份完整可启动");
-    assert_eq!(run_backup_entry(&idx.previous.entrypoint_path()), "old-1.0.0");
-    assert_eq!(tree_snapshot(&backup::previous_install_root(&config)), tree_snapshot(&source1));
+    assert_eq!(
+        run_backup_entry(&idx.previous.entrypoint_path()),
+        "old-1.0.0"
+    );
+    assert_eq!(
+        tree_snapshot(&backup::previous_install_root(&config)),
+        tree_snapshot(&source1)
+    );
 
     let ok2 = create_tx(&temp, "upd-cr23-inter-ok2", "1.1.0", "1.2.0");
     let source2 = tx::backup_dir(&ok2);
@@ -765,23 +817,42 @@ fn interleaved_success_and_failure_keep_complete_previous_version() {
     commit_success(&ok2);
     backup::promote_successful_backup(&config, &ok2).expect("ok2 轮换");
     let after_ok2 = backup_snapshot(&config);
-    let idx2 = backup::load_backup_index(&config).expect("读取").expect("索引");
+    let idx2 = backup::load_backup_index(&config)
+        .expect("读取")
+        .expect("索引");
     assert_eq!(idx2.previous.source_transaction_id, "upd-cr23-inter-ok2");
     assert_eq!(idx2.previous.version, "1.1.0");
-    assert_eq!(run_backup_entry(&idx2.previous.entrypoint_path()), "old-1.1.0");
-    assert_eq!(tree_snapshot(&backup::previous_install_root(&config)), tree_snapshot(&source2));
+    assert_eq!(
+        run_backup_entry(&idx2.previous.entrypoint_path()),
+        "old-1.1.0"
+    );
+    assert_eq!(
+        tree_snapshot(&backup::previous_install_root(&config)),
+        tree_snapshot(&source2)
+    );
     assert_eq!(previous_entries(&config), vec!["install-root".to_string()]);
 
     let fail2 = create_tx(&temp, "upd-cr23-inter-fail2", "1.2.0", "1.3.0");
     write_snapshot(&tx::backup_dir(&fail2), "1.2.0");
     finish_aborted(&fail2);
-    let err = backup::promote_successful_backup(&config, &fail2)
-        .expect_err("中止事务必须拒绝");
+    let err = backup::promote_successful_backup(&config, &fail2).expect_err("中止事务必须拒绝");
     assert!(err.contains("拒绝轮换备份"), "err={err}");
-    assert_eq!(backup_snapshot(&config), after_ok2, "后续失败不得替换成功备份");
-    let idx_after = backup::load_backup_index(&config).expect("读取").expect("索引");
-    assert_eq!(idx_after.previous.source_transaction_id, "upd-cr23-inter-ok2");
-    assert_eq!(run_backup_entry(&idx_after.previous.entrypoint_path()), "old-1.1.0");
+    assert_eq!(
+        backup_snapshot(&config),
+        after_ok2,
+        "后续失败不得替换成功备份"
+    );
+    let idx_after = backup::load_backup_index(&config)
+        .expect("读取")
+        .expect("索引");
+    assert_eq!(
+        idx_after.previous.source_transaction_id,
+        "upd-cr23-inter-ok2"
+    );
+    assert_eq!(
+        run_backup_entry(&idx_after.previous.entrypoint_path()),
+        "old-1.1.0"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -833,7 +904,14 @@ fn backup_is_complete_and_launchable_after_source_transaction_cleanup() {
     let cleanup = backup::cleanup_stale_transactions(&config, &[]).expect("清理事务");
     assert_eq!(cleanup.removed_transaction_ids, vec![id.to_string()]);
     assert!(!dir.exists());
-    assert!(!backup::load_backup_index(&config).expect("读取").expect("索引").previous.source_transaction_id.is_empty());
+    assert!(
+        !backup::load_backup_index(&config)
+            .expect("读取")
+            .expect("索引")
+            .previous
+            .source_transaction_id
+            .is_empty()
+    );
     backup::verify_backup_available(&record).expect("清理事务后备份仍可启动");
     assert_eq!(run_backup_entry(&entry), "old-1.0.0");
 
@@ -888,7 +966,10 @@ fn index_rejects_unknown_fields_bad_schema_and_corruption_conservatively() {
             .as_object_mut()
             .expect("索引对象")
             .insert("extra".to_string(), Value::Bool(true));
-        variants.push(("未知顶层字段", serde_json::to_vec_pretty(&value).expect("序列化")));
+        variants.push((
+            "未知顶层字段",
+            serde_json::to_vec_pretty(&value).expect("序列化"),
+        ));
     }
     {
         let mut value = original_value.clone();
@@ -896,27 +977,42 @@ fn index_rejects_unknown_fields_bad_schema_and_corruption_conservatively() {
             .as_object_mut()
             .expect("previous 对象")
             .insert("extra".to_string(), Value::Bool(true));
-        variants.push(("未知 previous 字段", serde_json::to_vec_pretty(&value).expect("序列化")));
+        variants.push((
+            "未知 previous 字段",
+            serde_json::to_vec_pretty(&value).expect("序列化"),
+        ));
     }
     {
         let mut value = original_value.clone();
         value["schemaVersion"] = json!(2);
-        variants.push(("schemaVersion=2", serde_json::to_vec_pretty(&value).expect("序列化")));
+        variants.push((
+            "schemaVersion=2",
+            serde_json::to_vec_pretty(&value).expect("序列化"),
+        ));
     }
     {
         let mut value = original_value.clone();
         value["previous"]["entrypoint"] = json!("bin/not-canonical");
-        variants.push(("entrypoint 不匹配", serde_json::to_vec_pretty(&value).expect("序列化")));
+        variants.push((
+            "entrypoint 不匹配",
+            serde_json::to_vec_pretty(&value).expect("序列化"),
+        ));
     }
     {
         let mut value = original_value.clone();
         value["previous"]["platform"] = json!("linux-x64");
-        variants.push(("不支持的 platform", serde_json::to_vec_pretty(&value).expect("序列化")));
+        variants.push((
+            "不支持的 platform",
+            serde_json::to_vec_pretty(&value).expect("序列化"),
+        ));
     }
     {
         let mut value = original_value.clone();
         value["previous"]["installRoot"] = json!("relative/install-root");
-        variants.push(("相对 installRoot", serde_json::to_vec_pretty(&value).expect("序列化")));
+        variants.push((
+            "相对 installRoot",
+            serde_json::to_vec_pretty(&value).expect("序列化"),
+        ));
     }
     variants.push(("截断 JSON", b"{\"schemaVersion\":1,\"previous\":{".to_vec()));
     variants.push(("空白文件", b"  \n".to_vec()));
@@ -985,8 +1081,8 @@ fn promote_snapshot_layout_accepts_unique_nested_and_rejects_invalid() {
     // 备份区为空（无入口）→ 拒绝。
     let missing_dir = create_tx(&temp, "upd-cr23-layout-missing", "1.1.0", "1.2.0");
     commit_success(&missing_dir);
-    let err = backup::promote_successful_backup(&config, &missing_dir)
-        .expect_err("缺少旧版快照必须拒绝");
+    let err =
+        backup::promote_successful_backup(&config, &missing_dir).expect_err("缺少旧版快照必须拒绝");
     assert!(err.contains("未找到可启动入口"), "err={err}");
     assert!(err.contains("拒绝轮换备份"), "err={err}");
     assert_eq!(backup_snapshot(&config), stable);
@@ -1013,8 +1109,8 @@ fn promote_snapshot_layout_accepts_unique_nested_and_rejects_invalid() {
     )
     .expect("去掉快照执行位");
     commit_success(&noexec_dir);
-    let err = backup::promote_successful_backup(&config, &noexec_dir)
-        .expect_err("无执行位快照必须拒绝");
+    let err =
+        backup::promote_successful_backup(&config, &noexec_dir).expect_err("无执行位快照必须拒绝");
     assert!(err.contains("拒绝轮换备份"), "err={err}");
     assert_eq!(backup_snapshot(&config), stable);
 
@@ -1023,8 +1119,8 @@ fn promote_snapshot_layout_accepts_unique_nested_and_rejects_invalid() {
     let nested_backup = tx::backup_dir(&nested_dir).join("old-install");
     write_snapshot(&nested_backup, "1.1.0");
     commit_success(&nested_dir);
-    let outcome = backup::promote_successful_backup(&config, &nested_dir)
-        .expect("唯一嵌套快照应成功轮换");
+    let outcome =
+        backup::promote_successful_backup(&config, &nested_dir).expect("唯一嵌套快照应成功轮换");
     match outcome {
         PromoteOutcome::Promoted { record, warning } => {
             assert!(warning.is_none());
@@ -1040,7 +1136,10 @@ fn promote_snapshot_layout_accepts_unique_nested_and_rejects_invalid() {
         tree_snapshot(&backup::previous_install_root(&config)),
         tree_snapshot(&nested_backup)
     );
-    assert_eq!(run_backup_entry(&loaded.previous.entrypoint_path()), "old-1.1.0");
+    assert_eq!(
+        run_backup_entry(&loaded.previous.entrypoint_path()),
+        "old-1.1.0"
+    );
     assert_eq!(previous_entries(&config), vec!["install-root".to_string()]);
 }
 
@@ -1073,7 +1172,11 @@ fn injected_index_write_failure_on_first_promote_rolls_back_and_allows_retry() {
     assert_eq!(attempted.previous.version, "1.0.0");
     drop(calls);
 
-    assert_eq!(backup_snapshot(&config), before, "首次写失败应回到无备份状态");
+    assert_eq!(
+        backup_snapshot(&config),
+        before,
+        "首次写失败应回到无备份状态"
+    );
     assert!(!backup::backup_index_path(&config).exists());
     assert!(!backup::previous_install_root(&config).exists());
     assert!(previous_entries(&config).is_empty());
@@ -1095,7 +1198,10 @@ fn injected_index_write_failure_on_first_promote_rolls_back_and_allows_retry() {
         tree_snapshot(&backup::previous_install_root(&config)),
         tree_snapshot(&source)
     );
-    assert_eq!(run_backup_entry(&loaded.previous.entrypoint_path()), "old-1.0.0");
+    assert_eq!(
+        run_backup_entry(&loaded.previous.entrypoint_path()),
+        "old-1.0.0"
+    );
 }
 
 #[test]
@@ -1123,7 +1229,10 @@ fn injected_index_write_failure_on_existing_backup_preserves_index_and_allows_re
     assert_eq!(calls.len(), 1);
     let (destination, attempted) = &calls[0];
     assert_eq!(destination, &backup::backup_index_path(&config));
-    assert_eq!(attempted.previous.source_transaction_id, "upd-cr23-existing-ok2");
+    assert_eq!(
+        attempted.previous.source_transaction_id,
+        "upd-cr23-existing-ok2"
+    );
     assert_eq!(attempted.previous.version, "1.1.0");
     drop(calls);
 
@@ -1132,14 +1241,24 @@ fn injected_index_write_failure_on_existing_backup_preserves_index_and_allows_re
         fs::read(backup::backup_index_path(&config)).expect("读取索引"),
         original_index
     );
-    assert_eq!(backup_snapshot(&config), stable, "写失败后必须保留原索引与原备份");
+    assert_eq!(
+        backup_snapshot(&config),
+        stable,
+        "写失败后必须保留原索引与原备份"
+    );
     assert_eq!(previous_entries(&config), vec!["install-root".to_string()]);
     let loaded = backup::load_backup_index(&config)
         .expect("读取")
         .expect("原索引应仍有效");
-    assert_eq!(loaded.previous.source_transaction_id, "upd-cr23-existing-ok1");
+    assert_eq!(
+        loaded.previous.source_transaction_id,
+        "upd-cr23-existing-ok1"
+    );
     backup::verify_backup_available(&loaded.previous).expect("原备份仍可启动");
-    assert_eq!(run_backup_entry(&loaded.previous.entrypoint_path()), "old-1.0.0");
+    assert_eq!(
+        run_backup_entry(&loaded.previous.entrypoint_path()),
+        "old-1.0.0"
+    );
 
     // 重试成功轮换到 ok2。
     let retry = backup::promote_successful_backup(&config, &ok2).expect("重试应成功");
@@ -1154,13 +1273,18 @@ fn injected_index_write_failure_on_existing_backup_preserves_index_and_allows_re
     let loaded2 = backup::load_backup_index(&config)
         .expect("读取")
         .expect("索引应存在");
-    assert_eq!(loaded2.previous.source_transaction_id, "upd-cr23-existing-ok2");
+    assert_eq!(
+        loaded2.previous.source_transaction_id,
+        "upd-cr23-existing-ok2"
+    );
     assert_eq!(
         tree_snapshot(&backup::previous_install_root(&config)),
         tree_snapshot(&source2)
     );
     assert_eq!(
-        run_backup_entry(&backup::previous_install_root(&config).join(entrypoint_rel(test_platform()))),
+        run_backup_entry(
+            &backup::previous_install_root(&config).join(entrypoint_rel(test_platform()))
+        ),
         "old-1.1.0"
     );
     assert_eq!(previous_entries(&config), vec!["install-root".to_string()]);
@@ -1179,7 +1303,10 @@ fn warning_writer_records_warning_and_still_updates_backup() {
     let record = match outcome {
         PromoteOutcome::Promoted { record, warning } => {
             let warning = warning.expect("应返回告警");
-            assert!(warning.contains("注入：父目录同步告警"), "warning={warning}");
+            assert!(
+                warning.contains("注入：父目录同步告警"),
+                "warning={warning}"
+            );
             assert_eq!(record.source_transaction_id, "upd-cr23-warning");
             record
         }
@@ -1190,7 +1317,10 @@ fn warning_writer_records_warning_and_still_updates_backup() {
         .expect("索引应存在");
     assert_eq!(loaded.previous, record);
     backup::verify_backup_available(&loaded.previous).expect("备份可启动");
-    assert_eq!(run_backup_entry(&loaded.previous.entrypoint_path()), "old-1.0.0");
+    assert_eq!(
+        run_backup_entry(&loaded.previous.entrypoint_path()),
+        "old-1.0.0"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1224,7 +1354,11 @@ fn repeat_promote_same_transaction_is_idempotent_without_writes() {
     assert!(second.is_already_promoted());
     assert_eq!(second.record(), &first_record);
     assert!(failing.calls().is_empty(), "幂等 promote 不得写索引");
-    assert_eq!(backup_snapshot(&config), stable, "幂等 promote 不得改动磁盘");
+    assert_eq!(
+        backup_snapshot(&config),
+        stable,
+        "幂等 promote 不得改动磁盘"
+    );
 
     // 按事务编号重复调用同样幂等。
     let third = backup::promote_successful_backup_for_transaction(&config, id)
@@ -1240,7 +1374,10 @@ fn repeat_promote_same_transaction_is_idempotent_without_writes() {
         tree_snapshot(&source)
     );
     backup::verify_backup_available(&first_record).expect("幂等重复后备份仍可启动");
-    assert_eq!(run_backup_entry(&first_record.entrypoint_path()), "old-1.0.0");
+    assert_eq!(
+        run_backup_entry(&first_record.entrypoint_path()),
+        "old-1.0.0"
+    );
 
     // 非法事务编号在访问文件系统前被拒绝，且不改动任何状态。
     for bad_id in ["../evil", "not/exist/../x", "", "has space"] {
@@ -1310,13 +1447,20 @@ fn cleanup_stale_transactions_never_touches_backup_or_index() {
     assert!(corrupt_dir.exists(), "损坏事务不得删除");
 
     // 清理过时事务后，备份与索引字节/内容/目录结构完全不变且仍可启动旧版。
-    assert_eq!(backup_snapshot(&config), stable, "清理事务不得触碰备份与索引");
+    assert_eq!(
+        backup_snapshot(&config),
+        stable,
+        "清理事务不得触碰备份与索引"
+    );
     let loaded = backup::load_backup_index(&config)
         .expect("读取")
         .expect("索引应存在");
     assert_eq!(loaded.previous, first_record);
     backup::verify_backup_available(&loaded.previous).expect("清理后备份仍可用");
-    assert_eq!(run_backup_entry(&loaded.previous.entrypoint_path()), "old-1.0.0");
+    assert_eq!(
+        run_backup_entry(&loaded.previous.entrypoint_path()),
+        "old-1.0.0"
+    );
     assert_eq!(
         tree_snapshot(&backup::previous_install_root(&config)),
         source_tree

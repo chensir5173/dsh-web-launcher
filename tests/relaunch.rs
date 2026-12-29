@@ -8,7 +8,7 @@
 #[path = "support/mod.rs"]
 mod support;
 
-use dsh_web_launcher::config::{save_config_atomic, Config};
+use dsh_web_launcher::config::{Config, save_config_atomic};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -103,36 +103,33 @@ fn read_stub_request(stream: &mut TcpStream) -> std::io::Result<RecordedRequest>
     let mut header_end: Option<usize> = None;
     let mut content_length = 0usize;
     loop {
-        if let Some(end) = header_end {
-            if buf.len() >= end + content_length {
-                break;
-            }
+        if let Some(end) = header_end
+            && buf.len() >= end + content_length
+        {
+            break;
         }
         let n = stream.read(&mut tmp)?;
         if n == 0 {
             break;
         }
         buf.extend_from_slice(&tmp[..n]);
-        if header_end.is_none() {
-            if let Some(index) = find_bytes(&buf, b"\r\n\r\n") {
-                let end = index + 4;
-                let head = String::from_utf8_lossy(&buf[..index]);
-                for line in head.split("\r\n").skip(1) {
-                    if let Some((name, value)) = line.split_once(':') {
-                        if name.trim().eq_ignore_ascii_case("content-length") {
-                            content_length = value.trim().parse::<usize>().unwrap_or(0);
-                        }
-                    }
+        if header_end.is_none()
+            && let Some(index) = find_bytes(&buf, b"\r\n\r\n")
+        {
+            let end = index + 4;
+            let head = String::from_utf8_lossy(&buf[..index]);
+            for line in head.split("\r\n").skip(1) {
+                if let Some((name, value)) = line.split_once(':')
+                    && name.trim().eq_ignore_ascii_case("content-length")
+                {
+                    content_length = value.trim().parse::<usize>().unwrap_or(0);
                 }
-                header_end = Some(end);
             }
+            header_end = Some(end);
         }
     }
     let end = header_end.ok_or_else(|| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "stub 未读完 HTTP 请求头",
-        )
+        std::io::Error::new(std::io::ErrorKind::InvalidData, "stub 未读完 HTTP 请求头")
     })?;
     if buf.len() < end + content_length {
         return Err(std::io::Error::new(
@@ -187,7 +184,12 @@ fn serve_stub_connection(
             false,
         )
     } else {
-        (404, "Not Found", r#"{"error":"stub: unexpected request"}"#, false)
+        (
+            404,
+            "Not Found",
+            r#"{"error":"stub: unexpected request"}"#,
+            false,
+        )
     };
     requests.lock().expect("stub 请求锁").push(req);
     if abort {
@@ -202,11 +204,12 @@ fn serve_stub_connection(
 }
 
 fn test_config() -> Config {
-    let mut cfg = Config::default();
-    cfg.auto_start = false;
-    cfg.open_window_on_launch = false;
-    cfg.log_buffer_size = 200;
-    cfg
+    Config {
+        auto_start: false,
+        open_window_on_launch: false,
+        log_buffer_size: 200,
+        ..Default::default()
+    }
 }
 
 fn write_test_config(dir: &TestDir) -> PathBuf {
@@ -240,10 +243,11 @@ fn wait_for_exit(child: &mut ChildGuard, context: &str, timeout: Duration) -> Ex
 
 fn expect_stdout(child: &ChildGuard, needle: &str) {
     assert!(
-        wait_for(Duration::from_secs(2), || child.stdout()
+        wait_for(Duration::from_secs(2), || child
+            .stdout()
             .contains(needle)
             .then_some(()))
-            .is_some(),
+        .is_some(),
         "stdout 缺少 {needle:?}：\n{}",
         child.stdout().text()
     );
@@ -251,10 +255,11 @@ fn expect_stdout(child: &ChildGuard, needle: &str) {
 
 fn expect_stderr(child: &ChildGuard, needle: &str) {
     assert!(
-        wait_for(Duration::from_secs(2), || child.stderr()
+        wait_for(Duration::from_secs(2), || child
+            .stderr()
             .contains(needle)
             .then_some(()))
-            .is_some(),
+        .is_some(),
         "stderr 缺少 {needle:?}：\n{}",
         child.stderr().text()
     );
@@ -274,10 +279,7 @@ fn assert_wake_request_shape(requests: &[RecordedRequest]) {
             .all(|r| r.method == "GET" || r.path == "/api/window/show"),
         "意外请求：{requests:?}"
     );
-    for request in requests
-        .iter()
-        .filter(|r| r.path == "/api/window/show")
-    {
+    for request in requests.iter().filter(|r| r.path == "/api/window/show") {
         assert_eq!(request.method, "POST");
         assert!(
             request.body.is_empty(),
@@ -368,7 +370,10 @@ fn relaunch_409_reports_unavailable_window_and_does_not_start_service() {
     expect_stderr(&child, "window_unavailable");
     expect_stderr(&child, "不会另起服务");
     assert!(
-        !child.stdout().text().contains("已请求已有启动器显示并前置主窗口"),
+        !child
+            .stdout()
+            .text()
+            .contains("已请求已有启动器显示并前置主窗口"),
         "409 不能误报唤醒成功：\n{}",
         child.stdout().text()
     );
@@ -463,7 +468,11 @@ fn cli_subcommands_never_call_window_show() {
         "relaunch-cli-status",
     );
     let status = wait_for_exit(&mut status_child, "status 子命令", Duration::from_secs(10));
-    assert_eq!(status.code(), Some(1), "stub 的 503 应让 status 正常报错退出");
+    assert_eq!(
+        status.code(),
+        Some(1),
+        "stub 的 503 应让 status 正常报错退出"
+    );
     let after_status = stub.requests();
     assert_eq!(
         request_pairs(&after_status),

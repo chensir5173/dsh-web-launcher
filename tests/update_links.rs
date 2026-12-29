@@ -6,11 +6,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dsh_web_launcher::api;
-use dsh_web_launcher::config::{save_config_atomic, Config};
+use dsh_web_launcher::config::{Config, save_config_atomic};
 use dsh_web_launcher::hosttoken::HOST_TOKEN_HEADER;
-use dsh_web_launcher::open::{open_external_link, validate_external_url, ExternalLinkOpener};
+use dsh_web_launcher::open::{ExternalLinkOpener, open_external_link, validate_external_url};
 use dsh_web_launcher::process::Inner;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use support::TestDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -60,9 +60,11 @@ impl Drop for Server {
 async fn start_server(label: &str) -> Server {
     let dir = TestDir::new(label);
     let config_path = dir.join("config.json");
-    let mut cfg = Config::default();
-    cfg.auto_start = false;
-    cfg.open_window_on_launch = false;
+    let cfg = Config {
+        auto_start: false,
+        open_window_on_launch: false,
+        ..Default::default()
+    };
     save_config_atomic(&config_path, &cfg).unwrap();
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -76,7 +78,13 @@ async fn start_server(label: &str) -> Server {
     let task = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
-    Server { _dir: dir, port, token, fake, task }
+    Server {
+        _dir: dir,
+        port,
+        token,
+        fake,
+        task,
+    }
 }
 
 async fn http_raw(
@@ -88,7 +96,8 @@ async fn http_raw(
 ) -> (u16, String) {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     let payload = body.unwrap_or("");
-    let mut request = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n");
+    let mut request =
+        format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n");
     for (name, value) in headers {
         request.push_str(&format!("{name}: {value}\r\n"));
     }
@@ -128,18 +137,25 @@ async fn post(server: &Server, token: &str, body: &str) -> (u16, Value) {
         "/api/open-external",
         &[(HOST_TOKEN_HEADER, token)],
         Some(body),
-    ).await;
+    )
+    .await;
     (status, parse_json(&raw))
 }
 
 #[test]
 fn validator_accepts_public_http_urls_and_returns_the_normalized_target() {
-    assert_eq!(validate_external_url("https://github.com/").unwrap(), "https://github.com/");
+    assert_eq!(
+        validate_external_url("https://github.com/").unwrap(),
+        "https://github.com/"
+    );
     let typed = "https://github.com/chensir5173/dsh-web-launcher/releases?tab=readme#notes";
     assert_eq!(validate_external_url(typed).unwrap(), typed);
     assert!(validate_external_url("http://example.com/package.zip").is_ok());
     assert!(validate_external_url("https://8.8.8.8/").is_ok());
-    assert!(validate_external_url("https://2001:4860:4860::8888/").is_err(), "缺少 IPv6 方括号必须拒绝");
+    assert!(
+        validate_external_url("https://2001:4860:4860::8888/").is_err(),
+        "缺少 IPv6 方括号必须拒绝"
+    );
     assert!(validate_external_url("https://[2001:4860:4860::8888]/").is_ok());
 }
 
@@ -191,7 +207,10 @@ fn open_external_link_validates_before_calling_the_opener_and_passes_normalized_
     assert!(fake.calls().is_empty(), "未通过校验的 URL 绝不能交给打开器");
     let raw = "http://example.com";
     let expected = validate_external_url(raw).unwrap();
-    assert!(expected.ends_with('/'), "规范化应包含路径分隔符：{expected}");
+    assert!(
+        expected.ends_with('/'),
+        "规范化应包含路径分隔符：{expected}"
+    );
     open_external_link(&fake, raw).unwrap();
     assert_eq!(fake.calls(), vec![expected]);
 }
@@ -205,10 +224,16 @@ async fn endpoint_requires_exactly_one_valid_host_token_and_never_opens_on_rejec
     let (status, _) = post(&server, "not-the-host-token", &body).await;
     assert_eq!(status, 401);
     let (status, _) = http_raw(
-        server.port, "POST", "/api/open-external",
-        &[(HOST_TOKEN_HEADER, &server.token), (HOST_TOKEN_HEADER, &server.token)],
+        server.port,
+        "POST",
+        "/api/open-external",
+        &[
+            (HOST_TOKEN_HEADER, &server.token),
+            (HOST_TOKEN_HEADER, &server.token),
+        ],
         Some(&body),
-    ).await;
+    )
+    .await;
     assert_eq!(status, 401, "重复鉴权头也不能通过");
     assert!(server.fake.calls().is_empty());
 }
@@ -245,7 +270,13 @@ async fn endpoint_rejects_malformed_requests_and_unsafe_urls_with_422_zero_side_
         let (status, _) = post(&server, &server.token, invalid_json).await;
         assert_eq!(status, 422, "请求必须为 422：{invalid_json}");
     }
-    for raw in ["javascript:alert(1)", "https://localhost/", "https://10.1.2.3/", "https://u:p@example.com/", "/relative"] {
+    for raw in [
+        "javascript:alert(1)",
+        "https://localhost/",
+        "https://10.1.2.3/",
+        "https://u:p@example.com/",
+        "/relative",
+    ] {
         let body = json!({"url": raw}).to_string();
         let (status, _) = post(&server, &server.token, &body).await;
         assert_eq!(status, 422, "URL 必须被服务端拒绝：{raw}");
