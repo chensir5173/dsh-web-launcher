@@ -30,6 +30,8 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
+#[cfg(unix)]
+use std::time::Instant;
 
 /// 无可用主页面时的诊断消息（记录在守卫的 `blocked_reason` 中）。
 pub const BLOCKED_NO_UI_MESSAGE: &str =
@@ -1785,9 +1787,11 @@ impl OperationChild {
     /// 命令超时/取消时终止该命令自己的整棵进程树并回收根进程。
     /// 失败时保留 scope 登记，后续操作收尾还能继续尝试终止。
     pub async fn terminate_tree(&mut self) -> Result<(), String> {
-        let Some(_tracking_id) = self.tracking_id else {
+        let Some(tracking_id) = self.tracking_id else {
             return Ok(());
         };
+        #[cfg(not(unix))]
+        let _ = tracking_id;
         #[cfg(unix)]
         {
             self.scope.signal_tracking(tracking_id, 15);

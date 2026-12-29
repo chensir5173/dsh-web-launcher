@@ -1,5 +1,6 @@
 //! 打开 DSH Web URL：Edge/Chrome --app 独立窗口，失败回退系统默认浏览器。
 
+#[cfg(windows)]
 use crate::args::CREATE_NO_WINDOW;
 use crate::config::window_profile_dir;
 use serde::{Deserialize, Serialize};

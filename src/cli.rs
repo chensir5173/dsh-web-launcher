@@ -15,6 +15,8 @@ use crate::upgrade::VersionsResponse;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+#[cfg(unix)]
+use std::time::Instant;
 
 pub const DEFAULT_API_PORT: u16 = 17800;
 

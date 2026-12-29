@@ -32,6 +32,8 @@ use crate::update::delivery::{self, InstallExpectation};
 use crate::update::layout;
 use crate::update::transaction as tx;
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(unix)]
+use std::fs::File;
 use std::fs::{self};
 use std::io;
 use std::path::{Component, Path, PathBuf};

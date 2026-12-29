@@ -133,6 +133,13 @@ jobs:
         run: |
           set -euo pipefail
           cargo fetch --locked
+      - name: Build web assets for Windows native gates
+        if: matrix.platform == 'windows-x64' && runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm --prefix web ci
+          npm --prefix web run build
       - name: Run Windows native update gates
         if: matrix.platform == 'windows-x64' && runner.os == 'Windows'
         shell: bash
