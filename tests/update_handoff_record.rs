@@ -37,14 +37,9 @@ const TARGET_B: &str = "0.5.0";
 /// fake-dsh 的用例须全程持有该锁。
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
+#[derive(Default)]
 struct EnvRestore {
     saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
-}
-
-impl Default for EnvRestore {
-    fn default() -> Self {
-        Self { saved: Vec::new() }
-    }
 }
 
 impl EnvRestore {
@@ -395,6 +390,7 @@ fn legacy_v1_and_forged_records_never_pass_update_validation() {
 }
 
 #[tokio::test]
+#[allow(clippy::await_holding_lock)]
 async fn prepare_and_verify_keep_dsh_running_and_commit_is_bound_to_transaction() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut env = EnvRestore::default();
@@ -542,6 +538,7 @@ async fn prepare_and_verify_keep_dsh_running_and_commit_is_bound_to_transaction(
 }
 
 #[tokio::test]
+#[allow(clippy::await_holding_lock)]
 async fn prepare_rejects_missing_url_unwritable_log_unisolated_and_write_failures_have_no_effect() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut env = EnvRestore::default();
@@ -711,6 +708,7 @@ async fn prepare_rejects_missing_url_unwritable_log_unisolated_and_write_failure
 }
 
 #[tokio::test]
+#[allow(clippy::await_holding_lock)]
 async fn rebinding_reuses_process_and_log_and_ordinary_restart_stop_clean_update_record() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut env = EnvRestore::default();
