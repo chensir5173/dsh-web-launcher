@@ -12,7 +12,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use crate::config::CloseWindowAction;
 use crate::hosttoken::HostToken;
 use crate::lifecycle::{LifecyclePhase, MainCloseAction, MainCloseOutcome};
-use crate::process::{AppEvent, Inner, WindowState, WindowVisibility};
+#[cfg(any(windows, target_os = "macos"))]
+use crate::process::AppEvent;
+use crate::process::{Inner, WindowState, WindowVisibility};
 
 /// 窗口角色：只有启动器主窗口允许注入宿主凭据。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,6 +24,7 @@ pub enum WindowRole {
 }
 
 /// 返回本窗口文档开始时需要注入的脚本；DSH Web UI 永远没有初始化脚本。
+#[cfg(any(windows, target_os = "macos", test))]
 pub(crate) fn window_initialization_script(
     role: WindowRole,
     host_token: Option<&HostToken>,
@@ -50,6 +53,7 @@ pub enum HostWindowAction {
 /// - 关闭弹框与退出守卫必须有可见主窗口承载，即使可见性字段一时仍为 HiddenToTray，
 ///   也必须先恢复显示，不能借普通关闭策略隐藏。
 /// - 其余情况严格跟随有效可见性状态。
+#[cfg(any(windows, target_os = "macos", test))]
 pub(crate) fn host_window_action(state: &WindowState) -> HostWindowAction {
     if state.visibility == WindowVisibility::Unavailable {
         return HostWindowAction::Unavailable;
@@ -66,6 +70,7 @@ pub(crate) fn host_window_action(state: &WindowState) -> HostWindowAction {
 
 /// 主窗口普通关闭只有在策略结果**严格**为最小化、协调器仍在 Normal，且宿主当前
 /// 确实处于可见语义时才允许隐藏到托盘；守卫/弹框/收尾或无效状态不得隐藏。
+#[cfg(any(windows, target_os = "macos", test))]
 pub(crate) fn should_hide_after_main_close(
     outcome: &MainCloseOutcome,
     phase: LifecyclePhase,
@@ -77,6 +82,7 @@ pub(crate) fn should_hide_after_main_close(
 }
 
 /// 将配置的有效关闭策略映射为协调器的主窗口关闭动作。
+#[cfg(any(windows, target_os = "macos", test))]
 pub(crate) fn main_close_action(action: CloseWindowAction) -> MainCloseAction {
     match action {
         CloseWindowAction::Ask => MainCloseAction::Ask,
@@ -191,6 +197,7 @@ pub fn install_log_hook(hook: LogHook) {
 }
 
 /// 窗口线程统一错误出口：stderr 始终打印，若已安装日志钩子则同时写入启动器日志。
+#[cfg(any(windows, target_os = "macos", test))]
 pub(crate) fn emit_log(stream: &str, msg: impl Into<String>) {
     let msg = msg.into();
     eprintln!("[webview] {}", msg);
@@ -2324,6 +2331,7 @@ mod tests {
         );
     }
 
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn hosted_policy_uses_coordinator_without_side_effecting_persistence() {
         let path = std::env::temp_dir().join("dsh-host-visibility-policy-never-written.json");
@@ -2383,6 +2391,7 @@ mod tests {
         assert!(!path.exists(), "请求关闭策略本身不得写配置文件");
     }
 
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn visibility_watcher_tracks_changes_and_shows_for_prompt_on_hidden_state() {
         let path = std::env::temp_dir().join("dsh-host-visibility-watcher-never-written.json");
@@ -2415,6 +2424,7 @@ mod tests {
         assert!(!path.exists());
     }
 
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn visibility_watcher_reshows_close_prompt_while_window_still_visible() {
         let path = std::env::temp_dir().join(format!(
@@ -2458,6 +2468,7 @@ mod tests {
         assert!(!path.exists());
     }
 
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn visibility_watcher_reshows_operation_guard_while_window_still_visible() {
         use crate::lifecycle::{ExitAdmission, ExitSource};

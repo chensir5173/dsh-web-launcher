@@ -1387,22 +1387,13 @@ async fn cmd_serve(
         ));
     // 无主窗托管的模式必须显式公布 Unavailable：/api/window/show 返回 409，
     // 托盘/关闭策略不会把不存在的窗口误当作可见主窗。
-    let main_window_unavailable = if no_window {
-        true
-    } else {
-        #[cfg(target_os = "macos")]
-        {
-            !cfg.open_window_on_launch
-        }
-        #[cfg(windows)]
-        {
-            !cfg.open_window_on_launch || crate::webview::is_low_integrity()
-        }
-        #[cfg(not(any(windows, target_os = "macos")))]
-        {
-            true
-        }
-    };
+    #[cfg(target_os = "macos")]
+    let main_window_unavailable = no_window || !cfg.open_window_on_launch;
+    #[cfg(windows)]
+    let main_window_unavailable =
+        no_window || !cfg.open_window_on_launch || crate::webview::is_low_integrity();
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let main_window_unavailable = true;
     if main_window_unavailable {
         inner.set_window_visibility(crate::process::WindowVisibility::Unavailable);
     }

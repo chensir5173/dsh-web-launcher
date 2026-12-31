@@ -1418,13 +1418,12 @@ mod scope_signals {
 
     fn target(pid: u32, process_group: Option<u32>) -> Option<i32> {
         let own_group = unsafe { getpgrp() };
-        if let Some(group) = process_group {
-            if let Ok(group) = i32::try_from(group) {
-                // 绝不向启动器自己的进程组发信号。
-                if group > 0 && group != own_group {
-                    return Some(-group);
-                }
-            }
+        if let Some(group) = process_group
+            && let Ok(group) = i32::try_from(group)
+            && group > 0
+            && group != own_group
+        {
+            return Some(-group);
         }
         i32::try_from(pid).ok().filter(|pid| *pid > 0)
     }
