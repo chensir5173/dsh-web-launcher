@@ -449,6 +449,7 @@ fn wait_for_lock_released(tx_dir: &Path) -> bool {
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn setup_install(
     temp: &TestDir,
     tx_id: &str,
@@ -550,11 +551,11 @@ struct CaseRun {
 
 impl Drop for CaseRun {
     fn drop(&mut self) {
-        if let Some(pid) = self.started_pid {
-            if pid_alive(pid) {
-                let _ = send_signal(pid, SIGKILL);
-                let _ = wait_until(Duration::from_secs(3), || !pid_alive(pid));
-            }
+        if let Some(pid) = self.started_pid
+            && pid_alive(pid)
+        {
+            let _ = send_signal(pid, SIGKILL);
+            let _ = wait_until(Duration::from_secs(3), || !pid_alive(pid));
         }
         if let Some(mut child) = self.zombie.take() {
             let _ = child.wait();
