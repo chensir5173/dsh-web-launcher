@@ -328,12 +328,12 @@ fn stop_and_reap(child: &mut Child) {
             fn kill_process_group(pid: i32, signal: i32) -> i32;
         }
         // SAFETY: pid 来自尚未 wait 的子进程，且它创建时已被放入以自身 pid 为组号的进程组。
-        if let Ok(pid) = i32::try_from(child.id()) {
-            if pid > 1 {
-                unsafe {
-                    let _ = kill_process_group(-pid, 9);
-                };
-            }
+        if let Ok(pid) = i32::try_from(child.id())
+            && pid > 1
+        {
+            unsafe {
+                let _ = kill_process_group(-pid, 9);
+            };
         }
     }
     let _ = child.kill();

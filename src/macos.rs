@@ -89,6 +89,7 @@ fn tray_web_ui_open_mode(window_mode: &str, gui_enabled: bool) -> TrayWebUiOpenM
 
 /// 投递到 macOS 主线程事件循环的指令。
 #[derive(Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum WindowCommand {
     Open {
         url: String,
@@ -241,9 +242,7 @@ unsafe fn ns_string(text: &str) -> *mut c_void {
 }
 
 unsafe fn shared_application() -> *mut c_void {
-    let cls = std::ffi::CStr::from_bytes_with_nul(b"NSApplication\0")
-        .expect("NSApplication 类名合法")
-        .as_ptr();
+    let cls = c"NSApplication".as_ptr();
     // SAFETY: objc_getClass 读取合法类名；sharedApplication 无参数。
     let ns_app = unsafe { objc_get_class(cls) };
     if ns_app.is_null() {
@@ -456,16 +455,16 @@ fn execute_termination_plan(
             let blocked_reason = guard_blocked_reason(&bridge.inner);
             let next_plan =
                 plan_after_exit_admission(phase, pending, admission, blocked_reason.is_some());
-            if next_plan == NativeTerminationPlan::ReplyCancel {
-                if let Some(reason) = blocked_reason {
-                    host_log(
-                        &bridge.inner,
-                        format!(
-                            "退出请求被活动操作守卫拦截，但当前无法呈现主窗口确认退出（{}）；已取消本次退出请求。",
-                            reason.message
-                        ),
-                    );
-                }
+            if next_plan == NativeTerminationPlan::ReplyCancel
+                && let Some(reason) = blocked_reason
+            {
+                host_log(
+                    &bridge.inner,
+                    format!(
+                        "退出请求被活动操作守卫拦截，但当前无法呈现主窗口确认退出（{}）；已取消本次退出请求。",
+                        reason.message
+                    ),
+                );
             }
             execute_termination_plan(bridge, next_plan)
         }
@@ -505,9 +504,7 @@ fn install_application_terminate_hook() -> bool {
         let imp = application_should_terminate_hook as *const () as *mut c_void;
         let method = objc_class_get_instance_method(class, sel);
         if method.is_null() {
-            let encoding = std::ffi::CStr::from_bytes_with_nul(b"Q@:@\0")
-                .expect("applicationShouldTerminate: 的 Objective-C 方法编码")
-                .as_ptr();
+            let encoding = c"Q@:@".as_ptr();
             objc_class_add_method(class, sel, imp, encoding) != 0
         } else {
             objc_method_set_implementation(method, imp);
@@ -586,15 +583,14 @@ fn spawn_exit_finalization_monitor(bridge: Arc<AppTerminationBridge>) {
                         let _ = proxy.send_event(WindowCommand::ExitFinalizationFinished(report));
                     });
                 }
-                LifecyclePhase::Normal => {
+                LifecyclePhase::Normal
                     if bridge.pending_reply()
                         && !bridge.driver_running.load(Ordering::SeqCst)
-                        && !bridge.cancel_requested.swap(true, Ordering::SeqCst)
-                    {
-                        let _ = bridge
-                            .proxy
-                            .send_event(WindowCommand::CancelPendingTermination);
-                    }
+                        && !bridge.cancel_requested.swap(true, Ordering::SeqCst) =>
+                {
+                    let _ = bridge
+                        .proxy
+                        .send_event(WindowCommand::CancelPendingTermination);
                 }
                 _ => {}
             }
@@ -995,10 +991,10 @@ fn run_inner(
         None => None,
     };
 
-    if let Some(inner) = host_inner.as_ref() {
-        if !open_initial {
-            inner.set_window_visibility(WindowVisibility::Unavailable);
-        }
+    if let Some(inner) = host_inner.as_ref()
+        && !open_initial
+    {
+        inner.set_window_visibility(WindowVisibility::Unavailable);
     }
 
     if open_initial {
@@ -1092,10 +1088,10 @@ fn run_inner(
                     if let Some(main) = windows.iter().find(|w| w.role == WindowRole::Main) {
                         // 主窗只创建一个；再次请求打开只恢复/前置已有窗口。
                         main.show_main();
-                        if let Some(inner) = host_inner.as_ref() {
-                            if inner.window_visibility() != WindowVisibility::Visible {
-                                inner.set_window_visibility(WindowVisibility::Visible);
-                            }
+                        if let Some(inner) = host_inner.as_ref()
+                            && inner.window_visibility() != WindowVisibility::Visible
+                        {
+                            inner.set_window_visibility(WindowVisibility::Visible);
                         }
                     } else {
                         let token = if host_inner.is_some() {
@@ -1161,16 +1157,16 @@ fn run_inner(
                 if let Some(inner) = host_inner.as_ref() {
                     // 信号/菜单退出与 Cmd+Q 走同一个协调器；Finalizing 由后台监视线程启动收尾。
                     let admission = admit_signal_exit(inner);
-                    if matches!(admission, ExitAdmission::GuardPending { .. }) {
-                        if let Some(reason) = guard_blocked_reason(inner) {
-                            host_log(
-                                inner,
-                                format!(
-                                    "收到退出信号，但活动操作守卫需要主窗口确认且当前无法显示（{}）；已忽略本次退出请求，守卫保持待确认。",
-                                    reason.message
-                                ),
-                            );
-                        }
+                    if matches!(admission, ExitAdmission::GuardPending { .. })
+                        && let Some(reason) = guard_blocked_reason(inner)
+                    {
+                        host_log(
+                            inner,
+                            format!(
+                                "收到退出信号，但活动操作守卫需要主窗口确认且当前无法显示（{}）；已忽略本次退出请求，守卫保持待确认。",
+                                reason.message
+                            ),
+                        );
                     }
                 } else {
                     *control_flow = ControlFlow::ExitWithCode(0);
@@ -1180,10 +1176,10 @@ fn run_inner(
                 TrayAction::ShowLauncher => {
                     if let Some(main) = windows.iter().find(|w| w.role == WindowRole::Main) {
                         main.show_main();
-                        if let Some(inner) = host_inner.as_ref() {
-                            if inner.window_visibility() != WindowVisibility::Visible {
-                                inner.set_window_visibility(WindowVisibility::Visible);
-                            }
+                        if let Some(inner) = host_inner.as_ref()
+                            && inner.window_visibility() != WindowVisibility::Visible
+                        {
+                            inner.set_window_visibility(WindowVisibility::Visible);
                         }
                     }
                 }
@@ -1198,16 +1194,16 @@ fn run_inner(
                     if let Some(inner) = host_inner.as_ref() {
                         // 与信号/菜单/Cmd+Q 共用协调器；不直接结束进程或停 dsh。
                         let admission = inner.try_admit_exit(crate::lifecycle::ExitSource::Tray);
-                        if matches!(admission, ExitAdmission::GuardPending { .. }) {
-                            if let Some(reason) = guard_blocked_reason(inner) {
-                                host_log(
-                                    inner,
-                                    format!(
-                                        "托盘退出请求被活动操作守卫拦截，但当前无法呈现主窗口确认退出（{}）；守卫保持待确认。",
-                                        reason.message
-                                    ),
-                                );
-                            }
+                        if matches!(admission, ExitAdmission::GuardPending { .. })
+                            && let Some(reason) = guard_blocked_reason(inner)
+                        {
+                            host_log(
+                                inner,
+                                format!(
+                                    "托盘退出请求被活动操作守卫拦截，但当前无法呈现主窗口确认退出（{}）；守卫保持待确认。",
+                                    reason.message
+                                ),
+                            );
                         }
                     } else {
                         *control_flow = ControlFlow::ExitWithCode(0);
@@ -1302,20 +1298,20 @@ fn run_inner(
                 if let Some(position) = windows.iter().position(|w| w.id == window_id) {
                     let role = windows[position].role;
                     windows.remove(position);
-                    if role == WindowRole::Main {
-                        if let Some(inner) = host_inner.as_ref() {
-                            inner.set_window_visibility(WindowVisibility::Unavailable);
-                        }
+                    if role == WindowRole::Main
+                        && let Some(inner) = host_inner.as_ref()
+                    {
+                        inner.set_window_visibility(WindowVisibility::Unavailable);
                     }
                 }
             }
             Event::Reopen { .. } => {
                 if let Some(main) = windows.iter().find(|w| w.role == WindowRole::Main) {
                     main.show_main();
-                    if let Some(inner) = host_inner.as_ref() {
-                        if inner.window_visibility() == WindowVisibility::HiddenToTray {
-                            inner.set_window_visibility(WindowVisibility::Visible);
-                        }
+                    if let Some(inner) = host_inner.as_ref()
+                        && inner.window_visibility() == WindowVisibility::HiddenToTray
+                    {
+                        inner.set_window_visibility(WindowVisibility::Visible);
                     }
                 } else if host_inner.is_none() {
                     // 仅独立查看器保留旧重建行为；宿主模式不因 Reopen 新建无主窗实例。
@@ -1511,7 +1507,7 @@ fn restore_after_failed_exit(
 ) {
     let mut message = format!("退出收尾失败：{}", error);
     for warning in warnings {
-        message.push_str("；");
+        message.push('；');
         message.push_str(warning);
     }
     match host_inner {
@@ -1521,24 +1517,24 @@ fn restore_after_failed_exit(
 
     if let Some(main) = windows.iter().find(|w| w.role == WindowRole::Main) {
         main.show_main();
-        if let Some(inner) = host_inner {
-            if inner.window_visibility() != WindowVisibility::Unavailable {
-                inner.set_window_visibility(WindowVisibility::Visible);
-            }
+        if let Some(inner) = host_inner
+            && inner.window_visibility() != WindowVisibility::Unavailable
+        {
+            inner.set_window_visibility(WindowVisibility::Visible);
         }
     } else if let Some(inner) = host_inner {
         host_log(inner, "退出收尾失败：主窗口不存在，无法恢复界面。");
     }
 
-    if let Some(bridge) = bridge {
-        if bridge.take_pending_reply() {
-            // SAFETY: 主线程、已先恢复可用界面；失败只能回复不允许终止，避免 AppKit 直接杀进程。
-            unsafe { reply_to_application_should_terminate(false) };
-            host_log(
-                &bridge.inner,
-                "已取消本次退出，启动器继续运行；修正失败原因后可重新退出。",
-            );
-        }
+    if let Some(bridge) = bridge
+        && bridge.take_pending_reply()
+    {
+        // SAFETY: 主线程、已先恢复可用界面；失败只能回复不允许终止，避免 AppKit 直接杀进程。
+        unsafe { reply_to_application_should_terminate(false) };
+        host_log(
+            &bridge.inner,
+            "已取消本次退出，启动器继续运行；修正失败原因后可重新退出。",
+        );
     }
 }
 
