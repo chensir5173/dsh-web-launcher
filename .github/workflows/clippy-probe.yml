@@ -1,20 +1,25 @@
 name: clippy-probe
-
 on:
   push:
     branches: [probe-clippy]
-
 permissions:
   contents: read
-
 jobs:
-  clippy:
+  clippy-macos:
+    name: clippy-macos
     runs-on: macos-15
     steps:
-      - name: Checkout
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-      - name: Run full clippy
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Clippy on macOS
         run: |
-          set -euo pipefail
+          rustc --version
+          cargo clippy --all-targets -- -D warnings
+  clippy-linux:
+    name: clippy-linux
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Clippy on Linux
+        run: |
           rustc --version
           cargo clippy --all-targets -- -D warnings
