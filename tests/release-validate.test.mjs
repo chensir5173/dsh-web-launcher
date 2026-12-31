@@ -120,7 +120,14 @@ function withFiles(overrides) {
 }
 
 function runValidate(args, env = {}) {
-  const cleanEnv = { ...process.env, ...env };
+  // tag 触发的 GitHub Actions 作业自带 GITHUB_REF_NAME（以及可能存在的 RELEASE_*），
+  // 若继承进子进程会覆盖夹具仓库的 tag / 目录，使“未显式给 tag”等用例与 CI 环境耦合。
+  const baseEnv = { ...process.env };
+  delete baseEnv.RELEASE_TAG;
+  delete baseEnv.GITHUB_REF_NAME;
+  delete baseEnv.RELEASE_REPO;
+  delete baseEnv.RELEASE_ROOT;
+  const cleanEnv = { ...baseEnv, ...env };
   return spawnSync(process.execPath, [VALIDATE_SCRIPT, ...args], {
     cwd: ROOT,
     env: cleanEnv,
