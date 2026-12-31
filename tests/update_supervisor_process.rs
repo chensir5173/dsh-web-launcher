@@ -463,7 +463,6 @@ fn supervisor_parent_helper() {
     match mode.as_str() {
         "exit" => {
             // 立即正常退出。
-            return;
         }
         "sigkill" => loop {
             thread::sleep(Duration::from_secs(60));
