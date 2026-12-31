@@ -344,7 +344,7 @@ fn make_inner(
     (inner, called)
 }
 
-fn start_update(inner: &Arc<Inner>) -> String {
+fn start_update(inner: &Arc<Inner>, install: &Arc<FakeInstall>) -> String {
     let snapshot = inner
         .start_launcher_update(TEST_VERSION, None)
         .expect("应能登记并启动启动器更新");
@@ -363,6 +363,17 @@ fn start_update(inner: &Arc<Inner>) -> String {
             true,
         )
         .expect("下载进度可更新");
+    // start_launcher_update 会把安装端口的 start 放进后台任务；必须等它真正进入端口，
+    // 否则在慢调度平台上后续对 worker 的断言会在任务被轮询前执行。
+    assert!(
+        wait_until(DEFAULT_WAIT, || {
+            let port = install.snapshot();
+            port.worker_alive && port.artifact_present && !port.cleaned
+        }),
+        "后台安装任务应在等待时间内进入安装端口并启动 worker（请求数 {}，取消调用 {}）",
+        install.snapshot().requests,
+        install.snapshot().cancel_calls.len()
+    );
     transaction_id
 }
 
@@ -461,7 +472,7 @@ async fn all_exit_entries_guard_only_cancellable_update_and_cancel_guard_resumes
     baseline_env(&mut env, &dir);
     let install = FakeInstall::new(0, false);
     let (inner, _cleanup_called) = make_inner(&dir, false, Arc::clone(&install));
-    let transaction_id = start_update(&inner);
+    let transaction_id = start_update(&inner, &install);
 
     for source in [
         ExitSource::Tray,
@@ -612,7 +623,7 @@ async fn confirmed_exit_waits_update_cleanup_then_keep_false_stops_and_records_a
     let install = FakeInstall::new(0, false);
     let (inner, cleanup_called) = make_inner(&dir, false, Arc::clone(&install));
     let (dsh_pid, script_pid, mut dsh_cleanup) = start_fake_dsh(&inner, &dir);
-    let transaction_id = start_update(&inner);
+    let transaction_id = start_update(&inner, &install);
     let guard_id = expect_guard(&inner, "keep-false");
     assert_update_guard_view(&inner, &guard_id, "downloading");
 
@@ -720,7 +731,7 @@ async fn confirmed_exit_with_keep_true_retains_live_dsh_after_update_cleanup() {
     let install = FakeInstall::new(0, false);
     let (inner, cleanup_called) = make_inner(&dir, true, Arc::clone(&install));
     let (dsh_pid, script_pid, dsh_cleanup) = start_fake_dsh(&inner, &dir);
-    let transaction_id = start_update(&inner);
+    let transaction_id = start_update(&inner, &install);
     let guard_id = expect_guard(&inner, "keep-true");
     inner.confirm_guard(&guard_id).expect("确认退出守卫");
     let _rx = inner.start_exit_finalization().expect("启动唯一收尾任务");
@@ -773,7 +784,7 @@ async fn unconfirmed_port_cancel_aborts_exit_and_keeps_update_task_and_dsh_alive
     let install = FakeInstall::new(1, true);
     let (inner, cleanup_called) = make_inner(&dir, false, Arc::clone(&install));
     let (dsh_pid, script_pid, dsh_cleanup) = start_fake_dsh(&inner, &dir);
-    let transaction_id = start_update(&inner);
+    let transaction_id = start_update(&inner, &install);
     let guard_id = expect_guard(&inner, "cancel-failed");
     inner.confirm_guard(&guard_id).expect("确认退出守卫");
     let _rx = inner.start_exit_finalization().expect("启动唯一收尾任务");
@@ -853,7 +864,7 @@ async fn non_cancellable_commit_phase_refuses_cancel_and_guard_view_flips_truthf
     let install = FakeInstall::new(0, false);
     let (inner, cleanup_called) = make_inner(&dir, false, Arc::clone(&install));
     let (dsh_pid, script_pid, dsh_cleanup) = start_fake_dsh(&inner, &dir);
-    let transaction_id = start_update(&inner);
+    let transaction_id = start_update(&inner, &install);
     let guard_id = expect_guard(&inner, "non-cancellable");
     assert_update_guard_view(&inner, &guard_id, "downloading");
 
@@ -932,7 +943,7 @@ async fn cleanup_confirmed_but_unpersistable_abort_blocks_exit_and_update_retry(
     let install = FakeInstall::new(1, false);
     let (inner, cleanup_called) = make_inner(&dir, false, Arc::clone(&install));
     let (dsh_pid, script_pid, dsh_cleanup) = start_fake_dsh(&inner, &dir);
-    let transaction_id = start_update(&inner);
+    let transaction_id = start_update(&inner, &install);
     // 让持久层无法确认提交前中止：已有事务目录但 state.json 损坏。
     let txdir = tx::transaction_dir(&dir.join("config.json"), &transaction_id).expect("txdir");
     fs::create_dir_all(&txdir).expect("create corrupt txdir");
@@ -1038,7 +1049,7 @@ async fn persisted_precommit_abort_is_reported_with_exit_reason_and_phase() {
     baseline_env(&mut env, &dir);
     let install = FakeInstall::new(0, false);
     let (inner, cleanup_called) = make_inner(&dir, false, Arc::clone(&install));
-    let transaction_id = start_update(&inner);
+    let transaction_id = start_update(&inner, &install);
     let config_path = dir.join("config.json");
     let launch_context =
         LaunchContext::for_current_process(&config_path, env!("CARGO_PKG_VERSION"), &[])
