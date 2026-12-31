@@ -9,12 +9,16 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+#[cfg(any(windows, target_os = "macos", test))]
 use crate::config::CloseWindowAction;
 use crate::hosttoken::HostToken;
+#[cfg(any(windows, target_os = "macos", test))]
 use crate::lifecycle::{LifecyclePhase, MainCloseAction, MainCloseOutcome};
 #[cfg(any(windows, target_os = "macos"))]
 use crate::process::AppEvent;
-use crate::process::{Inner, WindowState, WindowVisibility};
+use crate::process::Inner;
+#[cfg(any(windows, target_os = "macos", test))]
+use crate::process::{WindowState, WindowVisibility};
 
 /// 窗口角色：只有启动器主窗口允许注入宿主凭据。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

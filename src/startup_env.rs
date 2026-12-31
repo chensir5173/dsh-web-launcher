@@ -3,7 +3,7 @@
 //! 只读取标准输出中的一块 NUL 分隔环境；完整校验后才合并，失败不修改当前环境。
 //! 这里不记录原始输出或变量值。安全边界与测试见模块末尾及 README。
 
-#![cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 use std::fmt;
 use std::io::{self, Read};

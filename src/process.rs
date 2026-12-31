@@ -2570,9 +2570,11 @@ mod tests {
         // 启动后长时间无输出：模拟仍处于 Starting 的 dsh。
         std::fs::write(&script, "#!/bin/sh\nexec /bin/sleep 30\n").unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let mut cfg = Config::default();
-        cfg.dsh_path = Some(script.to_string_lossy().to_string());
-        cfg.auto_start = false;
+        let cfg = Config {
+            dsh_path: Some(script.to_string_lossy().to_string()),
+            auto_start: false,
+            ..Default::default()
+        };
         let inner = Inner::new(dir.join("config.json"), cfg, 0, None);
 
         let started = inner.start_process().expect("start_process 应成功");
