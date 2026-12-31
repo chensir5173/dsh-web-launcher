@@ -47,14 +47,14 @@ fn force_kill_group(pid: u32) {
     }
     #[cfg(unix)]
     {
-        if let Ok(p) = i32::try_from(pid) {
-            if p > 1 {
-                // SAFETY: only the independently isolated process group recorded
-                // by this test is signalled.
-                unsafe {
-                    kill(-p, 9);
-                    kill(p, 9);
-                }
+        if let Ok(p) = i32::try_from(pid)
+            && p > 1
+        {
+            // SAFETY: only the independently isolated process group recorded
+            // by this test is signalled.
+            unsafe {
+                kill(-p, 9);
+                kill(p, 9);
             }
         }
     }

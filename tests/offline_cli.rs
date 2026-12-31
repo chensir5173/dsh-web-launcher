@@ -54,13 +54,13 @@ impl Drop for GroupCleanup {
 }
 
 fn force_kill_group(pgid: u32) {
-    if let Ok(p) = i32::try_from(pgid) {
-        if p > 1 {
-            // SAFETY: 仅向本测试自己创建的独立进程组发 SIGKILL。
-            unsafe {
-                let _ = kill(-p, 9);
-                let _ = kill(p, 9);
-            }
+    if let Ok(p) = i32::try_from(pgid)
+        && p > 1
+    {
+        // SAFETY: 仅向本测试自己创建的独立进程组发 SIGKILL。
+        unsafe {
+            let _ = kill(-p, 9);
+            let _ = kill(p, 9);
         }
     }
 }
@@ -313,7 +313,7 @@ fn run_cli_reaping(
             return handle.join().expect("CLI 线程 panic");
         }
         if Instant::now() >= deadline {
-            let _ = child.kill();
+            child.kill();
             panic!(
                 "CLI 未在 20s 内退出；args={args:?} stdout={:?} stderr={:?}",
                 child.stdout().text(),

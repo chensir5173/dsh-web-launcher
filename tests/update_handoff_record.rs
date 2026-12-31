@@ -91,13 +91,13 @@ impl Drop for FakeCleanup {
             fn kill(pid: i32, sig: i32) -> i32;
         }
         for pid in self.pids.drain(..) {
-            if let Ok(p) = i32::try_from(pid) {
-                if p > 1 {
-                    // SAFETY: 只对测试自己启动并记录 pid 的独立进程组/进程发信号。
-                    unsafe {
-                        kill(-p, 9);
-                        kill(p, 9);
-                    }
+            if let Ok(p) = i32::try_from(pid)
+                && p > 1
+            {
+                // SAFETY: 只对测试自己启动并记录 pid 的独立进程组/进程发信号。
+                unsafe {
+                    kill(-p, 9);
+                    kill(p, 9);
                 }
             }
         }
