@@ -127,12 +127,12 @@ fn write_windows_install(root: &Path, version: &str, platform: &str, managed: bo
         &format!("#!/bin/sh\nprintf '%s\\n' 'launcher-{version}'\n"),
     );
     fs::write(
-        &root.join("launcher-install.json"),
+        root.join("launcher-install.json"),
         marker_json(version, platform, managed),
     )
     .expect("marker");
     fs::write(
-        &root.join("README.md"),
+        root.join("README.md"),
         format!("# dsh-web-launcher {version}\n"),
     )
     .expect("README");
@@ -357,7 +357,7 @@ fn macos_bundle_root_success_from_commit_pending_switches_complete_app_and_keeps
             .unwrap()
             .contains("launcher-1.2.3")
     );
-    assert_eq!(fs::read_dir(&tx_dir.join("backup")).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(tx_dir.join("backup")).unwrap().count(), 1);
 
     // 同父目录不残留隐藏暂存/隔离目录。
     assert_eq!(
@@ -371,7 +371,7 @@ fn macos_bundle_root_success_from_commit_pending_switches_complete_app_and_keeps
     for (index, step) in steps.iter().enumerate() {
         assert_eq!(step.seq as usize, index + 1);
     }
-    let kinds: Vec<tx::SwitchStepKind> = steps.iter().map(|s| s.kind.clone()).collect();
+    let kinds: Vec<tx::SwitchStepKind> = steps.iter().map(|s| s.kind).collect();
     assert!(kinds.contains(&tx::SwitchStepKind::Backup));
     assert!(kinds.contains(&tx::SwitchStepKind::Replace));
     assert!(kinds.contains(&tx::SwitchStepKind::Note));
@@ -617,7 +617,7 @@ fn macos_every_injected_failure_rolls_back_to_complete_old_app() {
                     );
                     assert!(!error.rolled_back(), "{label}");
                     assert_eq!(
-                        state.result.as_ref().map(|r| r.outcome.clone()),
+                        state.result.as_ref().map(|r| r.outcome),
                         Some(tx::TransactionOutcome::RollbackFailed),
                         "{label}"
                     );
@@ -1022,7 +1022,7 @@ fn windows_every_injected_failure_leaves_no_mixed_install_and_restores_old() {
                     );
                     assert!(!error.rolled_back(), "{label}");
                     assert_eq!(
-                        state.result.as_ref().map(|r| r.outcome.clone()),
+                        state.result.as_ref().map(|r| r.outcome),
                         Some(tx::TransactionOutcome::RollbackFailed),
                         "{label}"
                     );

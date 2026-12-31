@@ -22,12 +22,16 @@ use dsh_web_launcher::lifecycle::{
     MainCloseOutcome, UpdateCommitStage,
 };
 use dsh_web_launcher::process::{Inner, RunState};
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 use dsh_web_launcher::retention::SystemObserver;
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+use dsh_web_launcher::update::commit::LauncherSupervisor;
 use dsh_web_launcher::update::commit::{
-    LauncherSupervisor, PreparedCommit, SupervisorAck, UpdateCommitPreparation,
-    UpdateCommitRequest, UpdateCommitSupervisor,
+    PreparedCommit, SupervisorAck, UpdateCommitPreparation, UpdateCommitRequest,
+    UpdateCommitSupervisor,
 };
 use dsh_web_launcher::update::model::{CandidateSnapshot, UpdateManifest, UpdatePackage};
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 use dsh_web_launcher::update::platform;
 use dsh_web_launcher::update::recovery;
 use dsh_web_launcher::update::release::host_platform;
@@ -38,9 +42,10 @@ use dsh_web_launcher::update::service::{
 };
 use dsh_web_launcher::update::store;
 use dsh_web_launcher::update::transaction::{
-    self as tx, LaunchContext, TransactionLockRole, TransactionOutcome, TransactionPath,
-    TransactionPhase, TransactionSpec,
+    self as tx, LaunchContext, TransactionPath, TransactionPhase, TransactionSpec,
 };
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+use dsh_web_launcher::update::transaction::{TransactionLockRole, TransactionOutcome};
 use support::*;
 use tokio::sync::oneshot;
 
