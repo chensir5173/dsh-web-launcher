@@ -649,10 +649,9 @@ mod tests {
         use std::ffi::OsString;
         use std::os::unix::fs::PermissionsExt;
         use std::path::{Path, PathBuf};
-        use std::sync::Mutex;
         use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-        static ENV_LOCK: Mutex<()> = Mutex::new(());
+        static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
         const FAKE_NPM: &str = r#"#!/bin/sh
 if [ -n "$DSH_LAUNCHER_TEST_NPM_CALLS" ]; then
@@ -755,8 +754,10 @@ exit 0
         }
 
         fn make_inner(temp: &TempDir, dsh: &Path) -> Arc<Inner> {
-            let mut config = Config::default();
-            config.dsh_path = Some(dsh.to_string_lossy().into_owned());
+            let config = Config {
+                dsh_path: Some(dsh.to_string_lossy().into_owned()),
+                ..Default::default()
+            };
             Inner::new(temp.join("config.json"), config, 0, None)
         }
 
@@ -793,7 +794,7 @@ exit 0
 
         #[tokio::test]
         async fn upgrade_registration_visible_detail_progress_then_removed_on_success() {
-            let _serial = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let _serial = ENV_LOCK.lock().await;
             let temp = TempDir::new("success");
             let (npm, dsh) = install_fakes(&temp);
             let calls = temp.join("npm.calls");
@@ -873,7 +874,7 @@ exit 0
 
         #[tokio::test]
         async fn failed_upgrade_removes_registration_and_reports_error() {
-            let _serial = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let _serial = ENV_LOCK.lock().await;
             let temp = TempDir::new("failure");
             let (npm, dsh) = install_fakes(&temp);
             let calls = temp.join("npm.calls");
@@ -914,7 +915,7 @@ exit 0
 
         #[tokio::test]
         async fn start_upgrade_is_rejected_while_guard_pending_and_recovers_after_cancel() {
-            let _serial = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let _serial = ENV_LOCK.lock().await;
             let temp = TempDir::new("guard-pending");
             let (npm, dsh) = install_fakes(&temp);
             let calls = temp.join("npm.calls");
@@ -972,7 +973,7 @@ exit 0
 
         #[tokio::test]
         async fn start_upgrade_is_rejected_while_finalizing_and_recovers_after_abort() {
-            let _serial = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let _serial = ENV_LOCK.lock().await;
             let temp = TempDir::new("finalizing");
             let (npm, dsh) = install_fakes(&temp);
             let calls = temp.join("npm.calls");
@@ -1012,7 +1013,7 @@ exit 0
 
         #[tokio::test]
         async fn fetch_versions_read_only_is_not_registered() {
-            let _serial = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let _serial = ENV_LOCK.lock().await;
             let temp = TempDir::new("read-only");
             let (npm, dsh) = install_fakes(&temp);
             let calls = temp.join("npm.calls");

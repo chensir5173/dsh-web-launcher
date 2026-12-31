@@ -58,13 +58,13 @@ impl Drop for GroupCleanup {
 }
 
 fn force_kill_group(pgid: u32) {
-    if let Ok(p) = i32::try_from(pgid) {
-        if p > 1 {
-            // SAFETY: 仅杀本测试通过启动器创建的 dsh 独立进程组。
-            unsafe {
-                let _ = kill(-p, 9);
-                let _ = kill(p, 9);
-            }
+    if let Ok(p) = i32::try_from(pgid)
+        && p > 1
+    {
+        // SAFETY: 仅杀本测试通过启动器创建的 dsh 独立进程组。
+        unsafe {
+            let _ = kill(-p, 9);
+            let _ = kill(p, 9);
         }
     }
 }

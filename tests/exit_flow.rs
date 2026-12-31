@@ -77,13 +77,13 @@ fn force_kill_group(pid: u32) {
     }
     #[cfg(unix)]
     {
-        if let Ok(p) = i32::try_from(pid) {
-            if p > 1 {
-                // SAFETY: 只向本次测试记录的独立进程组/主进程发 SIGKILL。
-                unsafe {
-                    kill(-p, 9);
-                    kill(p, 9);
-                }
+        if let Ok(p) = i32::try_from(pid)
+            && p > 1
+        {
+            // SAFETY: 只向本次测试记录的独立进程组/主进程发 SIGKILL。
+            unsafe {
+                kill(-p, 9);
+                kill(p, 9);
             }
         }
     }
@@ -393,7 +393,7 @@ async fn keep_false_stops_dsh_tree_and_never_retains() {
     // Windows 的树终止走 TerminateProcess，不会产生 Node 可观测的 POSIX signal 事件；上面两项存活断言已证明树已真正退出。
     #[cfg(unix)]
     assert!(
-        events_named(&events, "signal").len() >= 1,
+        !events_named(&events, "signal").is_empty(),
         "应真实向 dsh 发终止信号"
     );
     cleanup.disarm();

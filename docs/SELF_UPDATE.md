@@ -142,7 +142,7 @@ open "$installRoot"
 
 ## 9. 当前验证的真实边界（不要越界宣称）
 
-详细进度与测试记录由维护者在 [UPDATE_PROGRESS.md](UPDATE_PROGRESS.md) 更新；截至本文核对时：
+详细测试入口与记录见 [TESTING.md](TESTING.md)；截至本文核对时：
 
 | 范围 | 已有事实与不能宣称的事 |
 | --- | --- |

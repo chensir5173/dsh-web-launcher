@@ -3977,6 +3977,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn install_batch_export_and_registry_versions_flow_with_fake_tools() {
         use std::os::unix::fs::PermissionsExt;
 
@@ -4130,8 +4131,10 @@ process.stdout.write('fake dsh added ' + name + '@' + version + '\n');
             std::env::set_var("DSH_LAUNCHER_PNPM", &pnpm);
         }
 
-        let mut cfg = crate::config::Config::default();
-        cfg.dsh_path = Some(dsh.to_string_lossy().to_string());
+        let cfg = crate::config::Config {
+            dsh_path: Some(dsh.to_string_lossy().to_string()),
+            ..Default::default()
+        };
         let inner = Inner::new(PathBuf::from("unused.json"), cfg, 0, None);
 
         // 1) 导出：排除官方插件，带来源/规格/启用状态/版本
@@ -4609,6 +4612,7 @@ process.stdout.write('fake dsh added ' + name + '@' + version + '\n');
 
     #[cfg(unix)]
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn plugin_write_registration_is_live_during_write_and_cleans_up_on_all_outcomes() {
         let _env_guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let base = temp_home("plugin-write-inflight-unix");
@@ -4624,8 +4628,10 @@ process.stdout.write('fake dsh added ' + name + '@' + version + '\n');
         );
         let dsh = install_gate_dsh(&base);
         let _env = TestEnvRestore::set(&[("DSH_LAUNCHER_DSH_HOME", home.as_path())]);
-        let mut cfg = crate::config::Config::default();
-        cfg.dsh_path = Some(dsh.to_string_lossy().to_string());
+        let cfg = crate::config::Config {
+            dsh_path: Some(dsh.to_string_lossy().to_string()),
+            ..Default::default()
+        };
         let inner = Inner::new(PathBuf::from("unused.json"), cfg, 0, None);
 
         // 只读列表不登记写操作。
@@ -4711,6 +4717,7 @@ process.stdout.write('fake dsh added ' + name + '@' + version + '\n');
 
     #[cfg(unix)]
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn guard_pending_and_finalizing_reject_all_plugin_writes_without_side_effects() {
         let _env_guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let base = temp_home("plugin-write-guard-unix");
@@ -4725,8 +4732,10 @@ process.stdout.write('fake dsh added ' + name + '@' + version + '\n');
         let initial_manifest = std::fs::read(&manifest_path).unwrap();
         let dsh = install_gate_dsh(&base);
         let _env = TestEnvRestore::set(&[("DSH_LAUNCHER_DSH_HOME", home.as_path())]);
-        let mut cfg = crate::config::Config::default();
-        cfg.dsh_path = Some(dsh.to_string_lossy().to_string());
+        let cfg = crate::config::Config {
+            dsh_path: Some(dsh.to_string_lossy().to_string()),
+            ..Default::default()
+        };
         let inner = Inner::new(PathBuf::from("unused.json"), cfg, 0, None);
         inner.proc_info.lock().unwrap().state = RunState::Running;
 
@@ -4810,6 +4819,7 @@ process.stdout.write('fake dsh added ' + name + '@' + version + '\n');
 
     #[cfg(unix)]
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn batch_upgrade_registers_one_plugin_write_and_reports_progress() {
         use std::os::unix::fs::PermissionsExt;
         let _env_guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
@@ -4835,8 +4845,10 @@ process.stdout.write('fake dsh added ' + name + '@' + version + '\n');
             ("DSH_LAUNCHER_DSH_HOME", home.as_path()),
             ("DSH_LAUNCHER_PNPM", pnpm.as_path()),
         ]);
-        let mut cfg = crate::config::Config::default();
-        cfg.dsh_path = Some(dsh.to_string_lossy().to_string());
+        let cfg = crate::config::Config {
+            dsh_path: Some(dsh.to_string_lossy().to_string()),
+            ..Default::default()
+        };
         let inner = Inner::new(PathBuf::from("unused.json"), cfg, 0, None);
 
         let task = tokio::spawn(handle_upgrade_batch(

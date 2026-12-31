@@ -55,6 +55,9 @@ function gateProblems(yamlText) {
     if (buildIdx === -1 || winIdx >= buildIdx) problems.push('Windows 更新门禁必须位于构建/打包之前，失败时不得产出发布包');
   }
   if (macAssertIdx === -1 || buildIdx === -1) problems.push('既有 build 架构断言/打包步骤缺失，无法确认门禁顺序');
+  if (buildIdx !== -1 && String(buildSteps[buildIdx].shell ?? '').trim() !== 'bash') {
+    problems.push('Windows 打包步骤必须显式使用 shell: bash（默认 pwsh 无法执行 set -euo pipefail）');
+  }
   return problems;
 }
 function removeNamedStep(yamlText, name) {
@@ -101,6 +104,9 @@ test('负例：删除 macOS 全量门禁、改成局部 groups、删除 Windows 
   assert.equal(validateReleaseWorkflow(partial, { sourceName: 'partial.yml' }).ok, true);
   assert.ok(gateProblems(partial).some((p) => p.includes('不得传局部筛选参数')));
 
+  const missingBash = replaceOnce(BASELINE, '      - name: Build and package release zip\n        shell: bash\n', '      - name: Build and package release zip\n');
+  assert.ok(gateProblems(missingBash).some((p) => p.includes('shell: bash')), '打包步骤缺少 shell: bash 必须被接线检查拒绝');
+
   const missingWin = removeNamedStep(BASELINE, WIN_STEP);
   assert.equal(validateReleaseWorkflow(missingWin, { sourceName: 'missing-win.yml' }).ok, true);
   assert.ok(gateProblems(missingWin).some((p) => p.includes('Windows 原生构建 job 未运行更新门禁')));
@@ -146,8 +152,9 @@ test('统一入口自动发现：Rust update_* 与全部纯 Node 测试（含发
   ]) assert.ok(nodeFiles.includes(required), '统一入口缺少 Node 测试：' + required);
   assert.equal(nodeFiles.includes('tests/update-ui-integration.test.mjs'), false, 'UI 浏览器测试不得混入纯 Node 列表以免被当作已跑');
   assert.ok(listed.output.includes('rustTarget=update_commit platform=any applies=true'));
-  assert.ok(listed.output.includes('rustTarget=update_recovery_supervisor_windows platform=windows applies=true'));
-  if (process.platform === 'win32') assert.ok(listed.output.includes('rustTarget=update_transaction platform=unix applies=false'), 'Windows 上 cfg(unix) 目标必须显式不适用而非计通过');
+  const windowsApplies = process.platform === 'win32';
+  assert.ok(listed.output.includes(`rustTarget=update_recovery_supervisor_windows platform=windows applies=${windowsApplies}`), 'Windows 目标适用性必须与当前主机平台一致');
+  assert.ok(listed.output.includes(`rustTarget=update_transaction platform=unix applies=${!windowsApplies}`), 'Unix 目标适用性必须与当前主机平台一致');
   // 当前 CR-26/27 的真实 dsh/矩阵测试尚未实现：发现器只能列出现有 update_*，不能谎报两项已存在。
   if (!fs.existsSync(path.join(ROOT, 'tests', 'update_dsh_integration.rs'))) assert.equal(listed.output.includes('rustTarget=update_dsh_integration'), false);
   if (!fs.existsSync(path.join(ROOT, 'tests', 'update_config_matrix.rs'))) assert.equal(listed.output.includes('rustTarget=update_config_matrix'), false);

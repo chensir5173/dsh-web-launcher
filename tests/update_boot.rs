@@ -572,7 +572,7 @@ fn update_marker_never_treats_existing_health_reply_as_successful_takeover() {
 mod supervised_gate {
     use super::*;
     use dsh_web_launcher::update::health::{self, SupervisedReport};
-    use std::io::{BufRead, BufReader, Read};
+    use std::io::{BufRead, BufReader};
     use std::os::fd::AsRawFd;
     use std::os::raw::c_int;
     use std::sync::mpsc;
@@ -680,14 +680,14 @@ mod supervised_gate {
     fn valid_handoff_is_adopted_before_supervised_gate_and_control_opens_only_after_commit() {
         let dir = TestDir::new("boot-gate-valid-update");
         let config_path = dir.join("config.json");
-        let fake = start_fake(&dir, &config_path, "fake-original.jsonl");
+        let mut fake = start_fake(&dir, &config_path, "fake-original.jsonl");
         save_config(&config_path, &config_for(&fake, true));
         begin_update(&config_path, TX, TARGET);
         save_update_record(&fake, &config_path, TX, TARGET);
         boot::save_update_restart_marker(&config_path, &marker(TX, TARGET)).unwrap();
         let api_port = free_port();
         let events = dir.join("fake-second.jsonl");
-        let (mut child, report_rx) =
+        let (child, report_rx) =
             spawn_with_report_pipe(&config_path, api_port, &events, &fake.log_path);
         let line = report_rx
             .recv_timeout(Duration::from_secs(15))

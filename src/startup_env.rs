@@ -3,7 +3,7 @@
 //! 只读取标准输出中的一块 NUL 分隔环境；完整校验后才合并，失败不修改当前环境。
 //! 这里不记录原始输出或变量值。安全边界与测试见模块末尾及 README。
 
-#![cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 use std::fmt;
 use std::io::{self, Read};
@@ -328,12 +328,12 @@ fn stop_and_reap(child: &mut Child) {
             fn kill_process_group(pid: i32, signal: i32) -> i32;
         }
         // SAFETY: pid 来自尚未 wait 的子进程，且它创建时已被放入以自身 pid 为组号的进程组。
-        if let Ok(pid) = i32::try_from(child.id()) {
-            if pid > 1 {
-                unsafe {
-                    let _ = kill_process_group(-pid, 9);
-                };
-            }
+        if let Ok(pid) = i32::try_from(child.id())
+            && pid > 1
+        {
+            unsafe {
+                let _ = kill_process_group(-pid, 9);
+            };
         }
     }
     let _ = child.kill();

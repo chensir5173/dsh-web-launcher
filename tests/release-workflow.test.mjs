@@ -588,7 +588,7 @@ test('build 打包与上传：必须调用 build-release.mjs，上传 package-${
     WORKFLOW_ERROR_CODES.BUILD_ARTIFACT_INVALID,
   );
   // 上传步骤被挪到打包之前 → BUILD_ARTIFACT_INVALID
-  const buildBlock = '      - name: Build and package release zip\n        run: |\n          set -euo pipefail\n          node scripts/build-release.mjs\n';
+  const buildBlock = '      - name: Build and package release zip\n        shell: bash\n        run: |\n          set -euo pipefail\n          node scripts/build-release.mjs\n';
   const uploadBlock =
     '      - name: Upload package artifact\n        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02\n        with:\n          name: package-${{ matrix.platform }}\n          path: release/dsh-web-launcher-*-${{ matrix.platform }}.zip\n          if-no-files-found: error\n          retention-days: 7\n';
   assert.ok(BASELINE.includes(buildBlock + uploadBlock));

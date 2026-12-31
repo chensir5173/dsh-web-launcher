@@ -449,6 +449,7 @@ fn wait_for_lock_released(tx_dir: &Path) -> bool {
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn setup_install(
     temp: &TestDir,
     tx_id: &str,
@@ -550,11 +551,11 @@ struct CaseRun {
 
 impl Drop for CaseRun {
     fn drop(&mut self) {
-        if let Some(pid) = self.started_pid {
-            if pid_alive(pid) {
-                let _ = send_signal(pid, SIGKILL);
-                let _ = wait_until(Duration::from_secs(3), || !pid_alive(pid));
-            }
+        if let Some(pid) = self.started_pid
+            && pid_alive(pid)
+        {
+            let _ = send_signal(pid, SIGKILL);
+            let _ = wait_until(Duration::from_secs(3), || !pid_alive(pid));
         }
         if let Some(mut child) = self.zombie.take() {
             let _ = child.wait();
@@ -667,14 +668,37 @@ fn run_case(options: CaseOptions) -> CaseRun {
     }
 }
 
-fn assert_failed_health(run: &CaseRun, expected_detail_fragment: &str) {
-    assert_eq!(run.exit_code, Some(12), "log:\n{}", run.log);
-    assert_eq!(run.tx_state.phase, tx::TransactionPhase::HealthChecking);
-    assert!(run.tx_state.result.is_none(), "健康失败时不得写入结果");
+fn assert_rolled_back_health_failure(run: &CaseRun, expected_detail_fragment: &str) {
+    assert_eq!(
+        run.exit_code,
+        Some(0),
+        "首次启动健康失败须在恢复旧版并启动旧版后正常结束：{}",
+        run.log
+    );
+    assert_eq!(
+        run.tx_state.phase,
+        tx::TransactionPhase::RolledBackHealthFailed
+    );
+    let result = run
+        .tx_state
+        .result
+        .as_ref()
+        .expect("健康失败恢复必须写入事务结果");
+    assert_eq!(
+        result.outcome,
+        tx::TransactionOutcome::FirstStartFailedRolledBack
+    );
+    assert!(
+        result
+            .message
+            .starts_with("首次启动健康检查失败：已恢复旧版 1.2.3，未保留新版为当前安装。"),
+        "result.message={}",
+        result.message
+    );
     let sup = run.supervisor.as_ref().expect("supervisor state");
     assert_eq!(
         sup.status,
-        tx::SupervisorStatus::Failed,
+        tx::SupervisorStatus::Exited,
         "detail={}",
         sup.detail
     );
@@ -684,7 +708,13 @@ fn assert_failed_health(run: &CaseRun, expected_detail_fragment: &str) {
         sup.detail,
         expected_detail_fragment
     );
-    assert!(run.log.contains("监督者失败："), "log:\n{}", run.log);
+    assert!(
+        sup.detail.contains("已恢复旧安装并启动旧版本 pid="),
+        "supervisor detail={}",
+        sup.detail
+    );
+    assert!(run.log.contains("监督者已结束："), "{}", run.log);
+    assert!(run.log.contains("已恢复旧安装并启动旧版本"), "{}", run.log);
     assert!(run.lock_released, "监督者退出后必须释放事务锁");
     assert!(!run.commit_seen, "健康失败时不得通知新实例提交");
     assert!(
@@ -699,10 +729,10 @@ fn assert_failed_health(run: &CaseRun, expected_detail_fragment: &str) {
         run.install_root
             .join("Contents/Resources/launcher-install.json"),
     )
-    .expect("installed marker");
+    .expect("restored old marker");
     assert!(
-        marker.contains("\"1.2.4\""),
-        "切换已成功，健康失败后的恢复由 CR-22 负责：{marker}"
+        marker.contains("\"1.2.3\""),
+        "首次启动健康失败必须从完整备份恢复旧版 1.2.3：{marker}"
     );
 }
 
@@ -852,7 +882,7 @@ fn macos_supervisor_health_commit_rotates_backup_and_new_instance_survives() {
 #[test]
 fn macos_health_rejects_wrong_version_from_new_instance() {
     let run = run_case(options("cr21-e2e-wrong-version", "wrong_health_version"));
-    assert_failed_health(
+    assert_rolled_back_health_failure(
         &run,
         "首次启动健康检查失败：健康版本不符：期望 1.2.4，实际 9.9.9",
     );
@@ -870,13 +900,13 @@ fn macos_health_rejects_wrong_challenge_between_report_and_service() {
         "cr21-e2e-wrong-challenge",
         "wrong_challenge_report",
     ));
-    assert_failed_health(&run, "首次启动健康检查失败：健康挑战被拒绝（403）");
+    assert_rolled_back_health_failure(&run, "首次启动健康检查失败：健康挑战被拒绝（403）");
 }
 
 #[test]
 fn macos_health_rejects_wrong_transaction_in_health_response() {
     let run = run_case(options("cr21-e2e-wrong-health-tx", "wrong_health_tx"));
-    assert_failed_health(
+    assert_rolled_back_health_failure(
         &run,
         &format!(
             "首次启动健康检查失败：健康事务编号不符：期望 {}，实际 {OTHER_TX}",
@@ -888,7 +918,7 @@ fn macos_health_rejects_wrong_transaction_in_health_response() {
 #[test]
 fn macos_health_rejects_wrong_pid_in_health_response() {
     let run = run_case(options("cr21-e2e-wrong-health-pid", "wrong_health_pid"));
-    assert_failed_health(&run, "首次启动健康检查失败：健康响应 PID 不符：期望");
+    assert_rolled_back_health_failure(&run, "首次启动健康检查失败：健康响应 PID 不符：期望");
 }
 
 #[test]
@@ -897,13 +927,13 @@ fn macos_health_rejects_invalid_instance_id_in_health_response() {
         "cr21-e2e-bad-health-instance",
         "bad_health_instance",
     ));
-    assert_failed_health(&run, "首次启动健康检查失败：健康响应实例编号无效");
+    assert_rolled_back_health_failure(&run, "首次启动健康检查失败：健康响应实例编号无效");
 }
 
 #[test]
 fn macos_health_rejects_old_service_on_reported_port() {
     let run = run_case(options("cr21-e2e-old-service", "old_service_port"));
-    assert_failed_health(
+    assert_rolled_back_health_failure(
         &run,
         "首次启动健康检查失败：健康响应格式无效：健康响应缺少 schemaVersion",
     );
@@ -912,7 +942,7 @@ fn macos_health_rejects_old_service_on_reported_port() {
 #[test]
 fn macos_health_rejects_duplicate_instance_on_reported_port() {
     let run = run_case(options("cr21-e2e-dup-instance", "dup_instance_port"));
-    assert_failed_health(&run, "首次启动健康检查失败：健康响应 PID 不符：期望");
+    assert_rolled_back_health_failure(&run, "首次启动健康检查失败：健康响应 PID 不符：期望");
 }
 
 // ---------------------------------------------------------------------------
@@ -922,45 +952,45 @@ fn macos_health_rejects_duplicate_instance_on_reported_port() {
 #[test]
 fn macos_supervisor_reports_early_exit_code() {
     let run = run_case(options("cr21-e2e-exit-early", "exit_early"));
-    assert_failed_health(&run, "新版首次启动在健康检查前退出（退出码 Some(7)）");
+    assert_rolled_back_health_failure(&run, "新版首次启动在健康检查前退出（退出码 Some(7)）");
     assert!(run.started_pid.is_some(), "脚本应先写入 started.pid");
 }
 
 #[test]
 fn macos_supervisor_reports_early_exit_when_report_fd_closes_before_exit() {
     let run = run_case(options("cr21-e2e-close-fd-exit", "close_fd_exit"));
-    assert_failed_health(&run, "新版首次启动在健康检查前退出（退出码 Some(7)）");
+    assert_rolled_back_health_failure(&run, "新版首次启动在健康检查前退出（退出码 Some(7)）");
 }
 
 #[test]
 fn macos_supervisor_terminates_instance_that_closes_report_fd_and_stays_alive() {
     let run = run_case(options("cr21-e2e-close-fd-alive", "close_fd_alive"));
-    assert_failed_health(&run, "受监看启动报告为空（继承管道提前关闭）");
+    assert_rolled_back_health_failure(&run, "受监看启动报告为空（继承管道提前关闭）");
     assert!(run.started_pid.is_some(), "脚本应先写入 started.pid");
 }
 
 #[test]
 fn macos_supervisor_rejects_malformed_startup_report_line() {
     let run = run_case(options("cr21-e2e-bad-report", "bad_report"));
-    assert_failed_health(&run, "受监看启动报告不是合法 JSON：");
+    assert_rolled_back_health_failure(&run, "受监看启动报告不是合法 JSON：");
 }
 
 #[test]
 fn macos_supervisor_rejects_non_object_startup_report() {
     let run = run_case(options("cr21-e2e-report-not-object", "report_not_object"));
-    assert_failed_health(&run, "受监看启动报告必须是 JSON 对象");
+    assert_rolled_back_health_failure(&run, "受监看启动报告必须是 JSON 对象");
 }
 
 #[test]
 fn macos_supervisor_rejects_wrong_report_schema_version() {
     let run = run_case(options("cr21-e2e-report-schema", "wrong_report_schema"));
-    assert_failed_health(&run, "不支持的受监看启动报告版本：2");
+    assert_rolled_back_health_failure(&run, "不支持的受监看启动报告版本：2");
 }
 
 #[test]
 fn macos_supervisor_rejects_report_for_other_transaction() {
     let run = run_case(options("cr21-e2e-report-tx", "wrong_report_tx"));
-    assert_failed_health(
+    assert_rolled_back_health_failure(
         &run,
         &format!("受监看启动报告事务编号 {OTHER_TX} 与当前事务不符"),
     );
@@ -969,7 +999,7 @@ fn macos_supervisor_rejects_report_for_other_transaction() {
 #[test]
 fn macos_supervisor_rejects_report_with_wrong_pid() {
     let run = run_case(options("cr21-e2e-report-pid", "wrong_report_pid"));
-    assert_failed_health(&run, "受监看启动报告 PID ");
+    assert_rolled_back_health_failure(&run, "受监看启动报告 PID ");
     let sup = run.supervisor.as_ref().expect("supervisor state");
     assert!(
         sup.detail.contains("与刚创建实例 PID "),
@@ -982,7 +1012,7 @@ fn macos_supervisor_rejects_report_with_wrong_pid() {
 #[test]
 fn macos_supervisor_rejects_report_with_invalid_instance_id() {
     let run = run_case(options("cr21-e2e-report-instance", "bad_report_instance"));
-    assert_failed_health(&run, "受监看启动报告实例编号无效");
+    assert_rolled_back_health_failure(&run, "受监看启动报告实例编号无效");
 }
 
 // ---------------------------------------------------------------------------
@@ -994,7 +1024,7 @@ fn macos_supervisor_times_out_waiting_for_startup_report() {
     let mut opts = options("cr21-e2e-report-timeout", "wait_forever_no_report");
     opts.wait_timeout = SLOW_TIMEOUT;
     let run = run_case(opts);
-    assert_failed_health(&run, "首次启动健康检查超时：等待受监看启动报告");
+    assert_rolled_back_health_failure(&run, "首次启动健康检查超时：等待受监看启动报告");
     assert!(run.started_pid.is_some());
 }
 
@@ -1003,7 +1033,7 @@ fn macos_supervisor_times_out_when_health_api_never_responds() {
     let mut opts = options("cr21-e2e-health-timeout", "no_health_response");
     opts.wait_timeout = SLOW_TIMEOUT;
     let run = run_case(opts);
-    assert_failed_health(&run, "首次启动健康检查超时：健康端点不可达：");
+    assert_rolled_back_health_failure(&run, "首次启动健康检查超时：健康端点不可达：");
     assert!(run.started_pid.is_some());
 }
 

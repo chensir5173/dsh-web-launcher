@@ -92,19 +92,18 @@ impl Drop for GroupCleanup {
             unsafe extern "C" {
                 fn kill(pid: i32, sig: i32) -> i32;
             }
-            if let Some(pgid) = self.pgid {
-                if let Ok(group) = i32::try_from(pgid) {
-                    if group > 0 {
-                        // SAFETY: negative pid targets only the recorded dsh group.
-                        unsafe { kill(-group, 9) };
-                    }
-                }
+            if let Some(pgid) = self.pgid
+                && let Ok(group) = i32::try_from(pgid)
+                && group > 0
+            {
+                // SAFETY: negative pid targets only the recorded dsh group.
+                unsafe { kill(-group, 9) };
             }
-            if let Some(pid) = self.pid {
-                if let Ok(pid_i) = i32::try_from(pid) {
-                    // SAFETY: positive pid targets only the recorded dsh process.
-                    unsafe { kill(pid_i, 9) };
-                }
+            if let Some(pid) = self.pid
+                && let Ok(pid_i) = i32::try_from(pid)
+            {
+                // SAFETY: positive pid targets only the recorded dsh process.
+                unsafe { kill(pid_i, 9) };
             }
         }
         #[cfg(windows)]

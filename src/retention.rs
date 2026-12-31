@@ -83,6 +83,18 @@ impl ProcessIdentity {
             && self.start_token == other.start_token
             && self.executable == other.executable
     }
+
+    /// 比较平台与启动标识，不比较可执行文件路径。
+    ///
+    /// macOS 上脚本经 shebang 交由系统解释器执行时，解释器包装程序可能在同一次
+    /// 进程生命周期内 exec 成真实解释器镜像：PID 与启动标识不变，仅可执行路径变化。
+    /// 该放宽只适用于调用方仍持有创建时子进程句柄、且 PID 未被回收复用的核验场景。
+    pub fn matches_start_identity(&self, other: &Self) -> bool {
+        self.is_complete()
+            && other.is_complete()
+            && self.platform == other.platform
+            && self.start_token == other.start_token
+    }
 }
 
 /// retained-dsh.json 的内容。

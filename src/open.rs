@@ -203,12 +203,12 @@ pub fn default_downloads_dir() -> Result<PathBuf, String> {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        if cfg!(target_os = "linux") {
-            if let Ok(xdg) = std::env::var("XDG_DOWNLOAD_DIR") {
-                let trimmed = xdg.trim();
-                if !trimmed.is_empty() && Path::new(trimmed).is_absolute() {
-                    return Ok(PathBuf::from(trimmed));
-                }
+        if cfg!(target_os = "linux")
+            && let Ok(xdg) = std::env::var("XDG_DOWNLOAD_DIR")
+        {
+            let trimmed = xdg.trim();
+            if !trimmed.is_empty() && Path::new(trimmed).is_absolute() {
+                return Ok(PathBuf::from(trimmed));
             }
         }
         match std::env::var("HOME") {

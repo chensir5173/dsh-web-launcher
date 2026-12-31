@@ -1404,8 +1404,6 @@ pub struct OperationChild {
     scope: Arc<OperationScope>,
     tracking_id: Option<u64>,
     pid: u32,
-    #[cfg(unix)]
-    process_group: Option<u32>,
     #[cfg(windows)]
     guard: Option<Arc<crate::wintree::ProcessGuard>>,
 }
@@ -1420,13 +1418,12 @@ mod scope_signals {
 
     fn target(pid: u32, process_group: Option<u32>) -> Option<i32> {
         let own_group = unsafe { getpgrp() };
-        if let Some(group) = process_group {
-            if let Ok(group) = i32::try_from(group) {
-                // 绝不向启动器自己的进程组发信号。
-                if group > 0 && group != own_group {
-                    return Some(-group);
-                }
-            }
+        if let Some(group) = process_group
+            && let Ok(group) = i32::try_from(group)
+            && group > 0
+            && group != own_group
+        {
+            return Some(-group);
         }
         i32::try_from(pid).ok().filter(|pid| *pid > 0)
     }
@@ -1584,8 +1581,6 @@ impl OperationScope {
             scope: Arc::clone(self),
             tracking_id: Some(tracking_id),
             pid,
-            #[cfg(unix)]
-            process_group,
             #[cfg(windows)]
             guard,
         })
@@ -1614,16 +1609,6 @@ impl OperationScope {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .children
             .clone()
-    }
-
-    #[cfg(unix)]
-    fn is_tracked(&self, tracking_id: u64) -> bool {
-        self.state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .children
-            .iter()
-            .any(|child| child.tracking_id == tracking_id)
     }
 
     #[cfg(unix)]

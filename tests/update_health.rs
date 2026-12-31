@@ -591,6 +591,8 @@ impl ProcessObserver for ScriptedObserver {
 }
 
 /// 轻量回环 HTTP 桩（std 线程）：用于 wait_for_healthy 与旧服务占端口场景。
+type HttpHandler = Box<dyn Fn(&str) -> (u16, String) + Send>;
+
 struct StdHttpServer {
     port: u16,
     stop: Arc<AtomicBool>,
@@ -598,10 +600,7 @@ struct StdHttpServer {
 }
 
 impl StdHttpServer {
-    fn from_listener(
-        listener: TcpListener,
-        handler: Box<dyn Fn(&str) -> (u16, String) + Send>,
-    ) -> Self {
+    fn from_listener(listener: TcpListener, handler: HttpHandler) -> Self {
         let port = listener.local_addr().expect("local_addr").port();
         let stop = Arc::new(AtomicBool::new(false));
         let stop_thread = Arc::clone(&stop);
@@ -740,7 +739,7 @@ fn wait_for_healthy_succeeds_with_matching_health_and_live_child() {
     let observer = ScriptedObserver::always(Ok(mock_identity("ok")));
     let started = Instant::now();
     let verified = health::wait_for_healthy(
-        &mut &mut child_guard.child,
+        &mut child_guard.child,
         &expected,
         &challenge,
         server.port,
@@ -782,7 +781,7 @@ fn wait_for_healthy_retries_transport_after_recording_identity_until_server_star
         })
     };
     let verified = health::wait_for_healthy(
-        &mut &mut child_guard.child,
+        &mut child_guard.child,
         &expected,
         &challenge,
         port,
@@ -847,7 +846,7 @@ fn wait_for_healthy_times_out_with_fixed_deadline_and_does_not_reset_on_retries(
     let deadline = Instant::now() + Duration::from_millis(250);
     let started = Instant::now();
     let err = health::wait_for_healthy(
-        &mut &mut child_guard.child,
+        &mut child_guard.child,
         &expected,
         &challenge,
         port,
@@ -898,7 +897,7 @@ fn wait_for_healthy_fails_fast_on_fatal_health_mismatches() {
     ));
     let started = Instant::now();
     let err = health::wait_for_healthy(
-        &mut &mut child_guard.child,
+        &mut child_guard.child,
         &expected,
         &challenge,
         server.port,
@@ -928,7 +927,7 @@ fn wait_for_healthy_fails_fast_on_fatal_health_mismatches() {
         Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string()),
     ));
     let err = health::wait_for_healthy(
-        &mut &mut child_guard.child,
+        &mut child_guard.child,
         &expected,
         &challenge,
         server.port,
@@ -965,7 +964,7 @@ fn wait_for_healthy_rejects_identity_change_or_vanish() {
         Ok(mock_identity("second")),
     ]);
     let err = health::wait_for_healthy(
-        &mut &mut child_guard.child,
+        &mut child_guard.child,
         &expected,
         &challenge,
         port,
@@ -983,7 +982,7 @@ fn wait_for_healthy_rejects_identity_change_or_vanish() {
     // 观察器报告进程不存在：按提前退出（无退出码）处理。
     let vanished = ScriptedObserver::always(Err(ProcessObserveError::NotFound));
     let err = health::wait_for_healthy(
-        &mut &mut child_guard.child,
+        &mut child_guard.child,
         &expected,
         &challenge,
         port,
@@ -1014,7 +1013,7 @@ fn wait_for_healthy_treats_inaccessible_identity_as_retryable_until_timeout() {
     let observer =
         ScriptedObserver::always(Err(ProcessObserveError::Inaccessible("权限不足".into())));
     let err = health::wait_for_healthy(
-        &mut &mut child_guard.child,
+        &mut child_guard.child,
         &expected,
         &challenge,
         port,
@@ -1038,7 +1037,7 @@ fn wait_for_healthy_treats_inaccessible_identity_as_retryable_until_timeout() {
         executable: String::new(),
     }));
     let err = health::wait_for_healthy(
-        &mut &mut child_guard.child,
+        &mut child_guard.child,
         &expected,
         &challenge,
         port,
