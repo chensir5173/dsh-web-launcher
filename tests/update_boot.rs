@@ -572,7 +572,7 @@ fn update_marker_never_treats_existing_health_reply_as_successful_takeover() {
 mod supervised_gate {
     use super::*;
     use dsh_web_launcher::update::health::{self, SupervisedReport};
-    use std::io::{BufRead, BufReader, Read};
+    use std::io::{BufRead, BufReader};
     use std::os::fd::AsRawFd;
     use std::os::raw::c_int;
     use std::sync::mpsc;

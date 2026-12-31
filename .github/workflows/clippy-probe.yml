@@ -10,6 +10,10 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Build web assets
+        run: |
+          npm --prefix web ci --no-audit --no-fund
+          npm --prefix web run build
       - name: Clippy on macOS
         run: |
           rustc --version
@@ -19,6 +23,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Build web assets
+        run: |
+          npm --prefix web ci --no-audit --no-fund
+          npm --prefix web run build
       - name: Clippy on Linux
         run: |
           rustc --version
