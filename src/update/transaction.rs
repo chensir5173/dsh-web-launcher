@@ -795,7 +795,9 @@ fn write_text_atomic(destination: &Path, text: &str, label: &str) -> Result<(), 
         return Err(format!("同步{label}临时文件 {} 失败：{err}", tmp.display()));
     }
     drop(file);
-    if let Err(err) = fs::rename(&tmp, destination) {
+    if let Err(err) =
+        crate::update::fs_retry::with_transient_fs_retry(|| fs::rename(&tmp, destination))
+    {
         let _ = fs::remove_file(&tmp);
         return Err(format!(
             "原子替换{label} {} 失败：{err}",

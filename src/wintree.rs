@@ -75,6 +75,8 @@ fn last_error() -> u32 {
 }
 
 fn open_raw(pid: u32) -> Result<OwnedHandle, u32> {
+    // 终止需要 PROCESS_TERMINATE，收尾等待需要 PROCESS_SYNCHRONIZE；
+    // 某些系统进程只允许有限的查询权限，因 OPEN 失败而被跳过（见 terminate_tree）。
     let handle = unsafe {
         OpenProcess(
             PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | PROCESS_SYNCHRONIZE,
@@ -88,6 +90,10 @@ fn open_raw(pid: u32) -> Result<OwnedHandle, u32> {
         Ok(OwnedHandle(handle))
     }
 }
+
+// 打开一个候选后代被系统拒绝访问：系统仍保有该 PID，但当前进程无权打开它。
+// 它无法按句柄核验身份，因此不操作它，也不让它中断对已验证子树的终止。
+const ERROR_ACCESS_DENIED: u32 = 5;
 
 fn creation_time(handle: HANDLE) -> Result<u64, String> {
     let mut creation = FILETIME {
@@ -328,6 +334,11 @@ impl ProcessGuard {
                         }
                         Err(code) if code == ERROR_INVALID_PARAMETER => {
                             // 快照中的进程已退出；下一轮快照仍可发现仍存活的后代。
+                        }
+                        Err(code) if code == ERROR_ACCESS_DENIED => {
+                            // 该 PID 属于系统/受保护进程或快照已过期，无法按完整访问权限打开，
+                            // 因而不能通过句柄核验身份。它不是可确认的受管子进程：不尝试终止，
+                            // 也不让它中断对已验证子树的终止（根进程仍会被终止并核验）。
                         }
                         Err(code) => {
                             return Err(format!(

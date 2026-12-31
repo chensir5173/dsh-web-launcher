@@ -29,6 +29,7 @@
 
 use crate::timefmt;
 use crate::update::delivery::{self, InstallExpectation};
+use crate::update::fs_retry::with_transient_fs_retry;
 use crate::update::layout;
 use crate::update::transaction as tx;
 use std::collections::{BTreeMap, BTreeSet};
@@ -143,7 +144,7 @@ impl SwitchFs for StdSwitchFs {
     }
 
     fn copy_file(&self, src: &Path, dst: &Path) -> io::Result<()> {
-        fs::copy(src, dst).map(|_| ())
+        with_transient_fs_retry(|| fs::copy(src, dst).map(|_| ()))
     }
 
     fn copy_symlink(&self, target: &Path, link: &Path) -> io::Result<()> {
@@ -162,15 +163,15 @@ impl SwitchFs for StdSwitchFs {
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-        fs::rename(from, to)
+        with_transient_fs_retry(|| fs::rename(from, to))
     }
 
     fn remove_file(&self, path: &Path) -> io::Result<()> {
-        fs::remove_file(path)
+        with_transient_fs_retry(|| fs::remove_file(path))
     }
 
     fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
-        fs::remove_dir_all(path)
+        with_transient_fs_retry(|| fs::remove_dir_all(path))
     }
 
     fn sync_dir(&self, dir: &Path) -> io::Result<()> {

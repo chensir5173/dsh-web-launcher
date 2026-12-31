@@ -806,17 +806,15 @@ fn unique_temp_path(destination_dir: &Path, file_name: &str) -> PathBuf {
     destination_dir.join(format!(".{file_name}.{pid}.{sequence}.part"))
 }
 
+#[cfg(not(unix))]
 fn is_disk_full(error: &io::Error) -> bool {
-    if matches!(error.kind(), io::ErrorKind::StorageFull) {
-        return true;
-    }
-    #[cfg(unix)]
-    {
-        if error.raw_os_error() == Some(28) {
-            return true;
-        }
-    }
-    false
+    matches!(error.kind(), io::ErrorKind::StorageFull)
+}
+
+#[cfg(unix)]
+fn is_disk_full(error: &io::Error) -> bool {
+    // ENOSPC（28）在部分 Unix 上未必映射为 StorageFull，需要再按原始错误码兜底。
+    matches!(error.kind(), io::ErrorKind::StorageFull) || error.raw_os_error() == Some(28)
 }
 
 fn map_write_error(context: &str, error: io::Error) -> DownloadError {

@@ -9,6 +9,7 @@ pub mod boot;
 pub mod commit;
 pub mod delivery;
 pub mod download;
+pub mod fs_retry;
 pub mod guard;
 pub mod handoff;
 pub mod health;
