@@ -390,8 +390,25 @@ unsafe extern "C" {
 #[cfg(unix)]
 const F_SETFD: i32 = 2;
 
-/// 只结束本监督者创建且 PID + OS 身份仍与创建时完全一致的实例。
+/// 只结束本监督者创建且 PID + OS 身份仍与创建时一致的实例。
+/// macOS 允许同一进程在 exec 后仅可执行路径改变（启动标识不变）；其他平台要求完全一致。
 /// 身份不可读、已改变或无法确认时绝不发送信号；确认失败让调用者停止回滚/启动旧版。
+fn identity_matches_created(created: &ProcessIdentity, current: &ProcessIdentity) -> bool {
+    if created.matches(current) {
+        return true;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // 监督者仍持有创建时的 Child 句柄且未回收该子进程，PID 不会被复用；
+        // exec 只替换同一进程的映像，启动标识与平台保持不变。
+        created.matches_start_identity(current)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
 #[cfg(any(unix, windows))]
 fn terminate_created_instance(
     child: &mut std::process::Child,
@@ -405,7 +422,7 @@ fn terminate_created_instance(
     }
     let pid = child.id();
     match observer.observe(pid) {
-        Ok(current) if created.matches(&current) => {}
+        Ok(current) if identity_matches_created(created, &current) => {}
         Ok(_) => {
             return Err(format!(
                 "受监看新实例 PID {pid} 的 OS 身份已改变，拒绝发送终止信号"

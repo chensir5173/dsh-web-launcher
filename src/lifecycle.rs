@@ -1404,8 +1404,6 @@ pub struct OperationChild {
     scope: Arc<OperationScope>,
     tracking_id: Option<u64>,
     pid: u32,
-    #[cfg(unix)]
-    process_group: Option<u32>,
     #[cfg(windows)]
     guard: Option<Arc<crate::wintree::ProcessGuard>>,
 }
@@ -1584,8 +1582,6 @@ impl OperationScope {
             scope: Arc::clone(self),
             tracking_id: Some(tracking_id),
             pid,
-            #[cfg(unix)]
-            process_group,
             #[cfg(windows)]
             guard,
         })
@@ -1614,16 +1610,6 @@ impl OperationScope {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .children
             .clone()
-    }
-
-    #[cfg(unix)]
-    fn is_tracked(&self, tracking_id: u64) -> bool {
-        self.state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .children
-            .iter()
-            .any(|child| child.tracking_id == tracking_id)
     }
 
     #[cfg(unix)]

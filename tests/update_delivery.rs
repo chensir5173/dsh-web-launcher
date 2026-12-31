@@ -1154,7 +1154,10 @@ fn system_downloads_locator_on_macos_resolves_real_home_downloads_without_writin
             );
         }
         let probe_dir = PathBuf::from(&home).join("Downloads");
-        assert_eq!(default_downloads_dir().unwrap(), probe_dir);
+        assert_eq!(
+            dsh_web_launcher::open::default_downloads_dir().unwrap(),
+            probe_dir
+        );
     }
     // 定位函数本身是只读的：不应在调用后创建 Downloads 目录。
 }

@@ -26,7 +26,8 @@ function snapshot(overrides = {}) {
 }
 function initialFixture(snap = snapshot()) {
   const status = { state: 'running', pid: 4242, url: 'http://127.0.0.1:3000', startedAt: ISO, exitCode: null, error: null, version: '0.4.0', profile: 'web', config: CONFIG, upgrading: false, upgrade: UPGRADE, apiPort: 17800 };
-  return { token: HOST_TOKEN, snapshot: snap, fixture: { status, config: CONFIG, health: { ok: true, version: '0.1.7', configPath: 'C:/ui-test/config.json' }, logs: { lines: [], nextSeq: 1, total: 0 }, versions: { current: '0.4.0', tags: { latest: '0.4.0' }, versions: ['0.4.0'] }, upgrade: UPGRADE } };
+  const windowState = { visibility: 'visible', closePrompt: null, exitGuard: null, effectiveConfig: CONFIG, dsh: { state: status.state, url: status.url } };
+  return { token: HOST_TOKEN, snapshot: snap, fixture: { status, config: CONFIG, health: { ok: true, version: '0.1.7', configPath: 'C:/ui-test/config.json' }, logs: { lines: [], nextSeq: 1, total: 0 }, versions: { current: '0.4.0', tags: { latest: '0.4.0' }, versions: ['0.4.0'] }, upgrade: UPGRADE, windowState } };
 }
 
 // 该函数被序列化后注入页面；只依赖浏览器全局，不能引用 Node 闭包。
@@ -57,6 +58,7 @@ function installStub(initial) {
         case '/api/upgrade/status': return respond(f.upgrade);
         case '/api/upgrade': return respond(f.upgrade);
         case '/api/launcher-update': return respond(api.snapshot);
+        case '/api/window/state': return respond(f.windowState);
         default: api.unknown.push('GET ' + pathname); return respond({ error: '测试替身未定义该 GET 路由：' + pathname }, 404);
       }
     }
@@ -222,7 +224,7 @@ test('横幅→详情→真实键盘：版本/平台/说明可见，焦点进入
     const detail = await p.evaluate('(() => { const d = document.querySelector(".lud-detail"); return { state: d.dataset.state, text: d.innerText, role: d.getAttribute("role"), modal: d.getAttribute("aria-modal") }; })()');
     assert.equal(detail.state, 'ready'); assert.equal(detail.role, 'dialog'); assert.equal(detail.modal, 'true');
     assert.match(detail.text, /启动器有新版本|发现启动器新版本/); assert.match(detail.text, /0\.2\.0/);
-    assert.match(detail.text, /windows-x64/); assert.match(detail.text, /支持原位更新/); assert.match(detail.text, /更新期间 dsh 保持运行/);
+    assert.match(detail.text, /Windows（x64）/); assert.match(detail.text, /支持原位更新/); assert.match(detail.text, /更新期间 dsh 保持运行/);
     assert.equal(await p.evaluate('document.querySelector(".lud-detail").contains(document.activeElement)'), true, '打开后焦点必须进入 dialog');
     await p.pressKey('Tab');
     assert.equal(await p.evaluate(activeText), '忽略此版本', '从 dialog 按 Tab 应落入首个可操作按钮');

@@ -2682,12 +2682,12 @@ mod tests {
                 unsafe extern "C" {
                     fn kill(pid: i32, sig: i32) -> i32;
                 }
-                if let Ok(raw) = i32::try_from(self.pid) {
-                    if raw > 1 {
-                        unsafe {
-                            kill(-raw, 9);
-                            kill(raw, 9);
-                        }
+                if let Ok(raw) = i32::try_from(self.pid)
+                    && raw > 1
+                {
+                    unsafe {
+                        kill(-raw, 9);
+                        kill(raw, 9);
                     }
                 }
             }
@@ -2732,10 +2732,10 @@ mod tests {
         loop {
             if let Ok(text) = std::fs::read_to_string(log_path) {
                 for line in text.lines() {
-                    if line.contains("dsh web: http") {
-                        if let Some(url) = extract_url(line) {
-                            return url;
-                        }
+                    if line.contains("dsh web: http")
+                        && let Some(url) = extract_url(line)
+                    {
+                        return url;
                     }
                 }
             }
@@ -2831,12 +2831,14 @@ mod tests {
         .expect("构造保留记录");
         retention::save_record(&config_path, &record).expect("保存保留记录");
 
-        let mut cfg = Config::default();
-        cfg.auto_start = false;
-        cfg.open_window_on_launch = false;
-        cfg.no_open = true;
-        cfg.log_buffer_size = log_buffer_size;
-        cfg.port = Some(i64::from(cb27_free_port()));
+        let mut cfg = Config {
+            auto_start: false,
+            open_window_on_launch: false,
+            no_open: true,
+            log_buffer_size,
+            port: Some(i64::from(cb27_free_port())),
+            ..Default::default()
+        };
         configure(&mut cfg, workspace.path());
         let inner = Inner::new(config_path.clone(), cfg, 0, None);
         assert!(inner.adopt_retained_dsh(), "有效保留记录应被接管");
