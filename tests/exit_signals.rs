@@ -116,9 +116,7 @@ fn get_status(api_port: u16) -> Option<Value> {
 /// 等待 fake dsh 就绪，返回 (dsh pid, url)；失败时带上 launcher 日志。
 fn wait_running(child: &ChildGuard, api_port: u16) -> (u32, String) {
     wait_for(DEFAULT_WAIT, || {
-        let Some(status) = get_status(api_port) else {
-            return None;
-        };
+        let status = get_status(api_port)?;
         if status["state"] != "running" {
             return None;
         }
