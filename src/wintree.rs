@@ -391,9 +391,22 @@ impl ProcessGuard {
 fn terminate_handle(handle: HANDLE, pid: u32, subject: &str) -> Result<(), String> {
     if unsafe { TerminateProcess(handle, 1) } == 0 {
         let code = last_error();
-        if unsafe { WaitForSingleObject(handle, 0) } != WAIT_OBJECT_0 {
-            return Err(format!("终止{subject}（PID {pid}）失败：Win32 错误 {code}"));
+        if unsafe { WaitForSingleObject(handle, 0) } == WAIT_OBJECT_0 {
+            return Ok(());
         }
+        if code == ERROR_ACCESS_DENIED {
+            // Windows 在进程已进入退出流程时可能拒绝 TerminateProcess，但句柄随后
+            // 会变为 signaled。给已开始的退出一个有界等待窗口，避免把正在自然退出
+            // 的自建进程误判为终止失败；超过窗口仍存活则如实报错。
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+                if unsafe { WaitForSingleObject(handle, 0) } == WAIT_OBJECT_0 {
+                    return Ok(());
+                }
+            }
+        }
+        return Err(format!("终止{subject}（PID {pid}）失败：Win32 错误 {code}"));
     }
     Ok(())
 }
